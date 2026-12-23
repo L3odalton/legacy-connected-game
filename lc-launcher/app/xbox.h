@@ -25,9 +25,10 @@ inline fs::path user(const fs::path& dir) { return dir / "xbox" / "user"; }
 bool disc(const fs::path& image);               // an Xbox 360 disc image, by its file system's mark
 bool installed(const fs::path& dir);            // this build's game is there, whole
 
-// Copies the game from the image and unpacks it. Blocking; frac gets 0..1, cancel stops it
-// (error "cancelled"). "" or what the player reads; the helpers' lines go to log.
-std::string install(const fs::path& dir, const fs::path& image, std::atomic<double>& frac, const std::atomic<bool>& cancel, std::string& log);
+// Copies the game from the image and unpacks it; anew (a repair): files that are there are
+// written again. Blocking; frac gets 0..1, cancel stops it (error "cancelled"). "" or what the
+// player reads; the helpers' lines go to log.
+std::string install(const fs::path& dir, const fs::path& image, bool anew, std::atomic<double>& frac, const std::atomic<bool>& cancel, std::string& log);
 
 // The build's own settings file, xbox\nhl_enhancements.ini (key=value). The page Graphics reads and
 // writes it; set keeps what else is in it.

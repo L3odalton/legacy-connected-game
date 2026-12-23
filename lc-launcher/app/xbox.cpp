@@ -74,12 +74,14 @@ bool installed(const fs::path& dir)
     return fs::exists(exe(dir), ec) && fs::exists(g / "default.xex", ec) && fs::is_directory(g / "_compiled", ec) && !fs::exists(g / ".copying", ec);
 }
 
-std::string install(const fs::path& dir, const fs::path& image, std::atomic<double>& frac, const std::atomic<bool>& cancel, std::string& log)
+std::string install(const fs::path& dir, const fs::path& image, bool anew, std::atomic<double>& frac, const std::atomic<bool>& cancel, std::string& log)
 {
+    std::vector<std::string> copy = { "xbox", "-iso", plat::utf8(image), "-game", plat::utf8(game(dir)) };
+    if (anew) copy.push_back("-anew");
     const fs::path g = game(dir);
     std::error_code ec;
     fs::create_directories(dir / "logs", ec);
-    if (std::string e = step({ .exe = dir / "lcconnect.exe", .args = { "xbox", "-iso", plat::utf8(image), "-game", plat::utf8(g) }, .dir = dir,
+    if (std::string e = step({ .exe = dir / "lcconnect.exe", .args = copy, .dir = dir,
                                .err = dir / "logs" / "install.copy.log" },
                              frac, 0, .45, cancel, log, "lcconnect.exe is missing. Download the launcher again.");
         !e.empty()) return e;

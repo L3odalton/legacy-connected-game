@@ -161,6 +161,10 @@ void App::picked(Pick what, const path& p)
     case Pick::Iso:
     case Pick::GameFolder:
         game = {};
+        if (repairing && xbox::installed(dir) != (what == Pick::Iso && xbox::disc(p))) {   // a repair keeps the build
+            game.error = xbox::installed(dir) ? "This installation holds the Xbox 360 game. Choose its ISO." : "This installation holds the PS3 game. Choose its ISO or folder.";
+            break;
+        }
         if (what == Pick::Iso && xbox::disc(p)) {   // which game it is shows when it is copied
             game.src = p;
             game.found = "Xbox 360 disc";
@@ -325,7 +329,7 @@ void App::install()
     progress.frac = 0;
     { std::lock_guard<std::mutex> l(progress.m); progress.log.clear(); }
     program_frac = 0;
-    game_frac = game.xbox && !dir_used ? 0 : -1;
+    game_frac = game.xbox && !dir_used ? 0.0 : -1.0;
     work_error.clear();
     const std::string theme = look::light ? "light" : "dark";
     job = Job::Install;
@@ -333,8 +337,14 @@ void App::install()
         work_error = package::install(source, dir, program_frac, progress.cancel);
         if (work_error.empty() && whole && game.xbox) {
             std::string log;
-            work_error = xbox::install(dir, game.src, game_frac, progress.cancel, log);
+            work_error = xbox::install(dir, game.src, anew, game_frac, progress.cancel, log);
             std::ofstream(dir / "logs" / "install.log", std::ios::binary) << log;
+            if (work_error.empty()) {       // for a repair
+                Ini ini;
+                ini.load((dir / "nhl_settings.ini").wstring());
+                ini.set("launcher", "game_source", plat::utf8(game.src));
+                ini.save((dir / "nhl_settings.ini").wstring(), kIniHead);
+            }
         } else if (work_error.empty() && whole) {
             run_install({ dir.wstring(), game.src.wstring(), update.src.wstring(), L"", anew }, progress);
             std::string log;

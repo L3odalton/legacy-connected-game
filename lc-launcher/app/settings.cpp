@@ -210,7 +210,7 @@ void App::repair()
     game.error.clear();         // of an old source; the player has not chosen it now
     update.error.clear();
     check_dir();
-    go(Page::Setup, game.src.empty() ? "iso" : update.src.empty() ? "load" : "install");
+    go(Page::Setup, game.src.empty() ? "iso" : update.src.empty() && !game.xbox ? "load" : "install");
 }
 
 void App::draw_settings(ImVec2 o, ImVec2 size)
@@ -239,6 +239,7 @@ void App::draw_settings(ImVec2 o, ImVec2 size)
         if (server.empty() && servers.empty()) sign(Step::Server);
         else { look_known(); show(View::Servers, "add"); }
     }
+    if (!xbox_game) {               // both are the PS3 build's
     c.open(ImVec2(left.x, c.p.y + 24 * S), "Game", (online ? 1 : 2) * Cards::kRow * S);
     const ImVec2 box(116 * S, bh);
     bool skip = !intro;
@@ -248,12 +249,13 @@ void App::draw_settings(ImVec2 o, ImVec2 size)
         if (toggle("overtime", c.next("Overtime in real time") - ImVec2(box.x, box.y / 2), box, &overtime)) save("game", "ot_realtime", overtime ? "1" : "0");
         place("overtime", column);
     }
+    }
 
     column = two;
     float bottom = c.p.y;
     c.open(two ? left + ImVec2(c.w + gap, 0) : ImVec2(left.x, c.p.y + 24 * S), "Installation", 2 * Cards::kRow * S);
     if (put("open", "Folder", plat::utf8(dir), "Open")) plat::open(dir);
-    if (put("repair", "Game files", european ? "European disc, update 1.01" : "US disc, update 1.01", "Repair", !locked() && !getting)) repair();
+    if (put("repair", "Game files", xbox_game ? "Xbox 360 disc" : european ? "European disc, update 1.01" : "US disc, update 1.01", "Repair", !locked() && !getting)) repair();
     columns_end();
 
     ImGui::SetCursorScreenPos(ImVec2(at.x, std::max(bottom, c.p.y) + 28 * S));
