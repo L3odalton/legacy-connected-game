@@ -615,7 +615,8 @@ class NhllegacyApp : public rex::ReXApp {
       nhl::dev::StartWatch(gs->memory()->TranslateVirtual<uint8_t*>(0));
     }
     nhl::fast_boot::Start();
-    nhl::user_music::Install();  // Custom Audio from NHL_MUSIC_DIR
+    // Custom Audio from NHL_MUSIC_DIR, and the season's goal horns.
+    nhl::user_music::Install(game_data_root() / "_mods" / "goal_horns");
     nhl::discord_presence::Start();  // Discord Rich Presence (off with the setting)
     // Mods' patches on data (offline/mods/mods.h): the image is in guest memory, the game has not started.
     if (auto* memory = runtime()->memory()) nhl::mods::ApplyDataPatches(memory->TranslateVirtual<uint8_t*>(0));

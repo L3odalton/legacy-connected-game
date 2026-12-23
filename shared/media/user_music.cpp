@@ -10,8 +10,9 @@
 #ifndef _WIN32
 
 namespace nhl::user_music {
-void Install() {}
+void Install(const std::filesystem::path&) {}
 void Shutdown() {}
+bool HasGoalHorn(int) { return false; }
 }  // namespace nhl::user_music
 
 #else
@@ -98,6 +99,7 @@ constexpr uint32_t kChunkFrames = 256;     // assumed: stereo float frames, inte
 constexpr uint32_t kChunkBytes = 2048;     // ... as the game copies 2048 bytes per call
 // The game buffers 4 x 4096 frames; silence behind the last song lets them play out.
 constexpr uint32_t kTailFrames = 4 * 4096;
+constexpr float kHornGain = 3.981f;  // +12 dB, as the PS3 port plays the season's horns
 
 // ---- Media Foundation decoding (ported from the PS3 port's nhl_usermusic.cpp) -------------------
 void MfThreadInit() {
@@ -258,7 +260,13 @@ struct Decoder {
 struct Playlist {
   std::wstring name;                // cut to what the game holds
   std::vector<std::wstring> songs;  // full paths
+  bool horn = false;                // a goal horn: hidden, plays once, at its own level
+  // assumed: the game stops a horn as it does the player's own lists, so playing once is enough.
 };
+
+std::wstring g_horn_dir;  // set by Install, before the game starts
+
+std::wstring HornFile(int team) { return g_horn_dir + L"\\" + std::to_wstring(team) + L".mp3"; }
 
 std::wstring MusicRoot() {
   const wchar_t* e = _wgetenv(L"NHL_MUSIC_DIR");
@@ -269,6 +277,12 @@ bool HasRoot() {
   const std::wstring root = MusicRoot();
   if (root.empty()) return false;
   const DWORD a = GetFileAttributesW(root.c_str());
+  return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY);
+}
+
+bool HasHornDir() {
+  if (g_horn_dir.empty()) return false;
+  const DWORD a = GetFileAttributesW(g_horn_dir.c_str());
   return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY);
 }
 
@@ -300,6 +314,7 @@ bool IsAudio(const std::wstring& name) {
 std::vector<Playlist> Scan() {
   std::vector<Playlist> lists;
   const std::wstring root = MusicRoot();
+  if (root.empty()) return lists;  // ListDir("") would list the drive's root
   for (auto& [name, is_dir] : ListDir(root)) {
     // EA Trax is where the menu soundtrack comes from, not one of the player's lists.
     if (!is_dir || _wcsicmp(name.c_str(), L"EA Trax") == 0) continue;
@@ -404,7 +419,7 @@ bool OpenSong(Player& p) {
 bool Skip(Player& p, int step) {
   const size_t n = p.order.size();
   if (!n) return false;
-  if (p.no_repeat && ((step > 0 && p.at + 1 >= n) || (step < 0 && p.at == 0))) return false;
+  if ((p.no_repeat || p.list.horn) && ((step > 0 && p.at + 1 >= n) || (step < 0 && p.at == 0))) return false;
   p.at = (p.at + n + step) % n;
   return OpenSong(p);
 }
@@ -422,7 +437,7 @@ bool MakeChunk(uint8_t* dst, float gain, bool* changed, uint32_t* state) {
     const size_t n = std::min<size_t>(d.Ready(), kChunkFrames - frames);
     const float* s = d.out.data() + 2 * d.out_pos;
     for (size_t i = 0; i < 2 * n; ++i) {
-      const float f = std::clamp(s[i] * gain, -8.0f, 8.0f);
+      const float f = std::clamp(s[i] * (p.list.horn ? kHornGain : gain), -8.0f, 8.0f);
       uint32_t v;
       std::memcpy(&v, &f, 4);
       Store32(dst + 8 * frames + 4 * i, v);  // assumed: big-endian float, left then right
@@ -513,7 +528,14 @@ uint32_t PlayPlaylist(uint32_t args) {
     std::lock_guard<std::mutex> lock(p.mutex);
     p.state = kIdle;
     p.decoder.reset();
-    for (Playlist& list : Scan()) {
+    std::vector<Playlist> lists;
+    if (!name.empty() && name[0] == 1) {  // "\x01goal<team>", see goal_horn.cpp
+      const int team = name.size() > 5 ? _wtoi(name.c_str() + 5) : -1;
+      if (HasGoalHorn(team)) lists.push_back({name, {HornFile(team)}, true});
+    } else {
+      lists = Scan();
+    }
+    for (Playlist& list : lists) {
       if (list.name != name) continue;
       p.list = std::move(list);
       p.order.resize(p.list.songs.size());
@@ -544,11 +566,12 @@ uint32_t GetCurrentSong(uint32_t args) {
   const std::wstring& path = p.list.songs[p.order[p.at]];
   std::wstring title = path.substr(path.find_last_of(L'\\') + 1);
   title.resize(title.find_last_of(L'.'));
+  if (p.list.horn) title = L"Goal Horn";  // the file is named by the team number
   uint8_t* out = Guest(info);
   std::memset(out, 0, kSongSize);
   Store32(out, static_cast<uint32_t>(p.order[p.at]) + 1);
   StoreText(out + kSongTitle, title);
-  StoreText(out + kSongAlbum, p.list.name);
+  StoreText(out + kSongAlbum, p.list.horn ? std::wstring() : p.list.name);
   Store32(out + kSongTrack, static_cast<uint32_t>(p.order[p.at]) + 1);
   Store32(out + kSongDuration, p.duration_ms);
   Store32(out + kSongFormat, 1);  // assumed: the game does not care (1 = MP3)
@@ -589,7 +612,7 @@ uint32_t Transport(uint32_t message) {
 
 // ---- the SDK's hooks ----------------------------------------------------------------------------
 bool OnXmpMessage(uint32_t message, uint32_t buffer_ptr, uint32_t* result) {
-  if (!HasRoot()) return false;
+  if (!HasRoot() && !HasHornDir()) return false;
   Player& p = P();
   switch (message) {
     case kMsgOpenPlaylists:
@@ -631,7 +654,8 @@ bool OnXmpMessage(uint32_t message, uint32_t buffer_ptr, uint32_t* result) {
 
 bool OnEnumerate(uint32_t app_id, uint32_t open_message, uint32_t* item_size,
                  std::vector<uint8_t>* items) {
-  if (app_id != kXmpApp || open_message != kMsgPlaylistEnum || !HasRoot()) return false;
+  if (app_id != kXmpApp || open_message != kMsgPlaylistEnum || (!HasRoot() && !HasHornDir()))
+    return false;
   const std::vector<Playlist> lists = Scan();
   *item_size = kPlaylistSize;
   items->assign(lists.size() * kPlaylistSize, 0);
@@ -643,9 +667,17 @@ bool OnEnumerate(uint32_t app_id, uint32_t open_message, uint32_t* item_size,
 
 }  // namespace
 
-void Install() {
-  if (MusicRoot().empty()) return;
+void Install(const std::filesystem::path& horn_dir) {
+  g_horn_dir = horn_dir.wstring();
+  // The hooks look for the folders at every message and leave the SDK's answer without them.
+  if (MusicRoot().empty() && g_horn_dir.empty()) return;
   rex::kernel::xam::SetTitleMediaHooks({&OnXmpMessage, &OnEnumerate});
+}
+
+bool HasGoalHorn(int team) {
+  if (team < 0 || team >= 32 || g_horn_dir.empty()) return false;
+  const DWORD a = GetFileAttributesW(HornFile(team).c_str());
+  return a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY);
 }
 
 void Shutdown() {
