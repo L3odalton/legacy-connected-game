@@ -3,6 +3,8 @@
 #include <chrono>
 #include <cstring>
 #include <fstream>
+#include <iterator>
+#include <sstream>
 #include <functional>
 #include <thread>
 #include <vector>
@@ -139,19 +141,70 @@ void prepare_settings(const fs::path& dir)
     set(dir, v);
 }
 
-std::string season(const fs::path& dir, const fs::path& season, std::ostream& log)
+namespace {
+// Text of a small file, "" without it.
+std::string text_of(const fs::path& p)
 {
-    std::string error, files;
-    const bool ran = run({ .exe = dir / "lcconnect.exe", .args = { "xbox", "-season", plat::utf8(season), "-game", plat::utf8(game(dir)) }, .dir = dir,
-                           .err = dir / "logs" / "season.xbox.log" },
-                         nullptr, [&](const std::string& l) {
-        if (const std::string e = field_of(l, "error"); !e.empty()) error = e;
-        if (const std::string n = field_of(l, "files"); !n.empty()) files = n;
-    });
-    if (!ran) return "lcconnect.exe did not start";
-    if (!error.empty()) return error;
-    if (files.empty()) return "lcconnect xbox gave no result";
-    log << "season: " << files << " files for the Xbox 360 build\n";
+    std::ifstream f(p, std::ios::binary);
+    return std::string(std::istreambuf_iterator<char>(f), {});
+}
+}  // namespace
+
+std::string prepare(const fs::path& dir, bool online, std::ostream& log)
+{
+    std::error_code ec;
+    const fs::path mods = game(dir) / "_mods", list = mods / "lc-files.txt";
+    const std::string roster = online ? std::string(kServerRoster) : active_roster(dir.wstring());
+    // What goes over the game: the season (online, and offline with the server's roster), then
+    // the soundtrack with the player's songs.
+    std::vector<fs::path> from;
+    if (roster == kServerRoster) from.push_back(season(dir));
+    from.push_back(dir / "xbox" / "trax");
+    std::string key = "1";
+    for (const fs::path& f : from) key += "|" + plat::utf8(f) + "=" + text_of(f / "season.id");
+    key += "|" + text_of(dir / "data" / "trax_cache" / "built.txt");
+    key = std::to_string(std::hash<std::string>{}(key));
+
+    std::vector<std::string> laid;
+    {
+        std::istringstream in(text_of(list));
+        std::string have, line;
+        std::getline(in, have);
+        while (std::getline(in, line)) if (!line.empty()) laid.push_back(line);
+        if (have != key || laid.empty()) {
+            for (const std::string& rel : laid) fs::remove(mods / fs::u8path(rel), ec);
+            laid.clear();
+            for (const fs::path& root : from)
+                for (fs::recursive_directory_iterator it(root, ec), end; !ec && it != end; it.increment(ec)) {
+                    if (!it->is_regular_file(ec) || it->path().filename() == "season.id") continue;
+                    const fs::path rel = it->path().lexically_relative(root), to = mods / rel;
+                    fs::create_directories(to.parent_path(), ec);
+                    fs::remove(to, ec);
+                    fs::create_hard_link(it->path(), to, ec);       // the same drive: no second copy
+                    if (ec) fs::copy_file(it->path(), to, fs::copy_options::overwrite_existing, ec);
+                    if (ec) return "cannot write " + plat::utf8(to);
+                    laid.push_back(plat::utf8(rel));
+                }
+            std::ofstream out(list, std::ios::binary | std::ios::trunc);
+            out << key << "\n";
+            for (const std::string& rel : laid) out << rel << "\n";
+            if (!out) return "cannot write " + plat::utf8(list);
+        }
+    }
+    // The game's own list of mods that are on; its last line wins a file. Online none is: the
+    // game plays online only without mods. Of the mods that bring a roster only the chosen one.
+    std::vector<std::string> on;
+    if (!online)
+        for (const ModInfo& m : list_mods(dir.wstring()))
+            if (m.enabled && (!m.roster || m.name == roster)) on.insert(on.begin(), m.name);
+    fs::create_directories(game(dir) / "mods", ec);
+    {
+        std::ofstream out(game(dir) / "mods" / "enabled.txt", std::ios::binary | std::ios::trunc);
+        out << "# written by the launcher\n";
+        for (const std::string& n : on) out << n << "\n";
+        if (!out) return "cannot write the list of mods";
+    }
+    log << (online ? "online: " : "offline: ") << laid.size() << " files over the game, " << on.size() << " mods\n";
     return "";
 }
 }  // namespace xbox

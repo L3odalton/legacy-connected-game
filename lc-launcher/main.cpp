@@ -1563,7 +1563,7 @@ void draw_mods(App& app, float cw)
     }
     ImGui::EndDisabled();
     ImGui::SameLine(0, px(12));
-    if (ui::button("Open mods folder", px(180, 46))) open_folder(app.install / "mods");
+    if (ui::button("Open mods folder", px(180, 46))) open_folder(mods_dir(app.install.wstring()));
     ImGui::SameLine(0, px(12));
     if (ui::button("Refresh", px(110, 46))) app.mods_dirty = true;
     ui::gap(10);

@@ -239,7 +239,6 @@ void App::draw_settings(ImVec2 o, ImVec2 size)
         if (server.empty() && servers.empty()) sign(Step::Server);
         else { look_known(); show(View::Servers, "add"); }
     }
-    if (!xbox_game) {               // both are the PS3 build's
     c.open(ImVec2(left.x, c.p.y + 24 * S), "Game", (online ? 1 : 2) * Cards::kRow * S);
     const ImVec2 box(116 * S, bh);
     bool skip = !intro;
@@ -248,7 +247,6 @@ void App::draw_settings(ImVec2 o, ImVec2 size)
     if (!online) {                  // online it is always on (start_game)
         if (toggle("overtime", c.next("Overtime in real time") - ImVec2(box.x, box.y / 2), box, &overtime)) save("game", "ot_realtime", overtime ? "1" : "0");
         place("overtime", column);
-    }
     }
 
     column = two;

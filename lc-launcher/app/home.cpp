@@ -387,13 +387,24 @@ void App::update_over()
 
 // ---- the season ------------------------------------------------------------------
 
+// The helper's season command: the Xbox 360 build gets the season in its own form and folder.
+std::vector<std::string> App::season_args(bool load)
+{
+    std::vector<std::string> a = { "season" };
+    if (load) a.push_back("-load");
+    a.insert(a.end(), { "-watch-stdin", "-server", server });
+    if (xbox::installed(dir)) a.insert(a.end(), { "-build", "xbox", "-dir", plat::utf8(xbox::season(dir)) });
+    else a.insert(a.end(), { "-dir", plat::utf8(dir / "data" / "season") });
+    return a;
+}
+
 // Is the server's season here? The player loads another one with the big button.
 void App::look_season()
 {
     if (season.on()) return;
     problem.clear();
     season_reply.clear();
-    if (!helper(season, { "season", "-watch-stdin", "-server", server, "-dir", plat::utf8(dir / "data" / "season") }, "season.log")) season_done();
+    if (!helper(season, season_args(false), "season.log")) season_done();
 }
 
 void App::get_season()
@@ -404,7 +415,7 @@ void App::get_season()
     crashed = retry = false;
     load = 0;
     season_reply.clear();
-    if (!helper(season, { "season", "-load", "-watch-stdin", "-server", server, "-dir", plat::utf8(dir / "data" / "season") }, "season.log")) season_done();
+    if (!helper(season, season_args(true), "season.log")) season_done();
 }
 
 void App::season_done()
@@ -456,8 +467,10 @@ void App::prepare()
         // The Xbox 360 build takes none of the PS3 build's files: the season is made to fit it.
         if (xbox::installed(dir)) {
             log << "build: xbox\n";
-            songs_error.clear();
-            work_error = xbox::season(dir, dir / "data" / "season", log);
+            std::string note;
+            songs_error = build_trax(at, &note);
+            log << "songs: " << (songs_error.empty() ? note : songs_error) << "\n";
+            work_error = xbox::prepare(dir, !s.empty(), log);
             if (!work_error.empty()) log << "ERROR: " << work_error << "\n";
             work_done = true;
             return;
@@ -512,11 +525,16 @@ void App::start_game()
         // Without NHL_MATCH_SERVER the build asks no server of another project for accounts and scores; NHL_SCHEDULE_OFFLINE
         // keeps it from the NHL's schedule service. The movies are decoded by the ffmpeg the launcher brings.
         s.env = { { "NHL_SCHEDULE_OFFLINE", "1" }, { "DISABLE_CH_LAYER", "1" }, { "NHL_VP6_FFMPEG", plat::utf8(dir / "ffmpeg" / "ffmpeg.exe") } };
+        // The page Settings: the intro as the game comes (the build skips it by itself), and the overtime
+        // clock. Online the server decides: overtime in real time for everybody, as in the PS3 build.
+        Ini ini;
+        ini.load((dir / "nhl_settings.ini").wstring());
+        if (ini.get("game", "skip_intro", "0") != "1") s.env.insert(s.env.end(), { { "NHL_LC_INTRO", "1" }, { "NHL_MENU_SPEED", "0" } });
         if (online) {
             s.env.insert(s.env.end(), { { "NHL_ONLINE", "1" }, { "NHL_ONLINE_SERVER", kBind }, { "NHL_ONLINE_IP", kBind },
-                                        { "NHL_ONLINE_TUNNEL", kXboxTunnel }, { "NHL_PROFILE_NAME", name } });
+                                        { "NHL_ONLINE_TUNNEL", kXboxTunnel }, { "NHL_PROFILE_NAME", name }, { "NHL_OT_REALTIME", "1" } });
         } else {
-            s.env.push_back({ "NHL_ONLINE", "0" });
+            s.env.insert(s.env.end(), { { "NHL_ONLINE", "0" }, { "NHL_OT_REALTIME", ini.get("game", "ot_realtime", "0") == "1" ? "1" : "0" } });
         }
         if (!game_run.start(s)) { problem = "nhllegacy.exe is missing. Install the game again."; connection.stop(); return; }
         away = true;
@@ -792,7 +810,7 @@ void App::draw_home(ImVec2 o, ImVec2 size)
     frame_start = SDL_GetTicks();
     ImGuiContext& g = *ImGui::GetCurrentContext();
     // Music and mods are made for the PS3 build's files; the Xbox 360 build has neither page yet.
-    auto hidden = [&](const Item& i) { return (i.offline && online) || (xbox_game && (i.tab == Tab::Music || i.tab == Tab::Mods)); };
+    auto hidden = [&](const Item& i) { return (i.offline && online); };
     // LB and RB turn the menu's pages.
     if (const int d = ImGui::IsKeyPressed(ImGuiKey_GamepadR1, false) - ImGui::IsKeyPressed(ImGuiKey_GamepadL1, false); d && g.OpenPopupStack.empty()) {
         const int n = (int)std::size(kItems);

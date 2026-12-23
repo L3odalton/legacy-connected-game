@@ -17,6 +17,7 @@
 //   logs\
 #pragma once
 #include <atomic>
+#include <filesystem>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -42,15 +43,23 @@ struct InstallConfig {
     bool anew = false;          // a repair: files already in place are written again
 };
 
+// The installation holds the Xbox 360 build's game, not the PS3 build's.
+bool xbox_build(const std::wstring& install_dir);
+// Where the build's mods are: <install>\mods, for Xbox 360 <install>\xbox\game\mods.
+std::filesystem::path mods_dir(const std::wstring& install_dir);
+// An Xbox 360 mod's game files are in <mod>\files if it has one, else in the folders of <mod>;
+// its roster is db\nhlng.db there.
+std::filesystem::path xbox_mod_content(const std::filesystem::path& mod);
+
 struct ModInfo {
-    std::string name;   // folder name under mods\ (UTF-8)
+    std::string name;   // folder name under mods_dir (UTF-8)
     int files = 0;
     int game_files = 0;    // [NHL-LC] without its roster's
     bool enabled = true;
-    bool roster = false;   // has roster\SYS-DATA (#257)
+    bool roster = false;   // has roster\SYS-DATA (#257); Xbox 360: db\nhlng.db
     int season = 0;        // [NHL-LC] the autumn year of its roster; USRDIR\season\season.txt goes before the file itself
 };
-// Mods in <install>\mods with their on/off state from nhl_settings.ini [mods], in
+// Mods in mods_dir with their on/off state from nhl_settings.ini [mods], in
 // load order: [launcher] mod_order = names joined by '|' (no file name can hold one),
 // then mods not in that list, alphabetically. Higher in the order (earlier) wins.
 std::vector<ModInfo> list_mods(const std::wstring& install_dir);
@@ -59,12 +68,14 @@ void set_mod_order(const std::wstring& install_dir, const std::vector<std::strin
 // A file of the official 1.01 update: path relative to the update root ('/'), and size.
 bool is_official_update_file(const std::string& rel, uint64_t size);
 // Installs a mod from a drop (mod_import.cpp): a folder, a .zip or one game file is
-// copied into mods\ (the source is only read). Every USRDIR inside is one mod; a
+// copied into mods_dir (the source is only read). Every USRDIR inside is one mod; a
 // roster's SYS-DATA goes with the biggest. A mod of the same name is replaced and keeps
 // its place and on/off state; new mods are on, at the top of the load order (a pack's
 // variants above its main mod, so they win). Blocking;
 // frac gets 0..1, cancel stops it. "" or an error; summary says what was installed.
 // [NHL-LC] names: the mods it became, the main one last.
+// Xbox 360: the drop (a folder or an archive) is a mod folder, or holds several one level down.
+// A mod of the other build is refused.
 std::string import_mod(const std::wstring& install_dir, const std::wstring& src, std::atomic<double>* frac,
                        const std::atomic<bool>* cancel, std::string* summary, std::vector<std::string>* names = nullptr);
 // Rebuilds data\hdd0\game\BLUS31540 from data\update + the enabled mods (higher in the
@@ -86,7 +97,7 @@ bool has_server_roster(const std::wstring& install_dir);
 int season_year(const std::wstring& mod_dir);       // the "year = 2026" of its USRDIR\season\season.txt, 0: none
 // The game knows the seasons 2021 to 2026 with 32 teams; a later one needs a season.txt.
 constexpr int kFirst32 = 2021, kLast32 = 2026;
-int own_roster_season(const std::wstring& install_dir);     // of the roster the player saved last, else the game's 2015
+int own_roster_season(const std::wstring& install_dir);     // of the roster the player saved last, else the game's 2015; Xbox 360: 0, not known
 int active_roster_season(const std::wstring& install_dir);  // of the one that is played offline
 // [NHL-LC] season: that folder's roster instead, as a source of its own (what the player had
 // comes back without it).

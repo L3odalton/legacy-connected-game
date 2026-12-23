@@ -8,6 +8,8 @@
 //   26-27Extras\Roster\SYS-DATA
 // which installs as mods\26-27Extras (USRDIR + roster\SYS-DATA) and
 // mods\26-27Extras - Bright Ice (Upscaled Faceoff Circles).
+//
+// An Xbox 360 mod is a folder as the game reads it (xbox_mod_content) and is installed as it is.
 #include "installer.h"
 
 #include <windows.h>
@@ -252,10 +254,180 @@ std::vector<fs::path> mod_files(const fs::path& usrdir, uint64_t* bytes)
     return out;
 }
 
+struct Built {
+    std::string name;
+    int files = 0;
+    bool roster = false;
+};
+
+// Swaps what was built under .incoming\new in. A mod of the same name is replaced; it keeps its
+// place and state. New ones go on top (in pack order), so the newest install wins.
+std::string swap_in(const fs::path& inst, const fs::path& mods, const fs::path& stage, const std::vector<Built>& found,
+                    std::string* summary, std::vector<std::string>* names)
+{
+    std::error_code ec;
+    std::vector<std::string> order, added;
+    for (const ModInfo& m : list_mods(inst.wstring())) order.push_back(m.name);
+    std::string text;
+    int k = 0;
+    for (const Built& m : found) {
+        const fs::path dst = mods / fs::path(widen(m.name)), built = stage / "new" / fs::path(widen(m.name));
+        const bool existed = fs::exists(dst, ec);
+        const fs::path old = stage / ("old" + std::to_string(k++));
+        if (existed) {
+            fs::rename(dst, old, ec);
+            if (ec) throw std::runtime_error("cannot replace mods\\" + m.name + " (is a file in it open?)");
+        }
+        fs::rename(built, dst, ec);
+        if (ec) {
+            std::error_code ec2;
+            if (existed) fs::rename(old, dst, ec2);   // put the old version back
+            throw std::runtime_error("cannot move the mod into mods\\" + m.name);
+        }
+        bool listed = false;
+        for (const std::string& o : order) listed |= _stricmp(o.c_str(), m.name.c_str()) == 0;
+        if (!listed) added.push_back(m.name);
+        if (!existed || names) set_mod_enabled(inst.wstring(), m.name, true);
+        if (names) names->push_back(m.name);
+        text += (text.empty() ? "" : "; ") + std::string(existed ? "Updated " : "Installed ") + m.name + " (" +
+                std::to_string(m.files) + (m.files == 1 ? " file" : " files") + (m.roster ? ", with a roster" : "") + ")";
+    }
+    order.insert(order.begin(), added.begin(), added.end());
+    set_mod_order(inst.wstring(), order);
+    fs::remove_all(stage, ec);
+    if (summary) *summary = text;
+    return "";
+}
+
+// ---- Xbox 360 --------------------------------------------------------------------
+
+std::vector<fs::path> folders_in(const fs::path& dir)
+{
+    std::vector<fs::path> out;
+    std::error_code ec;
+    for (auto it = fs::directory_iterator(dir, ec); it != fs::directory_iterator(); it.increment(ec)) {
+        const std::wstring n = it->path().filename().wstring();
+        if (it->is_directory(ec) && !ieq(n, L"__MACOSX") && n.rfind(L".", 0) != 0 && n.rfind(L"_", 0) != 0) out.push_back(it->path());
+    }
+    std::sort(out.begin(), out.end());
+    return out;
+}
+
+bool is_xbox_mod(const fs::path& dir)
+{
+    std::error_code ec;
+    if (fs::is_regular_file(dir / "mod.json", ec)) return true;
+    for (const char* d : { "files", "db", "fe", "rendering", "audio", "sfx", "movies", "cs", "ai" })
+        if (fs::is_directory(dir / d, ec)) return true;
+    return false;
+}
+
+// For the PS3 build's refusal: only the marks no PS3 mod has.
+bool looks_xbox(const fs::path& root)
+{
+    std::vector<fs::path> at = folders_in(root);
+    at.push_back(root);
+    std::error_code ec;
+    for (const fs::path& d : at)
+        if (fs::is_directory(d / "files", ec) || fs::is_regular_file(d / "mod.json", ec) || fs::is_regular_file(d / "db" / "nhlng.db", ec)) return true;
+    return false;
+}
+
+bool has_ps3_parts(const fs::path& root)
+{
+    std::error_code ec;
+    for (auto it = fs::recursive_directory_iterator(root, ec); it != fs::recursive_directory_iterator(); it.increment(ec)) {
+        const std::wstring n = it->path().filename().wstring();
+        if (it->is_directory(ec) ? ieq(n, L"USRDIR") : ieq(n, L"SYS-DATA")) return true;
+    }
+    return false;
+}
+
+std::string run_xbox(const fs::path& inst, const fs::path& src, Progress& pr, std::string* summary, std::vector<std::string>* names)
+{
+    std::error_code ec;
+    const fs::path mods = mods_dir(inst.wstring()), stage = mods / ".incoming";
+    fs::remove_all(stage, ec);
+    fs::create_directories(stage, ec);
+    if (!fs::exists(src, ec)) throw std::runtime_error("it is not there any more");
+
+    std::wstring ext = src.extension().wstring();
+    for (wchar_t& c : ext) c = (wchar_t)towlower(c);
+    const bool dir = fs::is_directory(src, ec);
+    const bool packed = !dir && (ext == L".rar" || ext == L".7z");
+    if (ieq(src.filename().wstring(), L"SYS-DATA")) throw std::runtime_error("This mod is for the PS3 game.");
+    if (!dir && !packed && ext != L".zip") throw std::runtime_error("no game files found in it");
+
+    fs::path root = src;
+    if (!dir) {
+        root = stage / "unzipped";
+        if (packed) unpack(src, root, pr);
+        else unzip(src, root, pr);
+    }
+    if (has_ps3_parts(root)) throw std::runtime_error("This mod is for the PS3 game.");
+
+    // The drop is a mod or holds them; an archive often has one folder around that.
+    std::vector<std::pair<fs::path, fs::path>> found;    // source folder, name
+    if (is_xbox_mod(root)) {
+        found.push_back({ root, dir ? src.filename() : src.stem() });
+    } else {
+        std::vector<fs::path> in = folders_in(root);
+        if (in.size() == 1 && !is_xbox_mod(in[0])) in = folders_in(in[0]);
+        for (const fs::path& d : in)
+            if (is_xbox_mod(d)) found.push_back({ d, d.filename() });
+    }
+    if (found.empty()) throw std::runtime_error("no game files found in it");
+
+    std::vector<std::vector<fs::path>> files(found.size());
+    pr.done = 0;
+    pr.total = 0;
+    for (size_t i = 0; i < found.size(); i++)
+        for (auto it = fs::recursive_directory_iterator(found[i].first, ec); it != fs::recursive_directory_iterator(); it.increment(ec)) {
+            if (it->is_directory(ec)) {
+                if (ieq(it->path().filename().wstring(), L"__MACOSX")) it.disable_recursion_pending();
+                continue;
+            }
+            if (!it->is_regular_file(ec) || junk(it->path())) continue;
+            files[i].push_back(it->path());
+            pr.total += it->file_size(ec);
+        }
+
+    std::vector<Built> built;
+    std::set<std::string> used;
+    for (size_t i = 0; i < found.size(); i++) {
+        Built m;
+        m.name = clean_name(narrow(found[i].second.wstring()));
+        // The game takes no folder that starts with '_' or '.' for a mod.
+        while (!m.name.empty() && (m.name.front() == '_' || m.name.front() == '.' || m.name.front() == ' ')) m.name.erase(m.name.begin());
+        const std::string base = m.name = clean_name(m.name);
+        for (int k = 2; !used.insert(m.name).second; k++) m.name = base + " - " + std::to_string(k);
+        const fs::path from = found[i].first, out = stage / "new" / fs::path(widen(m.name)), content = xbox_mod_content(from);
+        fs::create_directories(out, ec);
+        for (const fs::path& f : files[i]) {
+            const fs::path rel = f.lexically_relative(content), to = out / f.lexically_relative(from);
+            const uint64_t n = fs::file_size(f, ec);
+            if (!dir) {   // unzipped into .incoming: same disk, just move it
+                fs::create_directories(to.parent_path(), ec);
+                fs::rename(f, to, ec);
+                if (ec) copy_one(f, to);
+            } else {
+                copy_one(f, to);
+            }
+            // Counted like list_mods does.
+            const bool roster = ieq(rel.generic_wstring(), L"db/nhlng.db");
+            m.roster |= roster;
+            if (!roster && !rel.empty() && *rel.begin() != ".." && (content != from || rel.has_parent_path())) m.files++;
+            pr.add(n);
+        }
+        built.push_back(m);
+    }
+    return swap_in(inst, mods, stage, built, summary, names);
+}
+
 std::string run(const fs::path& inst, const fs::path& src, Progress& pr, std::string* summary, std::vector<std::string>* names)
 {
     std::error_code ec;
-    const fs::path mods = inst / "mods", stage = mods / ".incoming";
+    const fs::path mods = mods_dir(inst.wstring()), stage = mods / ".incoming";
     fs::remove_all(stage, ec);
     fs::create_directories(stage, ec);
     if (!fs::exists(src, ec)) throw std::runtime_error("it is not there any more");
@@ -319,6 +491,7 @@ std::string run(const fs::path& inst, const fs::path& src, Progress& pr, std::st
         // the main mod goes below its variants, so they (e.g. a different ice) win over it
         if (!found.empty() && main + 1 != found.size())
             std::rotate(found.begin() + (ptrdiff_t)main, found.begin() + (ptrdiff_t)main + 1, found.end());
+        if (found.empty() && usrdirs.empty() && looks_xbox(root)) throw std::runtime_error("This mod is for the Xbox 360 game.");
         if (found.empty())
             throw std::runtime_error("no game files found in it. A mod has a USRDIR folder (often BLUS31540\\USRDIR) "
                                      "or a roster's SYS-DATA.");
@@ -376,40 +549,9 @@ std::string run(const fs::path& inst, const fs::path& src, Progress& pr, std::st
         }
     }
 
-    // Swap them in. A mod of the same name is replaced; it keeps its place and state.
-    // New ones go on top (in pack order), so the newest install wins.
-    std::vector<std::string> order, added;
-    for (const ModInfo& m : list_mods(inst.wstring())) order.push_back(m.name);
-    const fs::path ini_path = inst / "nhl_settings.ini";
-    std::string text;
-    int k = 0;
-    for (const NewMod& m : found) {
-        const fs::path dst = mods / fs::path(widen(m.name)), built = stage / "new" / fs::path(widen(m.name));
-        const bool existed = fs::exists(dst, ec);
-        const fs::path old = stage / ("old" + std::to_string(k++));
-        if (existed) {
-            fs::rename(dst, old, ec);
-            if (ec) throw std::runtime_error("cannot replace mods\\" + m.name + " (is a file in it open?)");
-        }
-        fs::rename(built, dst, ec);
-        if (ec) {
-            std::error_code ec2;
-            if (existed) fs::rename(old, dst, ec2);   // put the old version back
-            throw std::runtime_error("cannot move the mod into mods\\" + m.name);
-        }
-        bool listed = false;
-        for (const std::string& o : order) listed |= _stricmp(o.c_str(), m.name.c_str()) == 0;
-        if (!listed) added.push_back(m.name);
-        if (!existed || names) set_mod_enabled(inst.wstring(), m.name, true);
-        if (names) names->push_back(m.name);
-        text += (text.empty() ? "" : "; ") + std::string(existed ? "Updated " : "Installed ") + m.name + " (" +
-                std::to_string(m.files) + (m.files == 1 ? " file" : " files") + (m.roster.empty() ? "" : ", with a roster") + ")";
-    }
-    order.insert(order.begin(), added.begin(), added.end());
-    set_mod_order(inst.wstring(), order);
-    fs::remove_all(stage, ec);
-    if (summary) *summary = text;
-    return "";
+    std::vector<Built> built;
+    for (const NewMod& m : found) built.push_back({ m.name, m.files, !m.roster.empty() });
+    return swap_in(inst, mods, stage, built, summary, names);
 }
 
 }  // namespace
@@ -420,10 +562,10 @@ std::string import_mod(const std::wstring& install_dir, const std::wstring& src,
     Progress pr{ frac, cancel };
     const fs::path inst = install_dir;
     try {
-        return run(inst, src, pr, summary, names);
+        return xbox_build(install_dir) ? run_xbox(inst, src, pr, summary, names) : run(inst, src, pr, summary, names);
     } catch (const std::exception& e) {
         std::error_code ec;
-        fs::remove_all(inst / "mods" / ".incoming", ec);
+        fs::remove_all(mods_dir(install_dir) / ".incoming", ec);
         return e.what();
     }
 }

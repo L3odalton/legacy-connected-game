@@ -179,12 +179,27 @@ fs::path ini_path(const fs::path& inst, const Ini& ini, const char* key, const c
     return p.is_absolute() ? p : inst / p;
 }
 
+// The Xbox 360 build's unpacked game files.
+fs::path xbox_files(const fs::path& inst) { return inst / "xbox" / "game" / "_compiled"; }
+
 std::string load_bank(const fs::path& inst, Bank& b)
 {
     std::error_code ec;
     Ini ini;
     ini.load((inst / "nhl_settings.ini").wstring());
     const fs::path usr = ini_path(inst, ini, "disc", "game") / "PS3_GAME" / "USRDIR";
+    // The Xbox 360 build keeps the same bank as loose files. Mods cannot bring one
+    // there (theirs are in the PS3 build's layout and are not laid over that game).
+    if (const fs::path x = xbox_files(inst) / "audio" / "music"; fs::exists(x / "music_samples.sbs", ec)) {
+        if (!read_file(x / "music_samples.sbr", b.sbr) || !read_file(x / "music_musicboxdata.bin", b.mbx))
+            return "the game's music index was not found in " + narrow(x.wstring());
+        read_file(x / "music_graffitidata.bin", b.grf);
+        b.sbs = x / "music_samples.sbs";
+        b.sbs_size = fs::file_size(b.sbs, ec);
+        b.from = "the game's own soundtrack";
+        b.key = "|xbox" + file_key(b.sbs) + file_key(x / "music_samples.sbr") + file_key(x / "music_graffitidata.bin");
+        return "";
+    }
     // The decision lists: a mod's own copy beside its bank, else the game's.
     auto load_grf = [&](const fs::path& d) {
         if (!d.empty() && read_file(d / "music_graffitidata.bin", b.grf)) {
@@ -498,7 +513,43 @@ void dxt5_block(const uint8_t* px /*16 rgba*/, uint8_t* out)
 }
 
 // rgba w x h -> refpack(DDS DXT5 size x size), the picture top-left, edges extended.
-std::vector<uint8_t> art_texture(const std::vector<uint8_t>& rgba, int w, int h, int size)
+// The Xbox 360 build's form of a DXT5 texture (XPR2): the blocks lie tiled on a surface padded to
+// 32x32 blocks and whole 4 KiB pages, each 16-bit word big-endian, behind the 96-byte header the
+// game's own covers have (five of its words name size and form).
+size_t tiled_block(int x, int y, int width)   // XGAddress2DTiledOffset for 16-byte elements
+{
+    const int aligned = (width + 31) & ~31, log = 4;
+    const int macro = ((x >> 5) + (y >> 5) * (aligned >> 5)) << (log + 7);
+    const int micro = ((x & 7) + ((y & 6) << 2)) << log;
+    const int offset = macro + ((micro & ~15) << 1) + (micro & 15) + ((y & 8) << (3 + log)) + ((y & 1) << 4);
+    return (size_t)((((offset & ~511) << 3) + ((offset & 448) << 2) + (offset & 63) + ((y & 16) << 7) + ((((y & 8) >> 2) + (x >> 3)) & 3) * 64) >> log);
+}
+
+std::vector<uint8_t> xpr2(const uint8_t* blocks, int size)
+{
+    static const uint8_t head[96] = {
+        0x58,0x50,0x52,0x32, 0,0,0,0x54, 0,4,0,0, 0,0,0,1, 0x54,0x58,0x32,0x44, 0,0,0,0x20, 0,0,0,0x34, 0,0,0,0x18,
+        0,0,0,0, 0x73,0x74,0x72,0x4E, 0x61,0x6D,0x65,0, 0,0,0,3, 0,0,0,1, 0,0,0,0, 0,0,0,0, 0,0,0,0,
+        0xFF,0xFF,0,0, 0xFF,0xFF,0,0, 0x82,0,0,2, 0,0,0,0x86, 0,0x1F,0xE0,0xFF, 0,0,0x0C,0x14, 0,0,0,0, 0,0,0x0A,0 };
+    const int wide = size / 4, pitch = (wide + 31) & ~31;
+    const size_t bytes = ((size_t)pitch * pitch * 16 + 4095) & ~(size_t)4095;
+    std::vector<uint8_t> out(sizeof head + bytes, 0);
+    memcpy(out.data(), head, sizeof head);
+    for (int y = 0; y < wide; y++)
+        for (int x = 0; x < wide; x++) {
+            const uint8_t* from = blocks + ((size_t)y * wide + x) * 16;
+            uint8_t* to = out.data() + sizeof head + tiled_block(x, y, pitch) * 16;
+            for (int i = 0; i < 16; i++) to[i] = from[i ^ 1];
+        }
+    put32(&out[8], (uint32_t)bytes);
+    put32(&out[0x48], 0x80000002u | (uint32_t)(pitch * 4 / 32) << 22);
+    put32(&out[0x4C], 20 | 1 << 6);      // DXT5, 16-bit words swapped
+    put32(&out[0x50], (uint32_t)(size - 1) | (uint32_t)(size - 1) << 13);
+    put32(&out[0x54], 0x0D10);
+    return out;
+}
+
+std::vector<uint8_t> art_texture(const std::vector<uint8_t>& rgba, int w, int h, int size, bool xbox)
 {
     std::vector<uint8_t> dds(128 + (size_t)size * size, 0);
     uint8_t* d = dds.data();
@@ -514,6 +565,7 @@ std::vector<uint8_t> art_texture(const std::vector<uint8_t>& rgba, int w, int h,
                     memcpy(blk + (y * 4 + x) * 4, &rgba[((size_t)std::min(by + y, h - 1) * w + std::min(bx + x, w - 1)) * 4], 4);
             dxt5_block(blk, d + 128 + ((size_t)(by / 4) * (size / 4) + bx / 4) * 16);
         }
+    if (xbox) dds = xpr2(d + 128, size);
     // refpack, literals only: 10 FB, u24 size, runs of 0xE0+ (4..112 bytes), 0xFC+ end.
     std::vector<uint8_t> r = { 0x10, 0xFB, (uint8_t)(dds.size() >> 16), (uint8_t)(dds.size() >> 8), (uint8_t)dds.size() };
     size_t p = 0;
@@ -577,7 +629,7 @@ fs::path art_source(const fs::path& song)
 }
 
 // Writes big/thumb from the song's cover; false = no cover (or it could not be read).
-bool make_art(const fs::path& inst, const fs::path& song, const std::vector<uint8_t> tmpl[2], const fs::path out[2])
+bool make_art(const fs::path& inst, const fs::path& song, const std::vector<uint8_t> tmpl[2], const fs::path out[2], bool xbox)
 {
     Ini ini;
     ini.load((inst / "nhl_settings.ini").wstring());
@@ -596,7 +648,7 @@ bool make_art(const fs::path& inst, const fs::path& song, const std::vector<uint
     for (int k = 0; ok && k < 2; k++) {
         std::vector<uint8_t> rgba, big;
         ok = read_file(tmp / (L"o" + std::to_wstring(k) + L".rgba"), rgba) && rgba.size() == (size_t)kArt[k].w * kArt[k].h * 4 &&
-             art_big(tmpl[k], art_texture(rgba, kArt[k].w, kArt[k].h, kArt[k].tex), big) && write_file(out[k], big.data(), big.size());
+             art_big(tmpl[k], art_texture(rgba, kArt[k].w, kArt[k].h, kArt[k].tex, xbox), big) && write_file(out[k], big.data(), big.size());
     }
     fs::remove_all(tmp, ec);
     return ok;
@@ -638,10 +690,13 @@ bool is_song_file(const std::wstring& path, bool trax)
 // sounds appended at the end of both files (new ids above the highest, new slots).
 std::string build_trax(const std::wstring& install_dir, std::string* summary)
 {
-    const fs::path inst = install_dir, root = inst / "data" / "trax";
-    // data\trax is laid into the game folder as is, so the stamp lives in the cache.
-    const fs::path dir = root / "USRDIR" / "audio" / "music", stamp = inst / "data" / "trax_cache" / "built.txt";
     std::error_code ec;
+    // The Xbox 360 build: the same files in that game's own layout and texture form, in xbox\trax.
+    const fs::path inst = install_dir;
+    const bool xbox = fs::exists(xbox_files(inst), ec);
+    const fs::path root = xbox ? inst / "xbox" / "trax" : inst / "data" / "trax", files = xbox ? root : root / "USRDIR";
+    // The folder is laid into the game folder as is, so the stamp lives in the cache.
+    const fs::path dir = files / "audio" / "music", stamp = inst / "data" / "trax_cache" / "built.txt";
     std::vector<TraxSong> songs = trax_songs(install_dir);
     const size_t skipped = songs.size() > (size_t)kTraxMax ? songs.size() - kTraxMax : 0;
     if (skipped) songs.resize(kTraxMax);
@@ -708,7 +763,7 @@ std::string build_trax(const std::wstring& install_dir, std::string* summary)
     for (size_t i = 0; i < songs.size(); i++) {
         song_key[i] = file_key(songs[i].path);
         const fs::path a = art_source(songs[i].path);
-        art_key[i] = song_key[i] + (a != fs::path(songs[i].path) ? "|" + file_key(a) : "") + "|art1";
+        art_key[i] = song_key[i] + (a != fs::path(songs[i].path) ? "|" + file_key(a) : "") + (xbox ? "|art1x" : "|art1");
         key += "|" + art_key[i];
     }
     for (const Entry& e : entries) key += "|" + song_key[e.song] + "|" + e.artist + "|" + e.title;
@@ -749,7 +804,11 @@ std::string build_trax(const std::wstring& install_dir, std::string* summary)
         ini.load((inst / "nhl_settings.ini").wstring());
         const fs::path cache_big = ini_path(inst, ini, "disc", "game") / "PS3_GAME" / "USRDIR" / "cache.big";
         std::vector<uint8_t> tmpl[2];
-        const bool have_tmpl = eb_read(cache_big, kArt[0].tmpl, tmpl[0]) && eb_read(cache_big, kArt[1].tmpl, tmpl[1]);
+        // The Xbox 360 build's templates are loose files and differ only in the texture.
+        const fs::path loose = xbox_files(inst);
+        const bool have_tmpl = xbox
+            ? read_file(loose / kArt[0].tmpl, tmpl[0]) && read_file(loose / kArt[1].tmpl, tmpl[1])
+            : eb_read(cache_big, kArt[0].tmpl, tmpl[0]) && eb_read(cache_big, kArt[1].tmpl, tmpl[1]);
         for (size_t i = 0; have_tmpl && i < songs.size(); i++) {
             char h[32];
             snprintf(h, sizeof h, "%016llx", (unsigned long long)fnv(0xCBF29CE484222325ull, art_key[i]));
@@ -757,7 +816,7 @@ std::string build_trax(const std::wstring& install_dir, std::string* summary)
                            none = cache / (std::string(h) + ".noart");
             bool ok = fs::exists(out[0], ec) && fs::exists(out[1], ec);
             if (!ok && !fs::exists(none, ec)) {
-                ok = make_art(inst, songs[i].path, tmpl, out);
+                ok = make_art(inst, songs[i].path, tmpl, out, xbox);
                 if (!ok) write_file(none, "", 0);
             }
             if (ok) art_id[i] = kArtBase + (int)i, art_files[i] = { out[0], out[1] };
@@ -891,8 +950,8 @@ std::string build_trax(const std::wstring& install_dir, std::string* summary)
         }
     }
     // Covers:data\trax\USRDIR\fe\ion\artassets\eatrax[_thumbs]\eN[_thumb].big
-    const fs::path art = root / "USRDIR" / "fe" / "ion" / "artassets";
-    fs::remove_all(root / "USRDIR" / "fe", ec);
+    const fs::path art = files / "fe" / "ion" / "artassets";
+    fs::remove_all(files / "fe", ec);
     int covers = 0;
     for (size_t i = 0; i < songs.size(); i++) {
         if (!art_id[i]) continue;

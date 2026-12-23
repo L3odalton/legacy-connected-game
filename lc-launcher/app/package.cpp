@@ -278,7 +278,17 @@ std::string uninstall(const fs::path& dir, bool keep)
         fs::remove(dir / f, ec);
         if (ec) return plat::utf8(f.filename()) + " is in use. Close the game and try again.";
     }
-    std::vector<const char*> dirs = { "data", "game", "logs", "xbox/game", "xbox/logs" };
+    std::vector<const char*> dirs = { "data", "game", "logs", "xbox/logs" };
+    // The Xbox 360 build's mods lie in its game folder.
+    if (keep) {
+        std::vector<fs::path> parts;
+        for (auto it = fs::directory_iterator(dir / "xbox" / "game", ec); !ec && it != fs::directory_iterator(); it.increment(ec))
+            if (_wcsicmp(it->path().filename().c_str(), L"mods") != 0) parts.push_back(it->path());
+        for (const fs::path& p : parts) fs::remove_all(p, ec);
+        fs::remove(dir / "xbox" / "game", ec);      // only when empty
+    } else {
+        dirs.push_back("xbox/game");
+    }
     if (!keep) for (const char* d : { "user", "mods", "music", "xbox/user" }) dirs.push_back(d);
     std::string err;
     for (const char* d : dirs) {

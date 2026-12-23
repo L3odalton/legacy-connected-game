@@ -267,6 +267,7 @@ private:
     void update_over();
     bool turned_away(const std::string& code, bool playing);
     void look_season();
+    std::vector<std::string> season_args(bool load);
     void get_season();
     void season_done();
     void play();

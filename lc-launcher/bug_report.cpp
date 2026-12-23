@@ -241,6 +241,9 @@ std::string make_bug_report(const std::wstring& install_dir, const std::string& 
     const fs::path install = install_dir, logs = install / "logs", caps = logs / "captures";
     std::error_code ec;
     fs::create_directories(logs, ec);
+    // The Xbox 360 build: its exe, its own settings file and the logs it writes itself.
+    const fs::path xdir = install / "xbox";
+    const bool xbox = fs::exists(xdir / "game" / "default.xex", ec);
 
     const auto all = game_logs(logs);
     std::vector<std::pair<ULONGLONG, fs::path>> sessions;
@@ -276,7 +279,8 @@ std::string make_bug_report(const std::wstring& install_dir, const std::string& 
         r += "Windows: " + windows_version() + "\n";
         MEMORYSTATUSEX ms = { sizeof ms };
         if (GlobalMemoryStatusEx(&ms)) { snprintf(b, sizeof b, "RAM: %llu MB\n", (unsigned long long)(ms.ullTotalPhys >> 20)); r += b; }
-        r += "NHLLegacy.exe: " + exe_info(install / "NHLLegacy.exe") + "\n";
+        if (xbox) r += "Build: Xbox 360\nnhllegacy.exe: " + exe_info(xdir / "nhllegacy.exe") + "\n";
+        else r += "NHLLegacy.exe: " + exe_info(install / "NHLLegacy.exe") + "\n";
         r += "Mods:";
         int nm = 0;
         for (const ModInfo& m : list_mods(install_dir))
@@ -296,6 +300,21 @@ std::string make_bug_report(const std::wstring& install_dir, const std::string& 
         zip.add_file("logs/" + narrow(base) + ".err.log", err, MZ_DEFAULT_LEVEL);
         for (const wchar_t* part : { L".out.log", L".launcher.log", L".lcconnect.log" })
             zip.add_file("logs/" + narrow(base + part), logs / (base + part), MZ_DEFAULT_LEVEL);
+    }
+
+    if (xbox) {
+        zip.add_file("nhl_enhancements.ini", xdir / "nhl_enhancements.ini", MZ_DEFAULT_LEVEL);
+        std::vector<std::pair<ULONGLONG, fs::path>> own[2];     // the game's logs, its crash reports
+        for (const auto& e : fs::directory_iterator(xdir / "logs", ec)) {
+            const std::wstring n = e.path().filename().wstring();
+            if (n.rfind(L"nhllegacy_", 0) == 0) own[0].push_back({ file_time(e.path(), false), e.path() });
+            else if (n.rfind(L"crash_", 0) == 0) own[1].push_back({ file_time(e.path(), false), e.path() });
+        }
+        for (auto& list : own) {
+            std::sort(list.begin(), list.end(), [](auto& a, auto& b) { return a.first > b.first; });
+            for (int i = 0; i < (int)list.size() && i < kLogSessions; i++)
+                zip.add_file("logs/" + narrow(list[i].second.filename().wstring()), list[i].second, MZ_DEFAULT_LEVEL);
+        }
     }
 
     // F9 captures written during the newest session (frame numbers restart each session,

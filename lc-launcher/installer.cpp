@@ -686,6 +686,42 @@ int season_year(const std::wstring& mod_dir)
     return year;
 }
 
+bool xbox_build(const std::wstring& install_dir)
+{
+    std::error_code ec;
+    return fs::is_regular_file(fs::path(install_dir) / "xbox" / "game" / "default.xex", ec);
+}
+
+fs::path mods_dir(const std::wstring& install_dir)
+{
+    const fs::path inst = install_dir;
+    return xbox_build(install_dir) ? inst / "xbox" / "game" / "mods" : inst / "mods";
+}
+
+fs::path xbox_mod_content(const fs::path& mod)
+{
+    std::error_code ec;
+    return fs::is_directory(mod / "files", ec) ? mod / "files" : mod;
+}
+
+namespace {
+// The roster counts as PS3's does: it is not one of the game files. Without files\ the files at the
+// top of the folder are the mod's own (mod.json, patches, readme).
+void count_xbox_mod(const fs::path& mod, ModInfo& m)
+{
+    std::error_code ec;
+    const fs::path content = xbox_mod_content(mod);
+    for (auto f = fs::recursive_directory_iterator(mod, ec); f != fs::recursive_directory_iterator(); f.increment(ec)) {
+        if (!f->is_regular_file(ec) || shell_junk(f->path())) continue;
+        m.files++;
+        const fs::path rel = f->path().lexically_relative(content);
+        const bool game = !rel.empty() && *rel.begin() != ".." && (content != mod || rel.has_parent_path());
+        if (game && _wcsicmp(rel.generic_wstring().c_str(), L"db/nhlng.db") != 0) m.game_files++;
+    }
+    m.roster = fs::is_regular_file(content / "db" / "nhlng.db", ec);
+}
+}  // namespace
+
 std::vector<ModInfo> list_mods(const std::wstring& install_dir)
 {
     const fs::path inst = install_dir;
@@ -693,17 +729,25 @@ std::vector<ModInfo> list_mods(const std::wstring& install_dir)
     ini.load((inst / "nhl_settings.ini").wstring());
     std::vector<ModInfo> out;
     std::error_code ec;
-    for (auto it = fs::directory_iterator(inst / "mods", ec); it != fs::directory_iterator(); it.increment(ec)) {
+    const bool xbox = xbox_build(install_dir);
+    for (auto it = fs::directory_iterator(mods_dir(install_dir), ec); it != fs::directory_iterator(); it.increment(ec)) {
         if (!it->is_directory(ec)) continue;
-        if (it->path().filename().wstring().rfind(L".", 0) == 0) continue;   // mods\.incoming: an install in progress
+        const std::wstring folder = it->path().filename().wstring();
+        if (folder.rfind(L".", 0) == 0) continue;   // mods\.incoming: an install in progress
+        if (xbox && folder.rfind(L"_", 0) == 0) continue;   // not a mod for the game either
         ModInfo m;
-        m.name = narrow(it->path().filename().wstring());
+        m.name = narrow(folder);
+        m.enabled = ini.get("mods", m.name, "1") != "0";
+        if (xbox) {
+            count_xbox_mod(it->path(), m);
+            out.push_back(std::move(m));
+            continue;
+        }
         for (auto f = fs::recursive_directory_iterator(it->path(), ec); f != fs::recursive_directory_iterator(); f.increment(ec))
             if (f->is_regular_file(ec)) {
                 m.files++;
                 m.game_files += f->path().parent_path() != it->path() / "roster";
             }
-        m.enabled = ini.get("mods", m.name, "1") != "0";
         m.roster = fs::is_regular_file(it->path() / "roster" / "SYS-DATA", ec);
         if (m.roster && !(m.season = season_year(it->path().wstring()))) m.season = std::max(0, roster_season(it->path() / "roster" / "SYS-DATA"));
         out.push_back(std::move(m));
@@ -890,7 +934,9 @@ std::string active_roster(const std::wstring& install_dir)
 bool has_server_roster(const std::wstring& install_dir)
 {
     std::error_code ec;
-    return fs::is_regular_file(fs::path(install_dir) / "data" / "season" / "roster" / "SYS-DATA", ec);
+    const fs::path inst = install_dir;
+    return fs::is_regular_file(xbox_build(install_dir) ? inst / "xbox" / "season" / "db" / "nhlng.db"
+                                                       : inst / "data" / "season" / "roster" / "SYS-DATA", ec);
 }
 
 void set_active_roster(const std::wstring& install_dir, const std::string& mod)
@@ -1015,6 +1061,7 @@ std::string ensure_stock_roster(const fs::path& inst, const fs::path& save, cons
 
 int own_roster_season(const std::wstring& install_dir)
 {
+    if (xbox_build(install_dir)) return 0;   // not read from that build's rosters
     const fs::path user = user_dir(install_dir), stash = user / "rosters";
     const fs::path at = read_text(stash / "active.txt").empty() ? user / "gamedata" / "dev_hdd0" / "home" / "00000001" / "savedata" : stash / roster_key("");
     const std::wstring prefix = widen(save_title_id(install_dir) + "02");
@@ -1033,6 +1080,7 @@ int own_roster_season(const std::wstring& install_dir)
 
 int active_roster_season(const std::wstring& install_dir)
 {
+    if (xbox_build(install_dir)) return 0;
     const fs::path inst = install_dir;
     const std::string r = active_roster(install_dir);
     std::error_code ec;
