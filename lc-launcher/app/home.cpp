@@ -23,6 +23,13 @@ namespace fs = std::filesystem;
 namespace {
 constexpr const char* kServer = "Legacy Connected";
 constexpr const char* kBind = "127.0.0.1";
+
+// The Xbox 360 build of the game, when it is installed: <dir>\xbox\nhllegacy.exe with the game's
+// files in xbox\game. It is played in place of the PS3 build. It talks to the same helper; its
+// game traffic goes through the helper's tunnel (lcconnect, xboxtunnel.go).
+constexpr const char* kXboxTunnel = "127.0.0.1:47801";
+static std::filesystem::path xbox_exe(const std::filesystem::path& dir) { return dir / "xbox" / "nhllegacy.exe"; }
+static bool xbox_build(const std::filesystem::path& dir) { std::error_code ec; return std::filesystem::exists(xbox_exe(dir), ec); }
 constexpr double kLoadShare = .9;       // the download's part of an update
 
 }  // namespace
@@ -447,6 +454,8 @@ void App::prepare()
         const std::wstring at = dir.wstring();
         std::ofstream log(dir / "logs" / (run + ".launcher.log"), std::ios::binary);
         if (!where.empty()) log << "server: " << where << "\n";      // for the bug report
+        // The Xbox 360 build takes none of the PS3 build's files.
+        if (xbox_build(dir)) { log << "build: xbox\n"; songs_error.clear(); work_done = true; return; }
         std::string note;
         // The player's songs: without them the game still runs.
         songs_error = build_trax(at, &note);
@@ -489,6 +498,22 @@ void App::connected(const std::string& l)
 
 void App::start_game()
 {
+    if (xbox_build(dir)) {
+        const std::filesystem::path x = dir / "xbox";
+        Child::Setup s = { .exe = xbox_exe(dir), .args = { "--game_data_root", plat::utf8(x / "game"), "--user_data_root", plat::utf8(x / "user") },
+                           .dir = x, .out = dir / "logs" / (run + ".out.log"), .err = dir / "logs" / (run + ".err.log") };
+        // NHL_MATCH_SERVER: the build asks another project's server for accounts and scores unless it is named one; nobody answers here.
+        s.env = { { "NHL_MATCH_SERVER", "http://127.0.0.1:9" }, { "DISABLE_CH_LAYER", "1" } };
+        if (online) {
+            s.env.insert(s.env.end(), { { "NHL_ONLINE", "1" }, { "NHL_ONLINE_SERVER", kBind }, { "NHL_ONLINE_IP", kBind },
+                                        { "NHL_ONLINE_TUNNEL", kXboxTunnel }, { "NHL_PROFILE_NAME", name } });
+        } else {
+            s.env.push_back({ "NHL_ONLINE", "0" });
+        }
+        if (!game_run.start(s)) { problem = "nhllegacy.exe is missing. Install the game again."; connection.stop(); return; }
+        away = true;
+        return;
+    }
     Child::Setup s = { .exe = dir / "NHLLegacy.exe", .dir = dir, .out = dir / "logs" / (run + ".out.log"), .err = dir / "logs" / (run + ".err.log") };
     // Online the server decides: these win over nhl_settings.ini.
     if (online)
