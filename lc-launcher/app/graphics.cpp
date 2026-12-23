@@ -9,6 +9,7 @@
 #include "imgui_internal.h"
 #include "look.h"
 #include "pages.h"
+#include "xbox.h"
 
 using namespace look;
 
@@ -30,6 +31,14 @@ constexpr const char* kDefaults[][2] = { { "fullscreen", "1" }, { "render_scale"
                                          { "vrr", "1" }, { "msaa", "4" }, { "aniso", "16" }, { "shadow_scale", "2" }, { "fx_scale", "4" },
                                          { "ice_bounce", "1" }, { "no_crowd", "0" } };
 
+// The Xbox 360 build: its own file and names (xbox.h); what the file does not say is the build's default.
+const Setting kXMode = { "g0", "Display mode", "display_mode", { "Fullscreen", "Windowed" }, { "1", "0" } };
+const Setting kXRate = { "g2", "Frame rate limit", "fps_cap", { "60 fps", "120 fps", "144 fps", "Unlimited" }, { "60", "120", "144", "-1" } };
+const Setting kXFilter = { "g6", "Texture filtering", "anisotropic", { "Off", "2x", "4x", "8x", "16x" }, { "0", "2", "3", "4", "5" } };
+const std::vector<const char*> kXScales = { "720p", "1080p", "1440p" };
+constexpr const char* kXDefaults[][2] = { { "display_mode", "1" }, { "render_1080p", "0" }, { "supersampling", "1" }, { "fps_cap", "-1" }, { "vsync", "1" },
+                                          { "anisotropic", "5" }, { "fxaa", "0" }, { "shadow_filter_linear", "1" }, { "crowd", "0" } };
+
 // Which of the values it is; -1: one that was written by hand.
 int index_of(const Setting& s, const std::string& v)
 {
@@ -41,6 +50,14 @@ int index_of(const Setting& s, const std::string& v)
 
 void App::load_video()
 {
+    video.clear();
+    xbox_game = xbox::installed(dir);
+    if (xbox_game) {
+        const auto now = xbox::settings(dir);
+        for (const auto& [key, value] : kXDefaults) video[key] = now.count(key) ? now.at(key) : value;
+        if (!now.count("display_mode") && now.count("fullscreen")) video["display_mode"] = now.at("fullscreen") == "0" ? "0" : "1";   // a file from before there were three
+        return;
+    }
     const std::wstring f = (dir / "nhl_settings.ini").wstring();
     Ini ini;
     const bool there = ini.load(f);
@@ -56,6 +73,12 @@ void App::load_video()
 
 void App::set_video(const std::vector<std::pair<const char*, const char*>>& values)
 {
+    if (xbox_game) {
+        std::vector<std::pair<std::string, std::string>> v;
+        for (const auto& [key, value] : values) v.push_back({ key, video[key] = value });
+        xbox::set(dir, v);
+        return;
+    }
     const std::wstring f = (dir / "nhl_settings.ini").wstring();
     Ini ini;
     const bool there = ini.load(f);
@@ -110,6 +133,27 @@ void App::draw_graphics(ImVec2 o, ImVec2 size)
 
     columns_begin();
     const ImVec2 left = at + ImVec2(0, 48 * S);
+    if (xbox_game) {
+        card(left, "Display", 4);
+        const int mode = video["display_mode"] == "0" ? 1 : 0;     // 2, fullscreen of its own kind, is chosen in the game
+        if (const int n = pick(kXMode.id, kXMode.label, video["display_mode"] == "2" ? "Exclusive" : kXMode.names[mode], kXMode.names, video["display_mode"] == "2" ? -1 : mode); n >= 0)
+            set_video({ { "display_mode", kXMode.values[n] }, { "fullscreen", kXMode.values[n] } });
+        const int scale = video["render_1080p"] == "1" ? 1 : video["supersampling"] == "2" ? 2 : 0;
+        if (const int n = pick("g1", "Render resolution", kXScales[scale], kXScales, scale); n >= 0)
+            set_video({ { "render_1080p", n == 1 ? "1" : "0" }, { "supersampling", n == 2 ? "2" : "1" } });
+        setting(kXRate);
+        on_off("g3", "VSync", "vsync", "1", "0");
+        card(two ? left + ImVec2(w + gap, 0) : ImVec2(left.x, p.y + 24 * S), "Quality", 4);
+        on_off("g5", "Anti-aliasing", "fxaa", "1", "0");
+        setting(kXFilter);
+        on_off("g7", "Soft shadows", "shadow_filter_linear", "1", "0");
+        on_off("g10", "Crowd", "crowd", "0", "2");
+        columns_end();
+        ImGui::SetCursorScreenPos(ImVec2(at.x, std::max(p.y, left.y) + 28 * S));
+        ImGui::Dummy(ImVec2(1, 1));
+        ImGui::EndChild();
+        return;
+    }
     card(left, "Display", 4);
     setting(kMode);
     setting(kScale);

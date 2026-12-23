@@ -8,8 +8,11 @@
 #pragma once
 #include <atomic>
 #include <filesystem>
+#include <map>
 #include <ostream>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace xbox {
 namespace fs = std::filesystem;
@@ -26,10 +29,12 @@ bool installed(const fs::path& dir);            // this build's game is there, w
 // (error "cancelled"). "" or what the player reads; the helpers' lines go to log.
 std::string install(const fs::path& dir, const fs::path& image, std::atomic<double>& frac, const std::atomic<bool>& cancel, std::string& log);
 
-// The build's own settings file (xbox\nhl_enhancements.ini, key=value): the window as the launcher's
-// settings say, no presence in other programs, and for a new file no counters on the picture. What
-// else is in it stays.
-void settings(const fs::path& dir, bool fullscreen);
+// The build's own settings file, xbox\nhl_enhancements.ini (key=value). The page Graphics reads and
+// writes it; set keeps what else is in it.
+std::map<std::string, std::string> settings(const fs::path& dir);
+void set(const fs::path& dir, const std::vector<std::pair<std::string, std::string>>& values);
+// Before a game: no presence in other programs, and in a new file fullscreen and no counters on the picture.
+void prepare_settings(const fs::path& dir);
 
 // Makes the season in season fit this build (none there: an earlier one's files go). Blocking.
 // "" or an error for the log.

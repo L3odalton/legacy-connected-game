@@ -506,9 +506,7 @@ void App::start_game()
 {
     if (xbox::installed(dir)) {
         const std::filesystem::path x = dir / "xbox";
-        Ini video;
-        video.load((dir / "nhl_settings.ini").wstring());
-        xbox::settings(dir, video.get("video", "fullscreen") != "0");
+        xbox::prepare_settings(dir);
         Child::Setup s = { .exe = xbox::exe(dir), .args = { "--game_data_root", plat::utf8(xbox::game(dir)), "--user_data_root", plat::utf8(xbox::user(dir)) },
                            .dir = x, .out = dir / "logs" / (run + ".out.log"), .err = dir / "logs" / (run + ".err.log") };
         // Without NHL_MATCH_SERVER the build asks no server of another project for accounts and scores; NHL_SCHEDULE_OFFLINE
@@ -793,11 +791,13 @@ void App::draw_home(ImVec2 o, ImVec2 size)
     reading = false;
     frame_start = SDL_GetTicks();
     ImGuiContext& g = *ImGui::GetCurrentContext();
+    // Music and mods are made for the PS3 build's files; the Xbox 360 build has neither page yet.
+    auto hidden = [&](const Item& i) { return (i.offline && online) || (xbox_game && (i.tab == Tab::Music || i.tab == Tab::Mods)); };
     // LB and RB turn the menu's pages.
     if (const int d = ImGui::IsKeyPressed(ImGuiKey_GamepadR1, false) - ImGui::IsKeyPressed(ImGuiKey_GamepadL1, false); d && g.OpenPopupStack.empty()) {
         const int n = (int)std::size(kItems);
         int i = (int)tab;
-        do i = (i + d + n) % n; while (kItems[i].offline && online);
+        do i = (i + d + n) % n; while (hidden(kItems[i]));
         tab = kItems[i].tab;
         if (area == Area::Menu) jump(kItems[i].id);
         else enter = true;
@@ -806,7 +806,7 @@ void App::draw_home(ImVec2 o, ImVec2 size)
     float y = o.y + 10 * S;
     zone(Area::Menu);
     for (const Item& i : kItems) {
-        if (i.offline && online) { if (tab == i.tab) tab = Tab::Play; continue; }
+        if (hidden(i)) { if (tab == i.tab) tab = Tab::Play; continue; }
         if (menu_item(i.id, ImVec2(o.x, y), ImVec2(side, 40 * S), i.icon, i.label, tab == i.tab)) {
             tab = i.tab;
             view = View::Main;

@@ -153,7 +153,8 @@ private:
     std::string sign_error, typed;
     bool keys = false;              // the keyboard for the controller is open
 
-    std::map<std::string, std::string> video;       // [video] of nhl_settings.ini
+    std::map<std::string, std::string> video;       // [video] of nhl_settings.ini; the Xbox 360 build's: its own file's
+    bool xbox_game = false;                         // that build's game is installed; as of load_video
     void load_video();
     void set_video(const std::vector<std::pair<const char*, const char*>>& values);
     void draw_graphics(ImVec2 at, ImVec2 size);

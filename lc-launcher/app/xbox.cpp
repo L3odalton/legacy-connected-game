@@ -87,29 +87,54 @@ std::string install(const fs::path& dir, const fs::path& image, std::atomic<doub
                 frac, .45, .55, cancel, log, "nhllegacy.exe is missing. Download the launcher again.");
 }
 
-void settings(const fs::path& dir, bool fullscreen)
+namespace {
+using Lines = std::vector<std::pair<std::string, std::string>>;     // key, value; a line without '=' is all key
+Lines read_lines(const fs::path& dir)
 {
-    const fs::path file = dir / "xbox" / "nhl_enhancements.ini";
-    std::vector<std::pair<std::string, std::string>> lines;
-    bool fresh = true;
-    {
-        std::ifstream f(file);
-        for (std::string l; std::getline(f, l); fresh = false) {
-            if (!l.empty() && l.back() == '\r') l.pop_back();
-            const size_t eq = l.find('=');
-            lines.push_back(eq == std::string::npos ? std::pair{ l, std::string() } : std::pair{ l.substr(0, eq), l.substr(eq + 1) });
-        }
+    Lines lines;
+    std::ifstream f(dir / "xbox" / "nhl_enhancements.ini");
+    for (std::string l; std::getline(f, l);) {
+        if (!l.empty() && l.back() == '\r') l.pop_back();
+        const size_t eq = l.find('=');
+        lines.push_back(eq == std::string::npos ? std::pair{ l, std::string("\n") } : std::pair{ l.substr(0, eq), l.substr(eq + 1) });
     }
-    auto set = [&](const char* key, const char* value) {
-        for (auto& [k, v] : lines) if (k == key) { v = value; return; }
-        lines.push_back({ key, value });
-    };
-    set("display_mode", fullscreen ? "1" : "0");
-    set("fullscreen", fullscreen ? "1" : "0");
-    set("discord_presence", "0");
-    if (fresh) { set("show_fps", "0"); set("show_ping", "0"); }
-    std::ofstream o(file, std::ios::trunc);
-    for (const auto& [k, v] : lines) o << k << (k.empty() || k[0] == ';' || k[0] == '#' ? "" : "=") << v << "\n";
+    return lines;
+}
+}  // namespace
+
+std::map<std::string, std::string> settings(const fs::path& dir)
+{
+    std::map<std::string, std::string> out;
+    for (const auto& [k, v] : read_lines(dir)) if (v != "\n") out[k] = v;
+    return out;
+}
+
+void set(const fs::path& dir, const std::vector<std::pair<std::string, std::string>>& values)
+{
+    Lines lines = read_lines(dir);
+    for (const auto& [key, value] : values) {
+        bool found = false;
+        for (auto& [k, v] : lines) if (k == key && v != "\n") { v = value; found = true; }
+        if (!found) lines.push_back({ key, value });
+    }
+    // Whole or not at all: the game reads the file while it starts.
+    const fs::path file = dir / "xbox" / "nhl_enhancements.ini", tmp = dir / "xbox" / "nhl_enhancements.ini.new";
+    {
+        std::ofstream o(tmp, std::ios::trunc);
+        for (const auto& [k, v] : lines) o << k << (v == "\n" ? "" : "=" + v) << "\n";
+        if (!o) return;
+    }
+    std::error_code ec;
+    fs::rename(tmp, file, ec);
+}
+
+void prepare_settings(const fs::path& dir)
+{
+    const auto now = settings(dir);
+    std::vector<std::pair<std::string, std::string>> v = { { "discord_presence", "0" } };
+    for (const auto& [key, value] : { std::pair{ "display_mode", "1" }, std::pair{ "fullscreen", "1" }, std::pair{ "show_fps", "0" }, std::pair{ "show_ping", "0" } })
+        if (!now.count(key)) v.push_back({ key, value });
+    set(dir, v);
 }
 
 std::string season(const fs::path& dir, const fs::path& season, std::ostream& log)
