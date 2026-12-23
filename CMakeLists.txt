@@ -219,6 +219,7 @@ if(NHLLEGACY_VULKAN_BACKEND)
         online/client/gm-connected/league_transport.cpp
         online/client/hut/online_lineup.cpp
         online/client/hut/uniforms.cpp
+        online/client/match/overtime_clock.cpp
         online/client/match/period_length.cpp
         online/client/match/roster_sync.cpp
         online/client/match/tuner_check.cpp

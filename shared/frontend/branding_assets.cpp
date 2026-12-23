@@ -696,6 +696,16 @@ bool MarksEnabled() {
   return on;
 }
 
+// NHL_LC_INTRO=1: the game starts as it comes, with the EA SPORTS movie and Press Start (the
+// launcher's "Skip intro" is off). Else the movie is hidden and the title starts by itself.
+bool IntroWanted() {
+  static const bool on = [] {
+    const char *v = std::getenv("NHL_LC_INTRO");
+    return v && *v == '1';
+  }();
+  return on;
+}
+
 // Keep recently viewed logos in RAM. Prebuilding every team in every format
 // would create hundreds of megabytes of extra files on every install.
 std::shared_ptr<const Bytes> MenuLogo(std::string_view path, const std::filesystem::path &host) {
@@ -756,7 +766,7 @@ std::string InputsStamp(const std::vector<std::filesystem::path> &inputs) {
   std::string stamp = "skip\t" + std::string(skip ? skip : "") + "\tspectate_ui\t" +
                       std::string(spectate ? spectate : "") + "\tmenu_speed\t" +
                       std::string(menu_speed ? menu_speed : "") + "\tnative_menu\t" +
-                      std::string(theme ? theme : "") + "\tmarks\t" + (MarksEnabled() ? "1" : "0") + "\tmods\t" + nhl::mods::StampKey() +
+                      std::string(theme ? theme : "") + "\tmarks\t" + (MarksEnabled() ? "1" : "0") + "\tintro\t" + (IntroWanted() ? "1" : "0") + "\tmods\t" + nhl::mods::StampKey() +
                       "\n" + line(exe);
   for (const auto &p : inputs)
     stamp += line(p);
@@ -782,7 +792,7 @@ std::vector<std::filesystem::path> StampInputs(const std::string &stamp) {
 // ranked game. True when all of them were made.
 bool Generate(const std::filesystem::path &root, const std::filesystem::path &cache) {
   bool complete = true;
-  if (!MarksEnabled()) try {
+  if (!MarksEnabled() && !IntroWanted()) try {
     const std::filesystem::path title = "fe/ion/game/screens/bootflow/03_pressstart.big";
     if (!nhl::mods::Provides(RelText(title))) {
       if (auto direct = WithDirectStart(Source(root, title))) {
@@ -819,7 +829,7 @@ bool Generate(const std::filesystem::path &root, const std::filesystem::path &ca
     complete = false;
     REXLOG_WARN("[branding] title overlay unavailable: {}", e.what());
   }
-  {
+  if (!IntroWanted()) {
     const std::filesystem::path framework = "fe/ion/external/ion_sports07/fw/main.big";
     const std::filesystem::path intro = "fe/movies/ntsc/ealogo.vp6";
     try {
