@@ -529,6 +529,8 @@ void App::start_game()
         // clock. Online the server decides: overtime in real time for everybody, as in the PS3 build.
         Ini ini;
         ini.load((dir / "nhl_settings.ini").wstring());
+        // Custom Audio: the playlists are the folders in music\, as loud as the page Music says.
+        s.env.insert(s.env.end(), { { "NHL_MUSIC_DIR", plat::utf8(dir / "music") }, { "NHL_USERMUSIC_GAIN", ini.get("game", "usermusic_gain", "12") } });
         if (ini.get("game", "skip_intro", "0") != "1") s.env.insert(s.env.end(), { { "NHL_LC_INTRO", "1" }, { "NHL_MENU_SPEED", "0" } });
         if (online) {
             s.env.insert(s.env.end(), { { "NHL_ONLINE", "1" }, { "NHL_ONLINE_SERVER", kBind }, { "NHL_ONLINE_IP", kBind },
