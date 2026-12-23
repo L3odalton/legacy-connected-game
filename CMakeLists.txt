@@ -187,6 +187,8 @@ if(NHLLEGACY_VULKAN_BACKEND)
     target_sources(nhllegacy PRIVATE shared/diagnostics/dev_pad.cpp)
     # Guest clock sped up from launch to the main menu (NHL_FAST_BOOT=<speed>), off by default.
     target_sources(nhllegacy PRIVATE shared/app/fast_boot.cpp)
+    # [LC] Unpacks the disc's archives for our launcher (--lc_unpack=<game folder>).
+    target_sources(nhllegacy PRIVATE shared/app/lc_unpack.cpp)
     # One match per seed for CPU benchmarks (NHL_DEV_BENCHSEED, shared/diagnostics/dev_bench_seed.cpp).
     target_sources(nhllegacy PRIVATE shared/diagnostics/dev_bench_seed.cpp)
     # Lockstep netplay (NHL_NETPLAY=host | join:<ip>): per-frame UDP input exchange,
