@@ -21,6 +21,7 @@
 #include "shared/performance/frame_pacing.h"
 #include "shared/diagnostics/headless.h"
 #include "shared/media/shader_seed.h"
+#include "shared/media/user_music.h"
 #include "shared/frontend/modern_teams.h"
 #include "shared/frontend/branding.h"
 #include "offline/mods/mods.h"
@@ -614,6 +615,7 @@ class NhllegacyApp : public rex::ReXApp {
       nhl::dev::StartWatch(gs->memory()->TranslateVirtual<uint8_t*>(0));
     }
     nhl::fast_boot::Start();
+    nhl::user_music::Install();  // Custom Audio from NHL_MUSIC_DIR
     nhl::discord_presence::Start();  // Discord Rich Presence (off with the setting)
     // Mods' patches on data (offline/mods/mods.h): the image is in guest memory, the game has not started.
     if (auto* memory = runtime()->memory()) nhl::mods::ApplyDataPatches(memory->TranslateVirtual<uint8_t*>(0));
@@ -1152,6 +1154,7 @@ class NhllegacyApp : public rex::ReXApp {
   }
 
   void OnShutdown() override {
+    nhl::user_music::Shutdown();
 #ifdef NHL_PGO_INSTRUMENT
     // Safety net: OnShutdown runs at the START of OnDestroy, before the teardown
     // that hangs — so flush the PGO profile here too (covers an X-close exit).

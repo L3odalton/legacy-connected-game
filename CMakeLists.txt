@@ -78,6 +78,8 @@ set(NHLLEGACY_SOURCES
     # was never captured in the title patch, so a from-public-source runtime
     # doesn't define them. Remove when the pass is reimplemented SDK-side.
     shared/media/present_grade_compat.cpp
+    # The game's Custom Audio: the folders under NHL_MUSIC_DIR as the console's playlists.
+    shared/media/user_music.cpp
     # Intel hybrid (P/E-core) thread placement: pins the process default CPU set to
     # the Performance cores so the recomp's heavy threads don't land on E-cores.
     # Env-gated (NHL_PIN_PCORES, default ON); no-op on AMD / non-hybrid CPUs. Called
