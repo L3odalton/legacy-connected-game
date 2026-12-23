@@ -954,6 +954,14 @@ void WriteNotification(const std::filesystem::path &root, const std::filesystem:
   try {
     const std::filesystem::path notification =
         "fe/ion/game/components/nhl_proshopnotification.big";
+    // [LC] The game's own main-menu message stays: it is where the game announces a new tuner
+    // set and takes the button that downloads it. NHL_WELCOME_BANNER=1 brings the welcome back.
+    if (const char *banner = std::getenv("NHL_WELCOME_BANNER"); !banner || banner[0] != '1') {
+      std::error_code ec;
+      std::filesystem::remove(cache / notification, ec);
+      REXLOG_INFO("[branding] menu notification: the game's own");
+      return;
+    }
     // A recent ranked game replaces the welcome: a promotion, or the rating change.
     // Only an answer already in: the loose tree records every file's size when it
     // mounts, right after this, so the file must not change later.

@@ -3,7 +3,19 @@
 #include <rex/types.h>
 #include "generated/default/nhllegacy_init.h"
 
+#include <cstdlib>
+
 #include "online/client/network/online.h"
+
+// [LC] The server publishes its own tuner set and the game is to download it, so the check runs as
+// the game has it. NHL_TUNER_CHECK=skip brings back the behaviour below (every set counts as current).
+static bool SkipTunerCheck() {
+  static const bool skip = [] {
+    const char* e = std::getenv("NHL_TUNER_CHECK");
+    return e && e[0] == 's';
+  }();
+  return skip;
+}
 
 // --- Tuner set check -----------------------------------------------------------
 // Before a match the game checks its gameplay tuner set against the server's
@@ -14,7 +26,7 @@
 REX_EXTERN(__imp__sub_82BCB360);
 REX_EXTERN(__imp__sub_82BCB3C0);
 extern "C" REX_FUNC(sub_82BCB3C0) {
-  if (!nhl::online::Enabled()) return __imp__sub_82BCB3C0(ctx, base);
+  if (!nhl::online::Enabled() || !SkipTunerCheck()) return __imp__sub_82BCB3C0(ctx, base);
   if (nhl::online::Trace()) REXLOG_INFO("[online] tuner set check: not current -> treated as current");
   __imp__sub_82BCB360(ctx, base);
 }
@@ -23,7 +35,7 @@ extern "C" REX_FUNC(sub_82BCB3C0) {
 // "Dynamic Ratings could not be downloaded".
 REX_EXTERN(__imp__sub_82BCB480);
 extern "C" REX_FUNC(sub_82BCB480) {
-  if (!nhl::online::Enabled() || ctx.r5.u32 == 1) return __imp__sub_82BCB480(ctx, base);
+  if (!nhl::online::Enabled() || !SkipTunerCheck() || ctx.r5.u32 == 1) return __imp__sub_82BCB480(ctx, base);
   if (nhl::online::Trace()) REXLOG_INFO("[online] tuner set download failed -> treated as current");
   __imp__sub_82BCB360(ctx, base);
 }
