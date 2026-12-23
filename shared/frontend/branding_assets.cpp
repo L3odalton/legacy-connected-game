@@ -782,6 +782,19 @@ std::vector<std::filesystem::path> StampInputs(const std::string &stamp) {
 // ranked game. True when all of them were made.
 bool Generate(const std::filesystem::path &root, const std::filesystem::path &cache) {
   bool complete = true;
+  if (!MarksEnabled()) try {
+    const std::filesystem::path title = "fe/ion/game/screens/bootflow/03_pressstart.big";
+    if (!nhl::mods::Provides(RelText(title))) {
+      if (auto direct = WithDirectStart(Source(root, title))) {
+        Write(cache / title, *direct);
+        REXLOG_INFO("[menu-speed] title starts without a button press");
+      } else {
+        REXLOG_INFO("[menu-speed] title keeps its Press Start");
+      }
+    }
+  } catch (const std::exception &e) {
+    REXLOG_WARN("[menu-speed] title unchanged: {}", e.what());
+  }
   if (MarksEnabled()) try {
     const std::filesystem::path title =
         "fe/ion/game/screens/bootflow/03_pressstart.big";

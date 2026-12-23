@@ -138,6 +138,32 @@ void BootBackground(Entry &entry) {
 // the quad shows the same area at twice the detail. The quad covers texels
 // 0..476, so the art is centred on 238 across (not 256), and 163 down, where
 // the EA logo sat.
+// [LC] The title screen as the game ships it, but started without a button press: the same
+// script change WithTitle makes for the themed title (showPressStart, then startPressed(0)).
+// NHL_MENU_SPEED=0 keeps the prompt. Returns nothing when the script is not the known one.
+std::optional<Bytes> WithDirectStart(const Bytes &original) {
+  const char *speed = std::getenv("NHL_MENU_SPEED");
+  if (speed && std::string_view(speed) == "0") return std::nullopt;
+  auto entries = Parse(original);
+  auto script = std::find_if(entries.begin(), entries.end(),
+                             [](const Entry &e) { return e.name == "0" && !e.marker; });
+  if (script == entries.end()) return std::nullopt;
+  auto actions = Unpack(script->bytes);
+  const Bytes guard{0xb9, 0x01, 0xaf, 0xca, 0x73, 0x49, 0x12,
+                    0x9d, 0, 0, 0, 0, 0, 0, 3, 0x59, 0xb0, 0xcb};
+  auto at = std::search(actions.begin(), actions.end(), guard.begin(), guard.end());
+  const Bytes handler{0xb9, 4, 0x5a, 0xb0, 0x4e, 0x76, 0x3e};
+  if (at == actions.end() ||
+      std::search(at + 1, actions.end(), guard.begin(), guard.end()) != actions.end() ||
+      std::search(actions.begin(), actions.end(), handler.begin(), handler.end()) == actions.end())
+    return std::nullopt;
+  const Bytes enter{0x59, 0xb0, 0xcb,        // showPressStart()
+                    0x59, 0x5a, 0xb0, 0x4e,  // startPressed(0)
+                    0x76, 0x3e};             // return undefined
+  std::copy(enter.begin(), enter.end(), at);
+  script->bytes = Pack(actions);
+  return Repack(original, entries);
+}
 Bytes WithTitle(const Bytes &original, const Art &art) {
   constexpr unsigned kOld = 512, kSize = 1024, kScale = kSize / kOld;
   auto entries = Parse(original);
