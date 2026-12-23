@@ -15,7 +15,9 @@ import struct
 import zipfile
 
 FILES = ["NHLLegacy.exe", "lcconnect.exe", "SDL3.dll",
-         "msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll", "whats_new.txt", "shaders.bin"]
+         "msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll", "whats_new.txt", "shaders.bin",
+         # the Xbox 360 build (nhl/launcher/app/xbox.h)
+         "xbox/nhllegacy.exe", "xbox/rexruntime.dll", "xbox/amd_fidelityfx_vk.dll"]
 DIRS = ["ffmpeg", "licenses", "tools/ealayer3"]
 
 

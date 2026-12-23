@@ -14,12 +14,15 @@
 #include "plat.h"
 #include "sony.h"
 #include "version.h"
+#include "xbox.h"
 
 using namespace look;
 namespace fs = std::filesystem;
 
 namespace {
 constexpr const char* kFolder = "NHL Legacy";
+// Either build's game is in dir, whole.
+bool game_there(const fs::path& dir) { return install_complete(dir.wstring()) || xbox::installed(dir); }
 constexpr uint64_t kGB = 1ull << 30;   // as Explorer counts
 
 std::string gb(uint64_t n) { return std::to_string(n / kGB) + " GB"; }
@@ -109,7 +112,7 @@ void App::start(const std::vector<std::string>& args, const path& exe)
     const path here = exe.parent_path();
     std::error_code ec;
     if (removing) go(Page::Remove, "remove");
-    else if (!source.zip_size && install_complete(here.wstring())) { dir = here; enter_home(); }
+    else if (!source.zip_size && game_there(here)) { dir = here; enter_home(); }
     else {
         const path old = plat::registered_dir();
         if (!source.zip_size && fs::exists(here / "program_files.txt", ec)) dir = here;   // the game files are gone
@@ -158,6 +161,13 @@ void App::picked(Pick what, const path& p)
     case Pick::Iso:
     case Pick::GameFolder:
         game = {};
+        if (what == Pick::Iso && xbox::disc(p)) {   // which game it is shows when it is copied
+            game.src = p;
+            game.found = "Xbox 360 disc";
+            game.xbox = true;
+            check_dir();
+            break;
+        }
         game.error = game_error(check_game_source(p.wstring(), &info));
         if (game.error.empty()) {
             game.src = p;
@@ -222,7 +232,7 @@ void App::set_dir(const path& p)
 {
     std::error_code ec;
     // A folder with other things in it gets one of our own inside.
-    const bool ours = install_complete(p.wstring()) || fs::exists(p / "program_files.txt", ec);
+    const bool ours = game_there(p) || fs::exists(p / "program_files.txt", ec);
     dir = ours || p.filename() == kFolder ? p : p / kFolder;
     check_dir();
 }
@@ -232,12 +242,12 @@ void App::check_dir()
     std::error_code ec;
     dir_error.clear();
     if (repairing) { dir_used = false; return; }    // the folder is this one, and has room
-    dir_used = install_complete(dir.wstring());
+    dir_used = game_there(dir);
     if (!can_write(dir)) { dir_error = "Only an administrator can write here. Choose another folder."; dir_used = false; return; }
     if (dir_used) { dir_note = "Already installed here. Saves and settings stay."; return; }
     // A folder stays where it is and is only read.
-    const uint64_t all = (game.src.empty() || fs::is_regular_file(game.src, ec) ? 10 : 3) * kGB;
-    const uint64_t have = package::folder_size(dir / "game") + package::folder_size(dir / "data");
+    const uint64_t all = (game.xbox ? xbox::kNeeds : game.src.empty() || fs::is_regular_file(game.src, ec) ? 10 : 3) * kGB;
+    const uint64_t have = game.xbox ? package::folder_size(xbox::game(dir)) : package::folder_size(dir / "game") + package::folder_size(dir / "data");
     const uint64_t need = all > have ? all - have : 0;
     path p = dir;
     while (!fs::exists(p, ec) && p != p.parent_path()) p = p.parent_path();
@@ -315,12 +325,17 @@ void App::install()
     progress.frac = 0;
     { std::lock_guard<std::mutex> l(progress.m); progress.log.clear(); }
     program_frac = 0;
+    game_frac = game.xbox && !dir_used ? 0 : -1;
     work_error.clear();
     const std::string theme = look::light ? "light" : "dark";
     job = Job::Install;
     worker = std::thread([this, theme, whole = !dir_used, anew = repairing] {
         work_error = package::install(source, dir, program_frac, progress.cancel);
-        if (work_error.empty() && whole) {
+        if (work_error.empty() && whole && game.xbox) {
+            std::string log;
+            work_error = xbox::install(dir, game.src, game_frac, progress.cancel, log);
+            std::ofstream(dir / "logs" / "install.log", std::ios::binary) << log;
+        } else if (work_error.empty() && whole) {
             run_install({ dir.wstring(), game.src.wstring(), update.src.wstring(), L"", anew }, progress);
             std::string log;
             { std::lock_guard<std::mutex> l(progress.m); log = progress.log; }
@@ -447,11 +462,12 @@ void App::draw_setup(ImVec2 o, ImVec2 size)
             l = { { game.found, C.good } };
             b = { { "iso", "Change", Kind::Quiet, [this] { game = {}; check_dir(); focus = "iso"; } } };
         } else {
-            l = { game.error.empty() ? std::pair{ std::string("Decrypted ISO or folder"), C.dim } : std::pair{ game.error, C.error } };
+            l = { game.error.empty() ? std::pair{ std::string("Xbox 360 ISO, or PS3: decrypted ISO or folder"), C.dim } : std::pair{ game.error, C.error } };
             b = { { "iso", "Choose ISO", Kind::Quiet, [this] { choose(Pick::Iso); } }, { "folder", "Choose folder", Kind::Quiet, [this] { choose(Pick::GameFolder); } } };
         }
         y += row(at_y(), in, "NHL Legacy Edition", l, !game.src.empty(), b, true);
 
+        if (!game.xbox) {      // the Xbox 360 disc needs none
         if (loading) {
             l = { { "Downloading, " + percent(load_frac), C.dim } };
             b = { { "pkg", "Cancel", Kind::Quiet, [this] { load_cancel = true; } } };
@@ -464,6 +480,7 @@ void App::draw_setup(ImVec2 o, ImVec2 size)
                   { "pkg", "Choose file", Kind::Quiet, [this] { choose(Pick::Update); } } };
         }
         y += row(at_y(), in, "Update 1.01", l, !loading && !update.src.empty(), b);
+        }
     }
     const ImU32 dc = dir_error.empty() ? C.dim : C.error;
     if (!repairing) {
@@ -481,7 +498,7 @@ void App::draw_setup(ImVec2 o, ImVec2 size)
     }
 
     if (!source.ok()) y += text(at_y(), "This download is not complete. Download it again.", 13, C.error).y + 10 * S;
-    const bool ready = source.ok() && dir_error.empty() && !loading && (dir_used || (!game.src.empty() && !update.src.empty()));
+    const bool ready = source.ok() && dir_error.empty() && !loading && (dir_used || (!game.src.empty() && (game.xbox || !update.src.empty())));
     if (button("install", at_y(), ImVec2(in, 40 * S), repairing ? "Repair" : dir_used ? "Use this installation" : "Install", Kind::Primary, ready, 15)) install();
     focus_on("install");
     y += 40 * S;
@@ -592,16 +609,18 @@ void App::draw_installing(ImVec2 o, ImVec2 size)
     static constexpr double kShare[] = { 0, .55, .25, .08, .10, .02 };
     const int step = progress.step, steps = progress.steps, k = step + (steps == 4 ? 1 : 0);
     double f = .05 * program_frac;
-    if (step) {
+    const double gf = game_frac;
+    if (gf >= 0) f = .02 * program_frac + .98 * gf;
+    else if (step) {
         double before = 0, all = 0;
         for (int i = steps == 4 ? 2 : 1; i <= 5; i++) { all += kShare[i]; if (i < k) before += kShare[i]; }
         f = .05 + .95 * (before + kShare[std::clamp(k, 1, 5)] * std::clamp((double)progress.frac, 0.0, 1.0)) / all;
     }
     static double shown = 0;                      // never backwards within one run
-    shown = step || program_frac > .5 ? std::max(shown, f) : f;
+    shown = step || gf > 0 || program_frac > .5 ? std::max(shown, f) : f;
     look::progress(p, in, shown);
     const std::string pc = percent(shown);
-    text(p + ImVec2(0, 16 * S), progress.cancel ? "Stopping" : step ? step_label(step, steps) : "Copying the program", 13, C.dim);
+    text(p + ImVec2(0, 16 * S), progress.cancel ? "Stopping" : gf >= .45 ? "Unpacking the game" : gf > 0 ? "Copying the game" : step ? step_label(step, steps) : "Copying the program", 13, C.dim);
     text(p + ImVec2(in - measure(pc, 13).x, 16 * S), pc, 13, C.dim);
     p.y += body;
     if (button("cancel", p, ImVec2(in, 40 * S), "Cancel", Kind::Quiet, !progress.cancel)) progress.cancel = true;

@@ -74,7 +74,7 @@ struct App {
     bool waiting() const { return busy() || reading || account.on() || season.on() || newer.on() || known.on() || forget.on() || mail.on() || connecting; }
 
 private:
-    struct Choice { path src; std::string found, error; };
+    struct Choice { path src; std::string found, error; bool xbox = false; };     // xbox: an Xbox 360 disc image
     Choice game, update;
     // the download from Sony
     std::thread loader;
@@ -92,6 +92,7 @@ private:
     std::thread worker;
     InstallProgress progress;
     std::atomic<double> program_frac{ 0 };
+    std::atomic<double> game_frac{ -1 };   // of the Xbox 360 build's game; below 0: the PS3 build's is being installed
     std::atomic<bool> work_done{ false };
     std::string work_error;
     bool keep = true;               // removal: leave the player's own files

@@ -20,7 +20,9 @@ constexpr const char* kNews = "whats_new.txt";
 constexpr const char* kKept = "kept.txt";      // in an update: the files that stay as they are, so they are not in it
 // What belongs to the program when it lies in a folder (and what goes into the package).
 const char* const kFiles[] = { "NHLLegacy.exe", "shaders.bin", "lcconnect.exe", "SDL3.dll", "msvcp140.dll",
-                               "vcruntime140.dll", "vcruntime140_1.dll", kBuild, kNews };
+                               "vcruntime140.dll", "vcruntime140_1.dll", kBuild, kNews,
+                               // the Xbox 360 build (xbox.h)
+                               "xbox/nhllegacy.exe", "xbox/rexruntime.dll", "xbox/amd_fidelityfx_vk.dll" };
 const char* const kDirs[] = { "ffmpeg", "licenses", "tools/ealayer3" };
 
 struct Part { std::string name; uint64_t size; };
@@ -276,14 +278,17 @@ std::string uninstall(const fs::path& dir, bool keep)
         fs::remove(dir / f, ec);
         if (ec) return plat::utf8(f.filename()) + " is in use. Close the game and try again.";
     }
-    std::vector<const char*> dirs = { "data", "game", "logs" };
-    if (!keep) for (const char* d : { "user", "mods", "music" }) dirs.push_back(d);
+    std::vector<const char*> dirs = { "data", "game", "logs", "xbox/game", "xbox/logs" };
+    if (!keep) for (const char* d : { "user", "mods", "music", "xbox/user" }) dirs.push_back(d);
     std::string err;
     for (const char* d : dirs) {
         fs::remove_all(dir / d, ec);
         if (ec) err = "Some files in " + plat::utf8(dir / d) + " could not be removed.";
     }
     if (!keep) fs::remove(dir / "nhl_settings.ini", ec);
+    for (const char* f : { "vp6_bridge.txt", "nhl_profile_id.txt" }) fs::remove(dir / "xbox" / f, ec);     // the game's own notes
+    if (!keep) fs::remove(dir / "xbox" / "nhl_enhancements.ini", ec);
+    fs::remove(dir / "xbox", ec);                                                                      // only when empty
     for (const fs::path& f : files)
         for (fs::path p = f.parent_path(); !p.empty(); p = p.parent_path()) fs::remove(dir / p, ec);   // only when empty
     fs::remove(dir / kList, ec);

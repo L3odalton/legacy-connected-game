@@ -238,6 +238,8 @@ def main():
     a.add_argument("--server", default=beside[0] if beside else "")
     a.add_argument("--update")
     a.add_argument("--game", action="append", default=[])
+    a.add_argument("--xbox", required=True, help="the folder the Xbox 360 build was built in: it holds nhllegacy.exe, "
+                                                 "rexruntime.dll and amd_fidelityfx_vk.dll")
     a.add_argument("--out", default=os.path.join(ROOT, "dist", "NHL Legacy.exe"))
     a = a.parse_args()
     check_tools(a.server)
@@ -258,6 +260,9 @@ def main():
     get_parts(program)
     shutil.copy2(NEWS, program)
     shutil.copy2(os.path.join(ROOT, "nhl", "build", "NHLLegacy.exe"), program)
+    os.makedirs(os.path.join(program, "xbox"), exist_ok=True)
+    for n in ("nhllegacy.exe", "rexruntime.dll", "amd_fidelityfx_vk.dll"):
+        shutil.copy2(os.path.join(a.xbox, n), os.path.join(program, "xbox"))
 
     collect_shaders(program, a.game + installed_game())
 

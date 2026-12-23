@@ -16,6 +16,7 @@
 #include "look.h"
 #include "pages.h"
 #include "plat.h"
+#include "xbox.h"
 
 using namespace look;
 namespace fs = std::filesystem;
@@ -28,8 +29,6 @@ constexpr const char* kBind = "127.0.0.1";
 // files in xbox\game. It is played in place of the PS3 build. It talks to the same helper; its
 // game traffic goes through the helper's tunnel (lcconnect, xboxtunnel.go).
 constexpr const char* kXboxTunnel = "127.0.0.1:47801";
-static std::filesystem::path xbox_exe(const std::filesystem::path& dir) { return dir / "xbox" / "nhllegacy.exe"; }
-static bool xbox_build(const std::filesystem::path& dir) { std::error_code ec; return std::filesystem::exists(xbox_exe(dir), ec); }
 constexpr double kLoadShare = .9;       // the download's part of an update
 
 }  // namespace
@@ -454,8 +453,15 @@ void App::prepare()
         const std::wstring at = dir.wstring();
         std::ofstream log(dir / "logs" / (run + ".launcher.log"), std::ios::binary);
         if (!where.empty()) log << "server: " << where << "\n";      // for the bug report
-        // The Xbox 360 build takes none of the PS3 build's files.
-        if (xbox_build(dir)) { log << "build: xbox\n"; songs_error.clear(); work_done = true; return; }
+        // The Xbox 360 build takes none of the PS3 build's files: the season is made to fit it.
+        if (xbox::installed(dir)) {
+            log << "build: xbox\n";
+            songs_error.clear();
+            work_error = xbox::season(dir, dir / "data" / "season", log);
+            if (!work_error.empty()) log << "ERROR: " << work_error << "\n";
+            work_done = true;
+            return;
+        }
         std::string note;
         // The player's songs: without them the game still runs.
         songs_error = build_trax(at, &note);
@@ -498,12 +504,16 @@ void App::connected(const std::string& l)
 
 void App::start_game()
 {
-    if (xbox_build(dir)) {
+    if (xbox::installed(dir)) {
         const std::filesystem::path x = dir / "xbox";
-        Child::Setup s = { .exe = xbox_exe(dir), .args = { "--game_data_root", plat::utf8(x / "game"), "--user_data_root", plat::utf8(x / "user") },
+        Ini video;
+        video.load((dir / "nhl_settings.ini").wstring());
+        xbox::settings(dir, video.get("video", "fullscreen") != "0");
+        Child::Setup s = { .exe = xbox::exe(dir), .args = { "--game_data_root", plat::utf8(xbox::game(dir)), "--user_data_root", plat::utf8(xbox::user(dir)) },
                            .dir = x, .out = dir / "logs" / (run + ".out.log"), .err = dir / "logs" / (run + ".err.log") };
-        // NHL_MATCH_SERVER: the build asks another project's server for accounts and scores unless it is named one; nobody answers here.
-        s.env = { { "NHL_MATCH_SERVER", "http://127.0.0.1:9" }, { "DISABLE_CH_LAYER", "1" } };
+        // Without NHL_MATCH_SERVER the build asks no server of another project for accounts and scores; NHL_SCHEDULE_OFFLINE
+        // keeps it from the NHL's schedule service. The movies are decoded by the ffmpeg the launcher brings.
+        s.env = { { "NHL_SCHEDULE_OFFLINE", "1" }, { "DISABLE_CH_LAYER", "1" }, { "NHL_VP6_FFMPEG", plat::utf8(dir / "ffmpeg" / "ffmpeg.exe") } };
         if (online) {
             s.env.insert(s.env.end(), { { "NHL_ONLINE", "1" }, { "NHL_ONLINE_SERVER", kBind }, { "NHL_ONLINE_IP", kBind },
                                         { "NHL_ONLINE_TUNNEL", kXboxTunnel }, { "NHL_PROFILE_NAME", name } });
