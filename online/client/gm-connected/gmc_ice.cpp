@@ -23,6 +23,7 @@
 #include <rex/logging.h>
 
 #include "online/client/gm-connected/gmc32.h"
+#include "shared/frontend/branding.h"
 #include "online/client/network/online.h"
 
 namespace {
@@ -61,7 +62,7 @@ namespace nhl::online {
 
 bool GmcIce() {
   static const bool off = Env("NHL_GMC_ICE", '0');
-  return !off && g_open.load(std::memory_order_relaxed) && nhl_gmc32 && !nhl_gmc32_offline;
+  return nhl::branding::MarksEnabled() && !off && g_open.load(std::memory_order_relaxed) && nhl_gmc32 && !nhl_gmc32_offline;
 }
 
 void GmcIceOpen(bool open) {

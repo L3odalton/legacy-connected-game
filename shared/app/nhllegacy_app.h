@@ -622,7 +622,7 @@ class NhllegacyApp : public rex::ReXApp {
   void OnPostSetup() override {
     namespace fs = rex::filesystem;
     // The SDK titles the window after the app ("nhllegacy <build>").
-    if (window()) window()->SetTitle("RinkSide");
+    if (window()) window()->SetTitle("NHL Legacy");
     // Keep the PC and the screen awake while the game runs. A controller (SDL/XInput) never resets
     // Windows' idle timer the way the keyboard and mouse do, so a laptop playing on a pad alone
     // fell asleep mid-game at its sleep timeout. ES_CONTINUOUS holds for this thread's life (the

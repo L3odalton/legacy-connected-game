@@ -175,7 +175,7 @@ bool OpenReport() {
                 t.wHour, t.wMinute, t.wSecond);
   g_file = CreateFileW(path, GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
   if (g_file == INVALID_HANDLE_VALUE) return false;
-  Add("RinkSide crash report\nversion: %s\nonline: %s\ntime (UTC): %04u-%02u-%02u %02u:%02u:%02u.%03u\n", g_version,
+  Add("NHL Legacy crash report\nversion: %s\nonline: %s\ntime (UTC): %04u-%02u-%02u %02u:%02u:%02u.%03u\n", g_version,
       g_online ? "yes" : "no", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond, t.wMilliseconds);
   Add("thread: %lu\n", GetCurrentThreadId());
   return true;
@@ -291,11 +291,11 @@ void OnAbort(int) {
   // The game would otherwise just vanish. Tell the player what happened and what helps.
   if (gpu_lost && !std::getenv("NHL_CRASH_NO_DIALOG"))
     MessageBoxW(nullptr,
-                L"Your graphics card stopped responding (the graphics device was lost), so RinkSide has to "
+                L"Your graphics card stopped responding (the graphics device was lost), so NHL Legacy has to "
                 L"close.\n\nThis is usually the GPU driver resetting. Update your graphics driver. If it keeps "
-                L"happening, lower \"Render resolution\" or turn off supersampling in the RinkSide launcher's "
+                L"happening, lower \"Render resolution\" or turn off supersampling in the launcher's "
                 L"settings, and close other programs that use the GPU (overlays, recorders).",
-                L"RinkSide - graphics device lost", MB_OK | MB_ICONERROR | MB_SYSTEMMODAL | MB_SETFOREGROUND);
+                L"NHL Legacy - graphics device lost", MB_OK | MB_ICONERROR | MB_SYSTEMMODAL | MB_SETFOREGROUND);
 }
 
 }  // namespace

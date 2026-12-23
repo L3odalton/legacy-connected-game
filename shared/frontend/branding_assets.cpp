@@ -688,6 +688,13 @@ void Write(const std::filesystem::path &output, const Bytes &bytes) {
 #endif
 
 bool NativeMenuThemeEnabled() { return native_menu::Enabled(); }
+bool MarksEnabled() {
+  static const bool on = [] {
+    const char *v = std::getenv("NHL_RINKSIDE_MARKS");
+    return v && *v == '1';
+  }();
+  return on;
+}
 
 // Keep recently viewed logos in RAM. Prebuilding every team in every format
 // would create hundreds of megabytes of extra files on every install.
@@ -749,7 +756,7 @@ std::string InputsStamp(const std::vector<std::filesystem::path> &inputs) {
   std::string stamp = "skip\t" + std::string(skip ? skip : "") + "\tspectate_ui\t" +
                       std::string(spectate ? spectate : "") + "\tmenu_speed\t" +
                       std::string(menu_speed ? menu_speed : "") + "\tnative_menu\t" +
-                      std::string(theme ? theme : "") + "\tmods\t" + nhl::mods::StampKey() +
+                      std::string(theme ? theme : "") + "\tmarks\t" + (MarksEnabled() ? "1" : "0") + "\tmods\t" + nhl::mods::StampKey() +
                       "\n" + line(exe);
   for (const auto &p : inputs)
     stamp += line(p);
@@ -775,7 +782,7 @@ std::vector<std::filesystem::path> StampInputs(const std::string &stamp) {
 // ranked game. True when all of them were made.
 bool Generate(const std::filesystem::path &root, const std::filesystem::path &cache) {
   bool complete = true;
-  try {
+  if (MarksEnabled()) try {
     const std::filesystem::path title =
         "fe/ion/game/screens/bootflow/03_pressstart.big";
     const std::filesystem::path secondary =
@@ -815,7 +822,7 @@ bool Generate(const std::filesystem::path &root, const std::filesystem::path &ca
       REXLOG_WARN("[branding] EA intro movie kept: {}", e.what());
     }
   }
-  try {
+  if (MarksEnabled()) try {
     const unsigned redrawn = RedrawMenuLogos(root, cache);
     complete = complete && redrawn == std::size(kSlots);
     REXLOG_INFO("[branding] {} of {} menu EA logos redrawn", redrawn, std::size(kSlots));
@@ -900,7 +907,7 @@ bool Generate(const std::filesystem::path &root, const std::filesystem::path &ca
       REXLOG_WARN("[branding] main menu left unchanged: {}", e.what());
     }
   }
-  {
+  if (MarksEnabled()) {
     const std::filesystem::path welcome = "fe/ion/online/screens/login/welcomebackscreen.big";
     try {
       WriteMarkMovie(root, cache);
@@ -1126,6 +1133,7 @@ std::shared_ptr<const std::vector<uint8_t>> PatchArenaTextures(const std::vector
                                                                unsigned *redrawn) {
   if (redrawn)
     *redrawn = 0;
+  if (!MarksEnabled()) return nullptr;
   try {
     const auto rasters = Rx2Rasters(rx2);
     std::shared_ptr<std::vector<uint8_t>> out;

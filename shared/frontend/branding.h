@@ -39,6 +39,9 @@ std::shared_ptr<const std::vector<uint8_t>> GmcIceLogo(const std::vector<uint8_t
 enum class IcePartner { kNone, kZamboni, kRinkSide };
 std::shared_ptr<const std::vector<uint8_t>> IcePartnerLogo(const std::vector<uint8_t> &rx2, IcePartner partner);
 bool NativeMenuThemeEnabled();
+// [LC] RinkSide's own marks (title, menu logos and theme, arena boards, ice logos, login mark).
+// Off unless NHL_RINKSIDE_MARKS=1: the game then shows what it ships with.
+bool MarksEnabled();
 std::shared_ptr<const std::vector<uint8_t>> MenuLogo(std::string_view path,
                                                     const std::filesystem::path &host);
 // Native menu artwork for Xbox face buttons or PlayStation controls. Sony uses

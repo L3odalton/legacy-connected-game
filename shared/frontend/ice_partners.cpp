@@ -38,7 +38,7 @@ constexpr Partner kPartners[] = {
 bool On() {
   static const bool on = [] {
     const char *v = std::getenv("NHL_ICE_PARTNERS");
-    return !(v && *v == '0');
+    return nhl::branding::MarksEnabled() && !(v && *v == '0');
   }();
   return on;
 }
