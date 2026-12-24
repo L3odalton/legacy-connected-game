@@ -431,13 +431,10 @@ class NhllegacyApp : public rex::ReXApp {
 #ifdef NHL_HAVE_VULKAN_BACKEND
     // Enhancement A (documentation/archive/vulkan-enhancements-kickoff-prompt.md §3.A): internal-
     // resolution supersampling. The SDK renders the guest 1280x720 internally and
-    // downsamples to the window; draw_resolution_scale is an integer multiplier
-    // (2 => 1440p internal). Env-driven so 1x/2x A/B needs no rebuild. Only
-    // meaningful on the Vulkan fsi path; clamp 1..2. Capped at 2x because at 3x/4x
-    // the scaled resolve buffer (512 MB * scale_area) exceeds this GPU class's 4 GB
-    // maxStorageBufferRange, so CPU-reread equipment composites can't be read back
-    // (render black) and reading past 4 GB hard-faults the GPU. Falls back to the
-    // default 1 when unset/invalid.
+    // scales to the window; draw_resolution_scale is an integer multiplier
+    // (2 => 1440p, 3 => 2160p internal). Env-driven so A/B needs no rebuild.
+    // Clamped to 1..nhl::kMaxSupersampling. Falls back to the default 1 when
+    // unset/invalid.
     if (std::getenv("NHL_VK_BACKEND")) {
       // Supersampling scale: the persisted overlay choice (nhl_enhancements.ini)
       // takes effect at launch; NHL_VK_SS env is a dev override. 0 => unset, leave
@@ -455,14 +452,15 @@ class NhllegacyApp : public rex::ReXApp {
         REXCVAR_SET(half_pixel_offset, false);
         REXLOG_INFO("[nhl-vk-ss] internal resolution 1.5x (internal 1920x1080)");
       } else if (scale >= 1) {
-        // Hard cap at 2x (see above). NHL_VK_SS_ALLOW_UNSAFE=1 lifts the cap for
-        // developers reproducing the >4 GB scaled-buffer fault; do NOT ship with it.
-        int32_t ss_cap = std::getenv("NHL_VK_SS_ALLOW_UNSAFE") ? 4 : 2;
+        // NHL_VK_SS_ALLOW_UNSAFE=1 allows 4x, beyond what is known to work, for
+        // developers; do NOT ship with it.
+        int32_t ss_cap = std::getenv("NHL_VK_SS_ALLOW_UNSAFE") ? 4 : nhl::kMaxSupersampling;
         if (scale > ss_cap) scale = ss_cap;
         REXCVAR_SET(draw_resolution_scale_x, scale);
         REXCVAR_SET(draw_resolution_scale_y, scale);
-        REXLOG_INFO("[nhl-vk-ss] internal-resolution supersampling {}x "
-                    "(internal {}x{})",
+        // Requested - the SDK logs what the GPU allows ("[scale]"), and turns the
+        // half-pixel offset off if that is 3x: only it knows the final scale.
+        REXLOG_INFO("[nhl-vk-ss] internal-resolution supersampling {}x (internal {}x{})",
                     scale, 1280 * scale, 720 * scale);
       }
 
@@ -897,9 +895,11 @@ class NhllegacyApp : public rex::ReXApp {
   // Replay-and-screenshot mode. With NHL_REPLAY_XTR=<frame.xtr>, replay the
   // captured frame through the live backend + presenter (instead of launching
   // the guest), read back the presented image, and write replay_frame.png next
-  // to the exe. Reuses the host's fully set-up window/presenter/command
-  // processor, so the resolves + scaler complete — unlike the headless tool,
-  // where IssueSwap had no presenter to flush into (black output).
+  // to the exe, or the file NHL_REPLAY_OUT names. The process ends by itself,
+  // with exit code 1 when there is no such picture. Reuses the host's fully
+  // set-up window/presenter/command processor, so the resolves + scaler complete
+  // — unlike the headless tool, where IssueSwap had no presenter to flush into
+  // (black output).
   void LaunchModule() override {
 #ifdef NHL_PGO_INSTRUMENT
     // PGO capture helper: with NHL_PGO_DUMP_AFTER=<seconds>, play normally, then
@@ -1229,12 +1229,28 @@ class NhllegacyApp : public rex::ReXApp {
       REXLOG_ERROR("[nhl-replay] no graphics system");
       return false;
     }
+    // Every draw has to be in the picture: with asynchronous compilation a draw
+    // is left out until its pipeline is ready, so the picture would depend on how
+    // fast the compiler threads were. Off, each pipeline is finished before its
+    // first draw. Nothing is queued yet: the shader storage is only loaded with
+    // the game.
+    if (!rex::cvar::SetFlagByName("async_shader_compilation", "false")) {
+      REXLOG_ERROR("[nhl-replay] cannot turn asynchronous shader compilation off");
+      return false;
+    }
     const nhl::replay::ReplayStats stats = nhl::replay::ReplayTrace(*gs, xtr_path);
     REXLOG_INFO(
         "[nhl-replay] {}: {} draw packets, {} leaf packets, {} resolves, {} frames "
         "(skipped {} wait_reg_mem, {} empty)",
         xtr_path, stats.draw_packets, stats.primary_packets, stats.memory_ranges, stats.frames,
         stats.skipped_wait_reg_mem, stats.skipped_empty_leaves);
+    // A trace that broke off, or that never reached a swap, leaves an older frame
+    // or nothing in the presenter, which must not pass for the result.
+    if (!stats.ok || !stats.frames || !stats.draw_packets) {
+      REXLOG_ERROR("[nhl-replay] {} could not be replayed: {}", xtr_path,
+                   stats.error.empty() ? "no complete frame with draws in it" : stats.error);
+      return false;
+    }
 
     auto* presenter = gs->presenter();
     if (!presenter) {
@@ -1258,8 +1274,15 @@ class NhllegacyApp : public rex::ReXApp {
         d[3] = 255;
       }
     }
+    const char* out_env = std::getenv("NHL_REPLAY_OUT");
     const std::string out =
-        (rex::filesystem::GetExecutableFolder() / "replay_frame.png").string();
+        out_env && *out_env
+            ? std::string(out_env)
+            : (rex::filesystem::GetExecutableFolder() / "replay_frame.png").string();
+    std::error_code ec;
+    if (const auto folder = std::filesystem::path(out).parent_path(); !folder.empty()) {
+      std::filesystem::create_directories(folder, ec);
+    }
     if (nhl::replay::WritePng(out, img.width, img.height, rgba.data())) {
       REXLOG_INFO("[nhl-replay] wrote {} ({}x{})", out, img.width, img.height);
       return true;

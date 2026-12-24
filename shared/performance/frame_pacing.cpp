@@ -21,6 +21,13 @@
 // NHL_FRAME_LIMITER=0 restores the vblank cap (Console: the game's own pacing).
 // Uncapped = interval 1 at a 1000 Hz vblank, no wait.
 //
+// V-Sync on presents through a FIFO swapchain, which is a clock of its own. Two
+// clocks at nearly the same rate drift through each other and drop or repeat a
+// frame each time they cross, so only one paces the game (PickClock): the display
+// when the cap is at or above its refresh rate, or there is no cap; the limiter
+// below that, following the display's measured refresh where the cap is a whole
+// fraction of it (60 on 120 Hz). V-Sync off: the limiter alone, or nothing.
+//
 // Simulation speed does not follow the frame rate: the game times play from
 // the guest clock. Checked with CPU-vs-CPU Play Now games: the game clock ran
 // 6.0 game-s per real second at the stock cap and with a 120 fps cap while the
@@ -32,6 +39,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <string>
@@ -53,14 +61,18 @@
 
 #include "generated/default/nhllegacy_init.h"
 #include "online/client/netplay/netplay.h"
+#include "shared/renderer/core/nhl_present_pacing.h"
 
 #include <rex/cvar.h>
 #include <rex/graphics/graphics_system.h>
 #include <rex/hook.h>
 #include <rex/logging.h>
+#include <rex/ui/presenter.h>
 
 REXCVAR_DECLARE(int32_t, guest_vblank_rate);
 REXCVAR_DECLARE(bool, vsync);
+REXCVAR_DECLARE(bool, gpu_wait_yield);
+REXCVAR_DECLARE(int32_t, vulkan_present_sync);
 
 namespace {
 
@@ -94,6 +106,23 @@ std::atomic<uint32_t> g_guest_interval{0};
 // game's interval at 60 Hz; 0 = off.
 constexpr int32_t kConsoleCap = -60;
 int32_t g_limit = 0;
+bool g_uncapped = false;
+
+// What holds the game thread back in D3D Swap.
+enum class Clock {
+  kNone,            // nothing (uncapped, V-Sync off)
+  kTimer,           // the limiter's timer
+  kTimerOnDisplay,  // the timer, at every Nth refresh of the display
+  kDisplay,         // the FIFO swapchain
+};
+struct Pace {
+  Clock clock = Clock::kNone;
+  double fps = 0.0;       // the cap, 0 = none
+  int32_t refreshes = 1;  // display refreshes per frame (kTimerOnDisplay)
+};
+
+// The display paces the game now (read by the swap queue hook below).
+std::atomic<bool> g_display_is_clock{false};
 
 // Waits until `until`: sleeps on a high-resolution timer while more than
 // kLimitSpin is left (Windows 10 1803+; wine/Proton have it too, else Sleep(1)),
@@ -124,12 +153,9 @@ void WaitUntil(std::chrono::steady_clock::time_point until) {
 // (the next slot is this one + period, so the average is the cap exactly); a
 // frame later than a whole period starts the slots again from now (no burst of
 // catch-up frames after a hitch).
-void LimitFrame(uint32_t asked) {
+void LimitFrame(std::chrono::nanoseconds period) {
   using clock = std::chrono::steady_clock;
   static clock::time_point slot{};
-  const auto period = g_limit == kConsoleCap
-                          ? std::chrono::nanoseconds(1'000'000'000LL * (asked ? asked : 1) / 60)
-                          : std::chrono::nanoseconds(1'000'000'000LL / g_limit);
   const auto now = clock::now();
   if (slot == clock::time_point{} || now - slot > period) {
     slot = now;  // first frame, or late by more than a frame: show it now
@@ -137,6 +163,90 @@ void LimitFrame(uint32_t asked) {
   }
   slot += period;
   WaitUntil(slot);
+}
+
+// Behind the display's clock, in case its presents don't wait (V-Sync forced off in
+// the driver, a covered window): holds the average to a little above the refresh
+// rate. A frame may come up to two periods early, so the uneven frames of a working
+// FIFO after a hitch pass, and there is still only one clock.
+void LimitFrameLoosely(std::chrono::nanoseconds period) {
+  using clock = std::chrono::steady_clock;
+  static clock::time_point slot{};
+  slot = std::max(slot + period, clock::now() - 2 * period);
+  WaitUntil(slot);
+}
+
+Pace PickClock(const rex::ui::Presenter::DisplayTiming& display) {
+  Pace pace;
+  if (g_uncapped) {
+    pace.clock = display.vsync ? Clock::kDisplay : Clock::kNone;
+    return pace;
+  }
+  const uint32_t asked = std::max(1u, g_guest_interval.load(std::memory_order_relaxed));
+  pace.fps = g_limit == kConsoleCap ? 60.0 / asked : double(g_limit);
+  pace.clock = Clock::kTimer;
+  if (!display.vsync || display.refresh_hz <= 0) return pace;
+  if (pace.fps >= display.refresh_hz) {
+    pace.clock = Clock::kDisplay;
+    return pace;
+  }
+  // The refresh rate is a whole number that may be one off (59 for 59.94).
+  const int32_t refreshes = int32_t(std::lround(display.refresh_hz / pace.fps));
+  if (refreshes >= 2 &&
+      std::abs(display.refresh_hz - refreshes * pace.fps) <= 1.0 + display.refresh_hz * 0.01) {
+    pace.clock = Clock::kTimerOnDisplay;
+    pace.refreshes = refreshes;
+  }
+  return pace;
+}
+
+// The limiter's period on the display's clock: whole refreshes, plus a small push
+// that moves the paints to a quarter into a refresh. Running at the right rate is
+// not enough: with paints right at a vertical blank, ordinary jitter puts them on
+// either side of it and frames stay up for one refresh too many or too few. Early
+// in the refresh leaves the rest of it to the GPU.
+std::chrono::nanoseconds DisplayPeriod(const rex::ui::Presenter::DisplayTiming& display,
+                                       int32_t refreshes) {
+  constexpr double kPaintPhase = 0.25;
+  constexpr double kGain = 0.02;
+  constexpr double kMaxPushNs = 50'000.0;
+  const int64_t refresh = display.vblank_period_ns;
+  double push = 0.0;
+  if (display.guest_paint_ns) {
+    double error =
+        kPaintPhase - double((display.guest_paint_ns - display.vblank_ns) % refresh) / double(refresh);
+    error -= std::round(error);  // the shorter way round
+    push = std::clamp(error * double(refresh) * kGain, -kMaxPushNs, kMaxPushNs);
+  }
+  return std::chrono::nanoseconds(refresh * refreshes + int64_t(push));
+}
+
+void LogClock(const Pace& pace, const rex::ui::Presenter::DisplayTiming& display) {
+  static bool logged = false;
+  static Pace last;
+  static int32_t last_hz = 0;
+  if (logged && last.clock == pace.clock && last.fps == pace.fps && last_hz == display.refresh_hz)
+    return;
+  logged = true;
+  last = pace;
+  last_hz = display.refresh_hz;
+  const std::string cap = pace.fps > 0.0 ? std::to_string(int(std::lround(pace.fps))) : "none";
+  switch (pace.clock) {
+    case Clock::kDisplay:
+      REXLOG_INFO("[frame-pacing] clock: display (V-Sync, {} Hz), cap {}", display.refresh_hz, cap);
+      break;
+    case Clock::kTimerOnDisplay:
+      REXLOG_INFO("[frame-pacing] clock: limiter, cap {}, every {} refreshes of {} Hz", cap,
+                  pace.refreshes, display.refresh_hz);
+      break;
+    case Clock::kTimer:
+      REXLOG_INFO("[frame-pacing] clock: limiter, cap {} (V-Sync {}, {} Hz)", cap,
+                  display.vsync ? "on" : "off", display.refresh_hz);
+      break;
+    case Clock::kNone:
+      REXLOG_INFO("[frame-pacing] clock: none (uncapped, V-Sync off, {} Hz)", display.refresh_hz);
+      break;
+  }
 }
 
 }  // namespace
@@ -147,6 +257,9 @@ void Configure(int32_t fps_cap) {
   if (const char* e = std::getenv("NHL_FPS_CAP"); e && *e) {
     fps_cap = int32_t(std::strtol(e, nullptr, 10));
   }
+  // The benchmarks' switch wins over the saved V-Sync, which is loaded after the
+  // app has looked at it.
+  if (std::getenv("NHL_VK_NO_VSYNC")) REXCVAR_SET(vsync, false);
   // Lockstep advances virtual time once per VdSwap, not per simulation tick.
   // Extra swaps would advance both peers' simulation clocks too quickly.
   if (nhl::netplay::Active()) {
@@ -154,10 +267,19 @@ void Configure(int32_t fps_cap) {
       REXLOG_WARN("[frame-pacing] ignoring cap {} in lockstep netplay; "
                   "virtual time advances at each swap", fps_cap);
     }
+    // No V-Sync either: presents that wait for a display slower than 60 Hz would
+    // slow down the virtual time of both players.
+    REXCVAR_SET(vulkan_present_sync, 0);
+    REXCVAR_SET(gpu_wait_yield, false);  // 60 Hz vblanks, see below
     return;
   }
+  REXCVAR_SET(vulkan_present_sync, REXCVAR_GET(vsync) ? 1 : 2);
   const char* lim = std::getenv("NHL_FRAME_LIMITER");
   const bool limiter = !(lim && *lim == '0');
+  // With the 1000 Hz vblanks of the limiter and of Uncapped the GPU's waits for a
+  // flip are short, and sleeping through them costs whole refreshes. Paced by slow
+  // vblanks they last most of a frame, too long to spin.
+  REXCVAR_SET(gpu_wait_yield, limiter || fps_cap < 0);
   if (fps_cap == 0 && !limiter) return;
   int32_t vblank_rate = kMaxVblankRate;
   g_interval = 1;
@@ -174,10 +296,8 @@ void Configure(int32_t fps_cap) {
     vblank_rate = fps_cap * g_interval;
     if (vblank_rate > kMaxVblankRate) vblank_rate = kMaxVblankRate;
   }
-  // Uncapped must also bypass the host presenter's refresh-rate limit. This
-  // runs after persisted V-Sync is loaded and leaves the saved choice intact.
-  if (fps_cap < 0) REXCVAR_SET(vsync, false);
   if (fps_cap < 0) {
+    g_uncapped = true;
     const char* e = std::getenv("NHL_EARLY_VBLANK");
     g_early_vblank = !(e && *e == '0');
     const char* m = std::getenv("NHL_MENU_UNCAPPED");
@@ -190,7 +310,35 @@ void Configure(int32_t fps_cap) {
 }
 
 void BeforeSwap() {
-  if (g_limit) LimitFrame(g_guest_interval.load(std::memory_order_relaxed));
+  if (!g_limit && !g_uncapped) return;
+  const auto display = rex::ui::Presenter::GetDisplayTiming();
+  const Pace pace = PickClock(display);
+  LogClock(pace, display);
+  g_display_is_clock.store(pace.clock == Clock::kDisplay, std::memory_order_relaxed);
+  rex::ui::Presenter::SetVblankTimingWanted(pace.clock == Clock::kTimerOnDisplay);
+  switch (pace.clock) {
+    case Clock::kNone:
+      break;
+    case Clock::kDisplay:
+      nhl::graphics::WaitForNextPaint();
+      // The cap is at or above the refresh rate here, or there is none.
+      if (display.refresh_hz > 0)
+        LimitFrameLoosely(std::chrono::nanoseconds(std::llround(0.9e9 / display.refresh_hz)));
+      break;
+    case Clock::kTimerOnDisplay:
+      if (display.vblank_period_ns) {
+        LimitFrame(DisplayPeriod(display, pace.refreshes));
+        break;
+      }
+      [[fallthrough]];  // no steady refresh measured (yet)
+    case Clock::kTimer:
+      // V-Sync at an unknown rate (Linux, macOS): the display may be the slower
+      // clock, or as fast as the cap. Following its paints first leaves the timer
+      // only what the display doesn't hold back.
+      if (display.vsync && display.refresh_hz <= 0) nhl::graphics::WaitForNextPaint();
+      LimitFrame(std::chrono::nanoseconds(std::llround(1e9 / pace.fps)));
+      break;
+  }
 }
 
 bool InGameplay() { return g_guest_interval.load(std::memory_order_relaxed) == 1; }
@@ -200,9 +348,14 @@ bool InGameplay() { return g_guest_interval.load(std::memory_order_relaxed) == 1
 // Swap queue (r3 = swap descriptor; interval in bits 8-11).
 REX_HOOK_RAW(sub_827F0D88) {
   const uint32_t asked = (ctx.r3.u32 & kIntervalMask) >> kIntervalShift;
-  if (g_guest_interval.exchange(asked, std::memory_order_relaxed) != asked)
+  if (g_guest_interval.exchange(asked, std::memory_order_relaxed) != asked) {
     REXLOG_INFO("[frame-pacing] game present interval {}", asked);
-  const bool capped_menu = g_uncapped_menus_capped && asked > 1;
+    rex::ui::Presenter::SetGuestDrivesUI(asked == 1);
+  }
+  // With the display as the clock the menus need no cap, and one near the refresh
+  // rate (143 fps on 144 Hz) would beat against it.
+  const bool capped_menu = g_uncapped_menus_capped && asked > 1 &&
+                           !g_display_is_clock.load(std::memory_order_relaxed);
   if (g_interval >= 0) {
     const uint32_t interval = capped_menu ? kUncappedMenuInterval : uint32_t(g_interval);
     const uint32_t desc = ctx.r3.u32;

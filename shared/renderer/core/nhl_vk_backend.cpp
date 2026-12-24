@@ -1,5 +1,6 @@
 #include "shared/renderer/core/nhl_vk_backend.h"
 #include "shared/renderer/core/nhl_present_pacing.h"
+#include "shared/diagnostics/dev_pad.h"
 #include "shared/diagnostics/menu_probe.h"
 #include "shared/input/menu_kbm.h"
 #include "shared/frontend/branding.h"
@@ -21,6 +22,7 @@
 #include <mutex>
 #include <string>
 #include <system_error>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -119,6 +121,10 @@ std::mutex g_present_mutex;
 std::condition_variable g_present_cv;
 std::atomic<uint64_t> g_presented_swap{0};
 std::atomic<int64_t> g_last_present_ns{0};  // steady_clock, 0 = never
+// Command processor thread only: when the current run of swaps without an image
+// began (0 = the last swap had one), and when its last swap was let go.
+int64_t g_skipped_since_ns = 0;
+int64_t g_last_skipped_ns = 0;
 
 int64_t SteadyNowNs() {
   return std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -138,34 +144,72 @@ uint32_t PresentAhead() {
   }();
   return ahead;
 }
+
+// Not presenting (not yet, minimized, hidden, or presents stalled): wait for
+// a present for at most one 60 Hz frame instead of letting the game run
+// free. Running free floods the GPU, which stalls presents further.
+std::chrono::milliseconds PresentWaitTimeout() {
+  const int64_t last = g_last_present_ns.load(std::memory_order_relaxed);
+  const bool presenting = last && SteadyNowNs() - last <= 250'000'000;
+  return std::chrono::milliseconds(presenting ? 50 : 16);
+}
+
+// Releases both waits below for swaps up to `swap`. Called by the UI thread and
+// the command processor thread, so the comparison is made under the lock.
+void MarkSwapDone(uint64_t swap) {
+  {
+    std::lock_guard<std::mutex> lock(g_present_mutex);
+    if (swap <= g_presented_swap.load(std::memory_order_relaxed)) return;
+    g_presented_swap.store(swap, std::memory_order_relaxed);
+  }
+  g_present_cv.notify_all();
+}
 }  // namespace
 
 void NotePresentedSwap(uint64_t swap) {
   g_last_present_ns.store(SteadyNowNs(), std::memory_order_relaxed);
-  if (swap > g_presented_swap.load(std::memory_order_relaxed)) {
-    {
-      std::lock_guard<std::mutex> lock(g_present_mutex);
-      g_presented_swap.store(swap, std::memory_order_relaxed);
-    }
-    g_present_cv.notify_all();
+  MarkSwapDone(swap);
+}
+
+double NoteSkippedSwap(uint64_t swap) {
+  constexpr int64_t kSkipRunNs = 250'000'000;
+  constexpr int64_t kMinFrameNs = 16'000'000;
+  const int64_t start = SteadyNowNs();
+  int64_t end = start;
+  if (!g_skipped_since_ns) g_skipped_since_ns = start;
+  // A run this long is not a few new pipelines: hold it to about 60 a second, as
+  // a hidden window is. Measured from the previous swap, so a slow frame passes.
+  const int64_t left = g_last_skipped_ns + kMinFrameNs - start;
+  if (start - g_skipped_since_ns > kSkipRunNs && left > 0) {
+    std::this_thread::sleep_for(std::chrono::nanoseconds(left));
+    end = SteadyNowNs();
   }
+  g_last_skipped_ns = end;
+  // Not a present: g_last_present_ns stays.
+  MarkSwapDone(swap);
+  return double(end - start) / 1e6;
 }
 
 void WaitForPresenter(uint64_t swap) {
+  g_skipped_since_ns = 0;
   const uint32_t ahead = PresentAhead();
-  // Not presenting (not yet, minimized, hidden, or presents stalled): wait for
-  // a present for at most one 60 Hz frame instead of letting the game run
-  // free. Running free floods the GPU, which stalls presents further.
-  const int64_t last = g_last_present_ns.load(std::memory_order_relaxed);
-  const bool presenting = last && SteadyNowNs() - last <= 250'000'000;
   std::unique_lock<std::mutex> lock(g_present_mutex);
-  g_present_cv.wait_for(lock, std::chrono::milliseconds(presenting ? 50 : 16), [&] {
+  g_present_cv.wait_for(lock, PresentWaitTimeout(), [&] {
     // Shown frames jump to the newest swap, so "ahead" counts swaps that were
     // never shown: 1 waits until this swap is on screen. Every extra frame the
     // game renders between two presents is thrown away, and on a weak GPU it
     // takes GPU time from the frames that are shown.
     return swap < g_presented_swap.load(std::memory_order_relaxed) + ahead;
   });
+}
+
+void WaitForNextPaint() {
+  static uint64_t seen = 0;  // game thread only
+  std::unique_lock<std::mutex> lock(g_present_mutex);
+  g_present_cv.wait_for(lock, PresentWaitTimeout(), [&] {
+    return g_presented_swap.load(std::memory_order_relaxed) != seen;
+  });
+  seen = g_presented_swap.load(std::memory_order_relaxed);
 }
 
 void PublishVkPerf(const NhlVkPerfSnapshot& snapshot) {
@@ -422,7 +466,43 @@ bool NhlVkCommandProcessor::IssueDraw(
       primitive_type, index_count, index_buffer_info, major_mode_explicit);
 }
 
+namespace {
+// The dev pad's "trace" command (shared/diagnostics/dev_pad.cpp). Command
+// processor thread only.
+bool g_pad_trace = false;
+uint32_t g_pad_trace_frames_left = 0;
+}  // namespace
+
+// Runs inside the swap packet, which the SDK finishes afterwards: it writes the
+// packet's end and the swap event, then closes a single-frame trace, or opens a
+// requested one. A trace must be ended that way: closed from in here it would
+// lack the end of its last swap packet, and a replay never shows that frame.
 void NhlVkCommandProcessor::PollHotkeyCapture() {
+  if (g_pad_trace) {
+    if (trace_writer_.is_open()) {
+      // One of the wanted frames ends here. As a stream the file stays open.
+      if (g_pad_trace_frames_left) --g_pad_trace_frames_left;
+      // Given up on: this frame is the last, whatever was asked for.
+      if (nhl::dev_pad::TraceCancelled()) g_pad_trace_frames_left = 0;
+      trace_state_ = g_pad_trace_frames_left ? TraceState::kStreaming : TraceState::kSingleFrame;
+      return;
+    }
+    // Closed after the previous swap, or never opened.
+    trace_state_ = TraceState::kDisabled;
+    g_pad_trace = false;
+    nhl::dev_pad::TraceClosed();
+  }
+  if (trace_state_ == TraceState::kDisabled) {
+    nhl::dev_pad::TraceRequest request;
+    if (nhl::dev_pad::TakeTraceRequest(request)) {
+      // From this swap to the next one, so the trace holds whole frames.
+      // BeginTracing would start at the next primary buffer instead.
+      RequestFrameTrace(request.folder);
+      g_pad_trace = true;
+      g_pad_trace_frames_left = request.frames;
+      return;
+    }
+  }
   if (!hotkey_checked_) {
     hotkey_checked_ = true;
     hotkey_enabled_ = std::getenv("NHL_HOTKEY_CAPTURE") != nullptr;
@@ -469,7 +549,8 @@ void NhlVkCommandProcessor::PollHotkeyCapture() {
     REXLOG_INFO("[nhl-cap] F9 capture BEGIN -> {}/ (frame {})", path.string(),
                 frames_total_);
   } else {
-    EndTracing();
+    // Closes after this swap packet (see above). Not open yet: nothing to end.
+    trace_state_ = trace_writer_.is_open() ? TraceState::kSingleFrame : TraceState::kDisabled;
     hotkey_capturing_ = false;
     REXLOG_INFO("[nhl-cap] F9 capture END (frame {}) -> gpu_trace/scene_{:02}/",
                 frames_total_, hotkey_capture_index_);
@@ -574,8 +655,16 @@ void NhlVkCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr,
     g_probe_consts = g_probe_verts = g_probe_layout = 0;
   }
   // Hold the game to within a couple of frames of the screen (see
-  // nhl_present_pacing.h) before it starts building the next frame.
-  WaitForPresenter(swap);
+  // nhl_present_pacing.h) before it starts building the next frame. Without an
+  // image no paint follows: waiting for one ran into the 50 ms timeout, on this
+  // thread and on the game's, for every frame skipped for a new pipeline.
+  const SwapResult result = last_swap_result();
+  if (result == SwapResult::kImageHandedOver) {
+    WaitForPresenter(swap);
+  } else {
+    const double held_ms = NoteSkippedSwap(swap);
+    if (result == SwapResult::kSkippedForPipeline) OnSkippedSwapWait(held_ms);
+  }
 
   if (!started_) {
     started_ = true;

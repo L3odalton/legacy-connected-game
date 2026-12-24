@@ -1,0 +1,3783 @@
+diff --git a/include/rex/graphics/flags.h b/include/rex/graphics/flags.h
+index befd841e..6499da5a 100644
+--- a/include/rex/graphics/flags.h
++++ b/include/rex/graphics/flags.h
+@@ -15,6 +15,7 @@
+ 
+ // GPU Core
+ REXCVAR_DECLARE(bool, vsync);
++REXCVAR_DECLARE(bool, gpu_wait_yield);
+ REXCVAR_DECLARE(bool, clear_memory_page_state);
+ REXCVAR_DECLARE(bool, half_pixel_offset);
+ REXCVAR_DECLARE(bool, async_shader_compilation);
+diff --git a/include/rex/graphics/vulkan/command_processor.h b/include/rex/graphics/vulkan/command_processor.h
+index e0018d5e..bbe84cb9 100644
+--- a/include/rex/graphics/vulkan/command_processor.h
++++ b/include/rex/graphics/vulkan/command_processor.h
+@@ -270,6 +270,21 @@ class VulkanCommandProcessor : public CommandProcessor {
+   void IssueSwap(uint32_t frontbuffer_ptr, uint32_t frontbuffer_width,
+                  uint32_t frontbuffer_height) override;
+ 
++  // What became of the image of the last IssueSwap. Only an image handed to the
++  // presenter is followed by a paint, so whoever paces the guest by the paints
++  // must not wait for one otherwise.
++  enum class SwapResult {
++    kImageHandedOver,
++    // A draw of the frame was skipped because its pipeline was new.
++    kSkippedForPipeline,
++    // No presenter, no front buffer, or an error.
++    kFailed,
++  };
++  SwapResult last_swap_result() const { return last_swap_result_; }
++  // Time a subclass held this thread after a kSkippedForPipeline swap, for the
++  // hitch statistics of the pipeline cache.
++  void OnSkippedSwapWait(double wait_ms);
++
+   Shader* LoadShader(xenos::ShaderType shader_type, uint32_t guest_address,
+                      const uint32_t* host_address, uint32_t dword_count) override;
+ 
+@@ -552,6 +567,7 @@ class VulkanCommandProcessor : public CommandProcessor {
+   // Tracks whether any draw in the current frame used an async placeholder
+   // graphics pipeline and may have produced incomplete output.
+   bool frame_used_async_placeholder_pipeline_ = false;
++  SwapResult last_swap_result_ = SwapResult::kFailed;
+   // Guest frame index, since some transient resources can be reused across
+   // submissions. Values updated in the beginning of a frame.
+   uint64_t frame_current_ = 1;
+diff --git a/include/rex/graphics/vulkan/pipeline_cache.h b/include/rex/graphics/vulkan/pipeline_cache.h
+index 7b938b97..6539a7ef 100644
+--- a/include/rex/graphics/vulkan/pipeline_cache.h
++++ b/include/rex/graphics/vulkan/pipeline_cache.h
+@@ -10,7 +10,9 @@
+  * @modified    Tom Clay, 2026 - Adapted for ReXGlue runtime
+  */
+ 
++#include <algorithm>
+ #include <atomic>
++#include <chrono>
+ #include <condition_variable>
+ #include <cstddef>
+ #include <cstdio>
+@@ -87,6 +89,9 @@ class VulkanPipelineCache {
+   bool EnsureShadersTranslated(VulkanShader::VulkanTranslation* vertex_shader,
+                                VulkanShader::VulkanTranslation* pixel_shader);
+   // TODO(Triang3l): Return a deferred creation handle.
++  // Returns true with a null pipeline, but with a handle, if the draw has to be
++  // skipped: the pipeline is still queued (GetPipelineAndLayoutByHandle tells), or
++  // its creation has failed earlier.
+   bool ConfigurePipeline(
+       VulkanShader::VulkanTranslation* vertex_shader, VulkanShader::VulkanTranslation* pixel_shader,
+       const PrimitiveProcessor::ProcessingResult& primitive_processing_result,
+@@ -98,6 +103,17 @@ class VulkanPipelineCache {
+                                     const PipelineLayoutProvider*& pipeline_layout_out,
+                                     bool* is_placeholder_out = nullptr) const;
+ 
++  // The driver cache, also for pipelines created by other objects. May be null,
++  // and is replaced in InitializeShaderStorage, so don't keep the handle.
++  VkPipelineCache vk_pipeline_cache() const { return vk_pipeline_cache_; }
++  // Makes pipelines the render target cache has created using vk_pipeline_cache()
++  // on the command processor thread be saved, and counts them as a hitch.
++  void OnRenderTargetPipelinesCreated(uint32_t created_count, uint32_t failed_count,
++                                      double blocked_ms);
++  // Counts the time the command processor thread was held after a frame that
++  // wasn't presented because of a new pipeline, as a part of that hitch.
++  void OnSkippedSwapWait(double wait_ms) { play_present_ms_ += wait_ms; }
++
+  private:
+   REXPACKEDSTRUCT(ShaderStoredHeader, {
+     uint64_t ucode_data_hash;
+@@ -237,14 +253,23 @@ class VulkanPipelineCache {
+     // The layouts are owned by the VulkanCommandProcessor, and must not be
+     // destroyed by it while the pipeline cache is active.
+     std::atomic<const PipelineLayoutProvider*> pipeline_layout{nullptr};
++    // Queued for the creation threads, not usable yet: draws needing it are
++    // skipped until the end of the submission.
+     std::atomic<bool> is_placeholder{false};
++    // The driver rejected it; retrying on every draw would only cause hitches.
++    std::atomic<bool> creation_failed{false};
++    // If creation has failed only for the lack of memory, which may pass: when to
++    // try again (steady_clock nanoseconds). 0 if never.
++    std::atomic<int64_t> creation_retry_ns{0};
+     Pipeline() = default;
+     Pipeline(const PipelineLayoutProvider* pipeline_layout_provider)
+         : pipeline_layout(pipeline_layout_provider) {}
+     Pipeline(const Pipeline& other)
+         : pipeline(other.pipeline.load(std::memory_order_acquire)),
+           pipeline_layout(other.pipeline_layout.load(std::memory_order_acquire)),
+-          is_placeholder(other.is_placeholder.load(std::memory_order_acquire)) {}
++          is_placeholder(other.is_placeholder.load(std::memory_order_acquire)),
++          creation_failed(other.creation_failed.load(std::memory_order_acquire)),
++          creation_retry_ns(other.creation_retry_ns.load(std::memory_order_acquire)) {}
+     Pipeline& operator=(const Pipeline& other) {
+       if (this == &other) {
+         return *this;
+@@ -254,6 +279,10 @@ class VulkanPipelineCache {
+                             std::memory_order_release);
+       is_placeholder.store(other.is_placeholder.load(std::memory_order_acquire),
+                            std::memory_order_release);
++      creation_failed.store(other.creation_failed.load(std::memory_order_acquire),
++                            std::memory_order_release);
++      creation_retry_ns.store(other.creation_retry_ns.load(std::memory_order_acquire),
++                              std::memory_order_release);
+       return *this;
+     }
+   };
+@@ -359,17 +388,39 @@ class VulkanPipelineCache {
+   bool TryGetPipelineCreationArgumentsForDescription(
+       const PipelineDescription& description,
+       std::pair<const PipelineDescription, Pipeline>* pipeline,
+-      PipelineCreationArguments& creation_arguments, bool for_placeholder = false);
++      PipelineCreationArguments& creation_arguments);
+ 
+   // Can be called from creation threads - all needed data must be fully set up
+   // at the point of the call: shaders must be translated, and the pipeline
+   // layout and render pass object (unless dynamic rendering is used) must be
+   // available.
+-  bool EnsurePipelineCreated(const PipelineCreationArguments& creation_arguments,
+-                             VkShaderModule fragment_shader_override = VK_NULL_HANDLE);
++  bool EnsurePipelineCreated(const PipelineCreationArguments& creation_arguments);
+   void CreationThread(size_t thread_index);
+   void CreateQueuedPipelinesOnProcessorThread();
+-  void ProcessDeferredPipelineDestructions(bool force_all);
++  // Creates everything still queued, helping the creation threads, and waits for
++  // the pipelines they are working on.
++  void AwaitQueuedPipelines();
++
++  static uint32_t PipelineStorageVersionSwapped() {
++    return rex::byte_swap(
++        std::max(PipelineDescription::kVersion, SpirvShaderTranslator::Modification::kVersion));
++  }
++  // Reads all valid pipeline descriptions from a storage file. Returns the size
++  // of the valid part of the file, 0 if the header doesn't match.
++  static uint64_t ReadPipelineStorage(FILE* file, uint32_t magic_api,
++                                      std::vector<PipelineStoredDescription>& descriptions_out);
++  // Loads all valid shaders from a storage file. Returns the size of the valid
++  // part of the file, 0 if the header doesn't match. If added_count is not null,
++  // the file is a seed: shaders the open storage doesn't have are added to it.
++  uint64_t ReadShaderStorage(FILE* file, size_t* added_count);
++
++  // Replaces the empty driver cache object with one holding the data from the
++  // file if it was written by the same driver for the same device.
++  void OpenVkPipelineCache(const std::filesystem::path& path);
++  // Writes the driver cache to its file if it has grown since the last time.
++  void SaveVkPipelineCache();
++
++  void LogPlayStatistics();
+ 
+   VulkanCommandProcessor& command_processor_;
+   const RegisterFile& register_file_;
+@@ -415,7 +466,6 @@ class VulkanPipelineCache {
+   // Empty depth-only pixel shader for writing to depth buffer using fragment
+   // shader interlock when no Xenos pixel shader provided.
+   VkShaderModule depth_only_fragment_shader_ = VK_NULL_HANDLE;
+-  VkShaderModule placeholder_pixel_shader_ = VK_NULL_HANDLE;
+   // Depth-only shaders for float24 emulation when no Xenos pixel shader is
+   // provided in host render target mode.
+   VkShaderModule depth_float24_truncate_fragment_shader_ = VK_NULL_HANDLE;
+@@ -425,9 +475,41 @@ class VulkanPipelineCache {
+ 
+   // Previously used pipeline, to avoid lookups if the state wasn't changed.
+   const std::pair<const PipelineDescription, Pipeline>* last_pipeline_ = nullptr;
+-  // <Submission index, pipeline>.
+-  std::deque<std::pair<uint64_t, VkPipeline>> deferred_destroy_pipelines_;
+-  std::mutex deferred_destroy_lock_;
++
++  // The driver's own cache of compiled pipelines, kept in a file so compilation
++  // doesn't depend on whether the driver has a disk cache and what it evicts.
++  // The functions aren't in the device function table; loaded in Initialize.
++  PFN_vkCreatePipelineCache vk_create_pipeline_cache_ = nullptr;
++  PFN_vkDestroyPipelineCache vk_destroy_pipeline_cache_ = nullptr;
++  PFN_vkGetPipelineCacheData vk_get_pipeline_cache_data_ = nullptr;
++  VkPipelineCache vk_pipeline_cache_ = VK_NULL_HANDLE;
++  // Empty when there's no file to save to. The path and the saved state are used
++  // by the storage writing thread while it's running.
++  std::filesystem::path vk_pipeline_cache_path_;
++  size_t vk_pipeline_cache_saved_size_ = 0;
++
++  // Pipelines created and failed since initialization, from all threads.
++  std::atomic<uint64_t> pipelines_created_{0};
++  std::atomic<uint64_t> pipelines_failed_{0};
++  // Created by the render target cache. Separate as they don't belong to the
++  // boot replay and to the total of this class.
++  std::atomic<uint64_t> render_target_pipelines_created_{0};
++  // Whether the storage writing thread has to be woken up to notice them.
++  bool render_target_pipelines_save_needed_ = false;
++
++  // Command processor thread time lost to new shaders and pipelines since the
++  // last LogPlayStatistics output.
++  double play_translate_ms_ = 0.0;
++  double play_create_ms_ = 0.0;
++  double play_wait_ms_ = 0.0;
++  double play_render_target_ms_ = 0.0;
++  double play_present_ms_ = 0.0;
++  uint32_t play_render_target_created_ = 0;
++  uint32_t play_render_target_failed_ = 0;
++  uint32_t play_shaders_translated_ = 0;
++  uint64_t play_logged_created_ = 0;
++  uint64_t play_logged_failed_ = 0;
++  std::chrono::steady_clock::time_point play_logged_time_;
+ 
+   // Currently open shader storage path.
+   std::filesystem::path shader_storage_cache_root_;
+diff --git a/include/rex/graphics/vulkan/render_target_cache.h b/include/rex/graphics/vulkan/render_target_cache.h
+index 0a59a048..57311226 100644
+--- a/include/rex/graphics/vulkan/render_target_cache.h
++++ b/include/rex/graphics/vulkan/render_target_cache.h
+@@ -11,11 +11,15 @@
+  */
+ 
+ #include <array>
++#include <chrono>
+ #include <cstdint>
+ #include <cstring>
++#include <filesystem>
+ #include <functional>
+ #include <memory>
++#include <mutex>
+ #include <unordered_map>
++#include <vector>
+ 
+ #include <rex/graphics/flags.h>
+ #include <rex/graphics/pipeline/render_target/cache.h>
+@@ -29,6 +33,7 @@
+ namespace rex::graphics::vulkan {
+ 
+ class VulkanCommandProcessor;
++class VulkanPipelineCache;
+ 
+ class VulkanRenderTargetCache final : public RenderTargetCache {
+  public:
+@@ -99,6 +104,21 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
+   void CompletedSubmissionUpdated();
+   void EndSubmission();
+ 
++  // The pipeline cache is created after this object and destroyed before it, and
++  // calls this itself. It provides the driver cache and the play statistics.
++  void SetPipelineCache(VulkanPipelineCache* pipeline_cache) { pipeline_cache_ = pipeline_cache; }
++
++  // The pipelines created on demand here (transfers, dumps, direct resolves)
++  // are remembered in a file, so they are created before the game starts and not
++  // when they're first needed. Only for the host render target path.
++  // Reads the file, adds what only the read-only seed has, creates everything.
++  void OpenPipelineStorage(const std::filesystem::path& path,
++                           const std::filesystem::path& seed_path);
++  // Writes the file if there's anything new. May be called from any thread while
++  // the storage is open.
++  void SavePipelineStorage();
++  void ClosePipelineStorage();
++
+   Path GetPath() const override { return path_; }
+ 
+   VkBuffer edram_buffer() const { return edram_buffer_; }
+@@ -806,6 +826,60 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
+       RenderPassKey render_pass_key, uint32_t pitch_tiles_at_32bpp,
+       const RenderTarget* const* depth_and_color_render_targets);
+ 
++  // Kinds of pipelines in the pipeline storage. Don't reuse the values.
++  // Update kPipelineStorageVersion if the layout of any key is changed!
++  enum class StoredPipelineKind : uint32_t {
++    // TransferShaderKey (the render pass key follows from it).
++    kTransfer = 1,
++    // DumpPipelineKey.
++    kDump = 2,
++    // DirectResolvePipelineKey::dump_pipeline_key (the rest is constant).
++    kDirectResolve = 3,
++  };
++  static constexpr uint32_t kPipelineStorageVersion = 1;
++  static constexpr uint64_t MakeStoredPipeline(StoredPipelineKind kind, uint32_t key) {
++    return (uint64_t(kind) << 32) | key;
++  }
++  // Whether the key is one that can be passed to the creation functions.
++  static bool IsStoredPipelineValid(uint64_t stored_pipeline);
++  // Whether the pipeline can be needed on this device with the current settings.
++  bool IsStoredPipelineUsed(uint64_t stored_pipeline) const;
++  bool CreateStoredPipeline(uint64_t stored_pipeline);
++  // Appends the contents of a storage file if it exists and is valid.
++  static void ReadPipelineStorageFile(const std::filesystem::path& path,
++                                      std::vector<uint64_t>& stored_pipelines_out);
++
++  // For the duration of creating a pipeline on demand, including building its
++  // shader: reports the time, and adds the pipeline to the storage if succeeded.
++  class PipelineCreationScope {
++   public:
++    PipelineCreationScope(VulkanRenderTargetCache& render_target_cache, StoredPipelineKind kind,
++                          uint32_t key)
++        : render_target_cache_(render_target_cache),
++          stored_pipeline_(MakeStoredPipeline(kind, key)),
++          start_(std::chrono::steady_clock::now()) {}
++    PipelineCreationScope(const PipelineCreationScope& scope) = delete;
++    PipelineCreationScope& operator=(const PipelineCreationScope& scope) = delete;
++    ~PipelineCreationScope();
++    void SetCreated(uint32_t count) { created_count_ = count; }
++
++   private:
++    VulkanRenderTargetCache& render_target_cache_;
++    uint64_t stored_pipeline_;
++    std::chrono::steady_clock::time_point start_;
++    // Remains 0 if failed.
++    uint32_t created_count_ = 0;
++  };
++
++  VkPipelineCache GetVkPipelineCache() const;
++  // Like the function in ui::vulkan::util, but with the driver cache.
++  VkPipeline CreateCachedComputePipeline(VkPipelineLayout layout, const uint32_t* shader_code,
++                                         size_t shader_code_size_bytes) const;
++
++  // Render pass for transferring to a render target.
++  static RenderPassKey GetTransferRenderPassKey(xenos::MsaaSamples dest_msaa_samples,
++                                                bool dest_is_depth, uint32_t dest_resource_format);
++
+   VkShaderModule GetTransferShader(TransferShaderKey key);
+   // With sample-rate shading, returns a pointer to one pipeline. Without
+   // sample-rate shading, returns a pointer to as many pipelines as there are
+@@ -880,6 +954,16 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
+   std::unordered_map<TransferPipelineKey, std::array<VkPipeline, 4>, TransferPipelineKey::Hasher>
+       transfer_pipelines_;
+ 
++  VulkanPipelineCache* pipeline_cache_ = nullptr;
++  // Protects the members below: pipelines are added on the command processor
++  // thread, the file is written on the storage thread of the pipeline cache.
++  std::mutex pipeline_storage_mutex_;
++  // Empty if the storage isn't open.
++  std::filesystem::path pipeline_storage_path_;
++  // MakeStoredPipeline values. Few enough (tens) for a linear search.
++  std::vector<uint64_t> stored_pipelines_;
++  bool pipeline_storage_save_needed_ = false;
++
+   VkPipelineLayout dump_pipeline_layout_color_ = VK_NULL_HANDLE;
+   VkPipelineLayout dump_pipeline_layout_depth_ = VK_NULL_HANDLE;
+   // Compute pipelines for copying host render target contents to the EDRAM
+diff --git a/include/rex/graphics/vulkan/texture_cache.h b/include/rex/graphics/vulkan/texture_cache.h
+index 406b18a5..ec8edf99 100644
+--- a/include/rex/graphics/vulkan/texture_cache.h
++++ b/include/rex/graphics/vulkan/texture_cache.h
+@@ -73,6 +73,15 @@ class VulkanTextureCache final : public TextureCache {
+     return std::move(texture_cache);
+   }
+ 
++  // Whether the buffers that grow with the scale can be created and bound on the
++  // device. To be called after g_draw_resolution_scale_3_2 is set, and before
++  // creating the render target and the texture caches. reason_out is written if
++  // not supported.
++  static bool IsDrawResolutionScaleSupported(const ui::vulkan::VulkanDevice* vulkan_device,
++                                             uint32_t draw_resolution_scale_x,
++                                             uint32_t draw_resolution_scale_y,
++                                             const char*& reason_out);
++
+   ~VulkanTextureCache();
+ 
+   void BeginSubmission(uint64_t new_submission_index) override;
+@@ -120,6 +129,9 @@ class VulkanTextureCache final : public TextureCache {
+                                  uint32_t* height_unscaled_out = nullptr,
+                                  bool* swap_source_needs_rb_swap_out = nullptr);
+ 
++  // Fails if the range is outside the buffer or too long for one storage buffer
++  // binding. The start is an absolute 64-bit offset - bind the range, and pass
++  // only offsets relative to the binding to shaders.
+   bool GetScaledResolveRange(uint32_t start_unscaled, uint32_t length_unscaled,
+                              uint32_t length_scaled_alignment_log2, uint64_t& start_scaled_out,
+                              uint64_t& length_scaled_out) const;
+@@ -314,6 +326,16 @@ class VulkanTextureCache final : public TextureCache {
+                               VkPipelineStageFlags guest_shader_pipeline_stages);
+ 
+   bool Initialize();
++  // The largest scaled resolve buffer to allocate entirely (that of 2x2) if it
++  // can't be sparse.
++  static constexpr uint64_t kMaxNonSparseScaledResolveBufferSize =
++      uint64_t(SharedMemory::kBufferSize) * 4;
++  static uint64_t GetScaledResolveBufferSize(uint32_t draw_resolution_scale_x,
++                                             uint32_t draw_resolution_scale_y);
++  static bool CreateSparseScaledResolveBuffer(const ui::vulkan::VulkanDevice* vulkan_device,
++                                              uint64_t size, VkBuffer& buffer_out,
++                                              VkDeviceSize& alignment_out,
++                                              uint32_t& memory_type_out);
+   bool InitializeScaledResolveBuffer();
+   void ShutdownScaledResolveBuffer();
+ 
+@@ -415,6 +437,7 @@ class VulkanTextureCache final : public TextureCache {
+   std::vector<VkDeviceMemory> scaled_resolve_buffer_memory_;
+   uint32_t scaled_resolve_sparse_granularity_log2_ = UINT32_MAX;
+   std::vector<uint64_t> scaled_resolve_sparse_allocated_;
++  uint64_t scaled_resolve_sparse_committed_size_ = 0;
+   bool scaled_resolve_last_usage_write_ = false;
+   std::pair<uint64_t, uint64_t> scaled_resolve_last_written_range_{0, 0};
+ };
+diff --git a/include/rex/ui/presenter.h b/include/rex/ui/presenter.h
+index e38665f3..7f7551f2 100644
+--- a/include/rex/ui/presenter.h
++++ b/include/rex/ui/presenter.h
+@@ -13,6 +13,7 @@
+ #include <algorithm>
+ #include <array>
+ #include <atomic>
++#include <chrono>
+ #include <climits>
+ #include <cmath>
+ #include <condition_variable>
+@@ -372,9 +373,35 @@ class Presenter {
+   void AddUIDrawerFromUIThread(UIDrawer* drawer, size_t z_order);
+   void RemoveUIDrawerFromUIThread(UIDrawer* drawer);
+ 
+-  // Requests (re)painting with the UI if there's UI to draw.
++  // Requests (re)painting with the UI if there's UI to draw. During a paint (UI
++  // drawers do it after every draw) this only keeps the UI alive: the next guest
++  // frame carries it, and a timer repaints only if none comes.
+   void RequestUIPaintFromUIThread();
+ 
++  // What a frame limiter needs to know about the display. Callable from any
++  // thread, about the presenter that has a window.
++  struct DisplayTiming {
++    // Presents wait for the display (a FIFO swapchain).
++    bool vsync = false;
++    // Whole hertz as the OS reports it (59.94 may be 59 or 60), 0 if unknown.
++    int32_t refresh_hz = 0;
++    // Measured refresh period, 0 while there is no steady one (see
++    // SetVblankTimingWanted), and the time of a recent vertical blank.
++    int64_t vblank_period_ns = 0;
++    int64_t vblank_ns = 0;
++    // When the last new guest frame was handed to the swapchain, 0 if never.
++    int64_t guest_paint_ns = 0;
++    // Times are std::chrono::steady_clock nanoseconds.
++  };
++  static DisplayTiming GetDisplayTiming();
++  // Measuring the vertical blanks wakes a thread on each of them, so it is done
++  // only on request.
++  static void SetVblankTimingWanted(bool wanted);
++  // While set (a match is being played), the UI is painted only together with
++  // guest frames, unless the guest stalls, and the frame pacing is logged once a
++  // second ("[present-pace]").
++  static void SetGuestDrivesUI(bool guest_drives_ui);
++
+  protected:
+   enum class PaintResult {
+     kPresented,
+@@ -822,7 +849,11 @@ class Presenter {
+   // (not closed) is available in it, so doesn't check the surface painting
+   // connection state. Returns whether the window_->RequestPaint() call has been
+   // made.
+-  bool RequestPaintOrConnectionRecoveryViaWindow(bool force_ui_thread_paint_tick);
++  bool RequestPaintOrConnectionRecoveryViaWindow();
++
++  // Repaints the UI after a while if no guest frame has been painted until then.
++  void ScheduleUIRepaintFromUIThread();
++  void UIRepaintThread();
+ 
+   // Platform-specific function refreshing the monitor the current window
+   // surface is on, through the Surface or its Window. A reference to the
+@@ -845,23 +876,13 @@ class Presenter {
+   // kPresentedSuboptimal rather than kNotPresentedConnectionOutdated, the image
+   // has been successfully sent to the OS presentation at least.
+   PaintResult PaintAndPresent(bool execute_ui_drawers);
++  // Statistics, called by PaintAndPresent in the thread that has painted.
++  void NotePaint(bool presented);
+ 
+   void HandleUIDrawersChangeFromUIThread(bool drawers_were_empty);
+ 
+-  bool AreUITicksNeededFromUIThread() const {
+-    // UI drawing should be done, and painting needs to be possible (coarsely
+-    // checking because the actual connection state, including outdated, may be
+-    // currently unavailable from the UI thread).
+-    // There's no need to limit the frame rate manually if there is vertical
+-    // sync in the presentation already as that might result in inconsistent
+-    // frame pacing and potentially skipped vertical sync intervals.
+-    return !ui_drawers_.empty() && paint_mode_ != PaintMode::kNone &&
+-           !surface_paint_connection_has_implicit_vsync_;
+-  }
++  bool AreUITicksNeededFromUIThread() const;
+   void UpdateUITicksNeededFromUIThread();
+-  void WaitForUITickFromUIThread();
+-  // May be called from any thread.
+-  void ForceUIThreadPaintTick();
+ 
+   // Must be called only in the end of entry points - reinitialization of the
+   // presenter may be done by the handler if it was called from the UI thread
+@@ -934,6 +955,28 @@ class Presenter {
+   // repaint request anyway.
+   std::atomic<bool> ui_thread_paint_requested_{false};
+ 
++  // The delayed UI repaint (ScheduleUIRepaintFromUIThread), protected by the
++  // mutex. The mutex is never held together with paint_mode_mutex_.
++  std::mutex ui_repaint_mutex_;
++  std::condition_variable ui_repaint_condition_;
++  std::chrono::steady_clock::time_point ui_repaint_last_paint_{};
++  bool ui_repaint_scheduled_ = false;
++  bool ui_repaint_thread_shutdown_ = false;
++  std::thread ui_repaint_thread_;
++
++  // Written by the guest output thread, when it last delivered an image.
++  std::atomic<int64_t> guest_output_last_refresh_ns_{0};
++  // An image not painted before has been taken from the mailbox.
++  std::atomic<bool> guest_output_new_since_paint_{false};
++
++  // "[present-pace]" statistics, accessible only by the thread that paints (see
++  // paint_mode_). A start of 0 means not counting.
++  int64_t pace_window_start_ns_ = 0;
++  int64_t pace_last_frame_ns_ = 0;
++  uint32_t pace_paints_ = 0;
++  uint32_t pace_frames_ = 0;
++  std::vector<float> pace_intervals_ms_;
++
+   std::mutex guest_output_paint_config_mutex_;
+   // UI thread: writable, guest output thread: read-only.
+   GuestOutputPaintConfig guest_output_paint_config_;
+@@ -1003,13 +1046,8 @@ class Presenter {
+   bool surface_monitor_update_after_current_ui_thread_paint_ = false;
+   bool surface_monitor_old_potentially_disconnected_ = false;
+ 
+-  // Platform-specific, but implementation-agnostic parts, primarily for
+-  // limiting of the frame rate of the UI to avoid drawing the UI at extreme
+-  // frame rates wasting the CPU and the GPU resources and starving everything
+-  // else. The waits performed here must be interruptible by guest output
+-  // presentation requests to prevent adding arbitrary amounts of latency to it.
+-  // On Android and GTK, this is not needed, the frame rate of draw events is
+-  // limited to the display refresh rate internally.
++  // Platform-specific, but implementation-agnostic parts, for measuring the
++  // vertical blanks of the display the window is on (see DisplayTiming).
+ #if REX_PLATFORM_WIN32
+   static Microsoft::WRL::ComPtr<IDXGIOutput> GetDXGIOutputForMonitor(IDXGIFactory1* factory,
+                                                                      HMONITOR monitor);
+@@ -1032,30 +1070,20 @@ class Presenter {
+   // recreated when it's not current anymore and that becomes relevant.
+   Microsoft::WRL::ComPtr<IDXGIFactory1> dxgi_ui_tick_factory_;
+ 
+-  // Accessible only from the UI thread, though the value is taken from the
+-  // tick-mutex-protected variable.
+-  uint64_t dxgi_ui_tick_last_draw_ = 0;
+-
+   std::mutex dxgi_ui_tick_mutex_;
+-  uint64_t dxgi_ui_tick_last_vblank_ = 1;
+-  // If output is null or shutdown is true, the signal may not be sent, either
+-  // don't limit the frame rate in this case (an exceptional situation, such as
+-  // a failure to find the output in DXGI), or don't draw at all if the window
+-  // was removed from a connected monitor.
++  // Null if the output was not found in DXGI or the window is on no monitor:
++  // there is no timing then.
+   Microsoft::WRL::ComPtr<IDXGIOutput> dxgi_ui_tick_output_;
+   // To avoid allocating processing resources to the thread when nothing needs
+-  // the ticks (not drawing the UI), the thread waits for vertical blanking
+-  // intervals only when the UI drawing ticks are needed, and sleeping waiting
++  // the ticks, the thread waits for vertical blanking intervals only when they
++  // are wanted (SetVblankTimingWanted), and sleeping waiting
+   // for the control condition variable signals otherwise. Modifiable only from
+   // the UI thread, so readable by it without locking the mutex.
+   bool dxgi_ui_ticks_needed_ = false;
+   // The shutdown flag is modifiable only from the UI thread.
+   bool dxgi_ui_tick_thread_shutdown_ = false;
+-  bool dxgi_ui_tick_force_requested_ = false;
+ 
+   std::condition_variable dxgi_ui_tick_control_condition_;
+-  // May be signaled by guest output refreshing.
+-  std::condition_variable dxgi_ui_tick_signal_condition_;
+ 
+   std::thread dxgi_ui_tick_thread_;
+ #endif  // XE_PLATFORM
+diff --git a/include/rex/ui/vulkan/device.h b/include/rex/ui/vulkan/device.h
+index e8935bd8..556e1ff8 100644
+--- a/include/rex/ui/vulkan/device.h
++++ b/include/rex/ui/vulkan/device.h
+@@ -60,6 +60,8 @@ class VulkanDevice {
+     uint32_t maxImageDimensionCube = 4096;
+     uint32_t maxImageArrayLayers = 256;
+     uint32_t maxStorageBufferRange = uint32_t(1) << 27;
++    // Vulkan 1.3 / VK_KHR_maintenance4. 0 if the device doesn't tell.
++    uint64_t maxBufferSize = 0;
+     uint32_t maxSamplerAllocationCount = 4000;
+     uint32_t maxPerStageDescriptorSamplers = 16;
+     uint32_t maxPerStageDescriptorStorageBuffers = 4;
+diff --git a/src/graphics/command_processor.cpp b/src/graphics/command_processor.cpp
+index d68cfc64..57d19186 100644
+--- a/src/graphics/command_processor.cpp
++++ b/src/graphics/command_processor.cpp
+@@ -39,6 +39,12 @@
+ 
+ REXCVAR_DEFINE_BOOL(vsync, true, "GPU", "Enable vertical sync");
+ 
++REXCVAR_DEFINE_BOOL(gpu_wait_yield, true, "GPU",
++                    "While the command processor waits for a register or memory value, only "
++                    "yield between the checks (continues within microseconds, uses more CPU) "
++                    "instead of sleeping for at least 1 ms")
++    .lifecycle(rex::cvar::Lifecycle::kHotReload);
++
+ REXCVAR_DEFINE_BOOL(clear_memory_page_state, true, "GPU",
+                     "Refresh page-valid state from GPU-written memory at frame end. "
+                     "Disable for minor CPU overhead reduction, but may break memory coherency.")
+@@ -1309,8 +1315,9 @@ bool CommandProcessor::ExecutePacketType3_WAIT_REG_MEM(memory::RingBuffer* reade
+       // Wait.
+       if (wait >= 0x100) {
+         PrepareForWait();
+-        if (!REXCVAR_GET(vsync)) {
+-          // User wants it fast and dangerous.
++        if (REXCVAR_GET(gpu_wait_yield)) {
++          // Not tied to vsync, which only chooses the present mode: at high frame
++          // rates one sleep here is enough to miss a refresh.
+           rex::thread::MaybeYield();
+         } else {
+           rex::thread::Sleep(std::chrono::milliseconds(wait / 0x100));
+diff --git a/src/graphics/pipeline/texture/cache.cpp b/src/graphics/pipeline/texture/cache.cpp
+index 9dee01c8..fb8b85ff 100644
+--- a/src/graphics/pipeline/texture/cache.cpp
++++ b/src/graphics/pipeline/texture/cache.cpp
+@@ -284,6 +284,17 @@ void TextureCache::CompletedSubmissionUpdated(uint64_t completed_submission_inde
+     if (total_host_memory_usage_mb <= limit_soft_mb && !limit_hard_exceeded) {
+       break;
+     }
++    if (limit_hard_exceeded && IsDrawResolutionScaled()) {
++      // Resolved textures grow with the scale - if they take more than
++      // texture_cache_memory_limit_render_to_texture assumes, textures still in
++      // use are recreated over and over.
++      static bool limit_hard_logged = false;
++      if (!limit_hard_logged) {
++        limit_hard_logged = true;
++        REXGPU_WARN("[scale] texture memory {} MB is over the hard limit of {} MB",
++                    total_host_memory_usage_mb, limit_hard_mb);
++      }
++    }
+     Texture* texture = texture_used_first_;
+     if (texture->last_usage_submission_index() > completed_submission_index) {
+       break;
+diff --git a/src/graphics/vulkan/command_processor.cpp b/src/graphics/vulkan/command_processor.cpp
+index 4c96f98c..ca85df68 100644
+--- a/src/graphics/vulkan/command_processor.cpp
++++ b/src/graphics/vulkan/command_processor.cpp
+@@ -1149,6 +1149,45 @@ bool VulkanCommandProcessor::SetupContext() {
+   if (g_draw_resolution_scale_3_2) {
+     REXGPU_INFO("Vulkan draw resolution scale 1.5x");
+   }
++  // Both caches must get the same scale, and the shared buffers are created with
++  // it, so what the device can't back is decided before creating either. 1.5x
++  // takes no more than 2x, which every device is given.
++  while (!g_draw_resolution_scale_3_2 &&
++         (draw_resolution_scale_x > 1 || draw_resolution_scale_y > 1)) {
++    const char* unsupported_reason = "";
++    if (VulkanTextureCache::IsDrawResolutionScaleSupported(
++            vulkan_device, draw_resolution_scale_x, draw_resolution_scale_y, unsupported_reason)) {
++      break;
++    }
++    uint32_t reduced_scale_x = std::max(draw_resolution_scale_x - 1, UINT32_C(1));
++    uint32_t reduced_scale_y = std::max(draw_resolution_scale_y - 1, UINT32_C(1));
++    REXGPU_WARN("[scale] draw resolution scale {}x{} refused on this device ({}), using {}x{}",
++                draw_resolution_scale_x, draw_resolution_scale_y, unsupported_reason,
++                reduced_scale_x, reduced_scale_y);
++    draw_resolution_scale_x = reduced_scale_x;
++    draw_resolution_scale_y = reduced_scale_y;
++  }
++  // NHL: the half-pixel offset is 1.5 host pixels at 3x, so scene copies would
++  // sample on texel edges. Decided here, not where the scale is chosen, so that a
++  // refused 3x is a normal 2x. NHL_VK_SS_HALF_PIXEL=1 keeps it on, to compare. 1.5x
++  // is also carried as 3 but comes with its own setting.
++  if (!g_draw_resolution_scale_3_2 &&
++      (draw_resolution_scale_x == 3 || draw_resolution_scale_y == 3)) {
++    const char* half_pixel_env = std::getenv("NHL_VK_SS_HALF_PIXEL");
++    if (!(half_pixel_env && *half_pixel_env == '1')) {
++      REXCVAR_SET(half_pixel_offset, false);
++    }
++  }
++  REXGPU_INFO("[scale] half-pixel offset {}", REXCVAR_GET(half_pixel_offset) ? "on" : "off");
++  REXGPU_INFO(
++      "[scale] draw resolution scale {}x{}: 1280x720 is drawn at {}x{}, EDRAM buffer {} MB, "
++      "maxStorageBufferRange {} MB",
++      ScaleAxisFactor(draw_resolution_scale_x), ScaleAxisFactor(draw_resolution_scale_y),
++      ScaleAxis(1280, draw_resolution_scale_x), ScaleAxis(720, draw_resolution_scale_y),
++      ScaleAxis(ScaleAxis(xenos::kEdramSizeBytes, draw_resolution_scale_x),
++                draw_resolution_scale_y) >>
++          20,
++      device_properties.maxStorageBufferRange >> 20);
+   if (draw_resolution_scale_x > 1 || draw_resolution_scale_y > 1) {
+     REXGPU_WARN(
+         "Vulkan draw resolution scaling is experimental and may not affect all "
+@@ -2532,9 +2571,15 @@ void VulkanCommandProcessor::OnGammaRampPWLValueWritten() {
+   gamma_ramp_pwl_current_frame_ = UINT32_MAX;
+ }
+ 
++void VulkanCommandProcessor::OnSkippedSwapWait(double wait_ms) {
++  pipeline_cache_->OnSkippedSwapWait(wait_ms);
++}
++
+ void VulkanCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr, uint32_t frontbuffer_width,
+                                        uint32_t frontbuffer_height) {
+   SCOPE_profile_cpu_f("gpu");
++  // Until proven otherwise, for all the early exits.
++  last_swap_result_ = SwapResult::kFailed;
+   vertex_buffers_in_sync_[0] = 0;
+   vertex_buffers_in_sync_[1] = 0;
+ 
+@@ -2553,9 +2598,10 @@ void VulkanCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr, uint32_t frontb
+   }
+ 
+   shmem_stats::NoteFrame();
+-  bool skip_present_due_async_placeholder = REXCVAR_GET(async_shader_compilation) &&
+-                                            REXCVAR_GET(vulkan_async_skip_incomplete_frames) &&
+-                                            frame_used_async_placeholder_pipeline_;
++  // Not dependent on async_shader_compilation still being on: the guest thread may
++  // have turned it off since the draw was skipped, and the frame lacks it anyway.
++  bool skip_present_due_async_placeholder =
++      REXCVAR_GET(vulkan_async_skip_incomplete_frames) && frame_used_async_placeholder_pipeline_;
+   if (skip_present_due_async_placeholder) {
+     static const bool pipeline_log = [] {
+       const char* e = std::getenv("REX_VK_PIPELINE_LOG");
+@@ -2572,6 +2618,7 @@ void VulkanCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr, uint32_t frontb
+           "usage in this frame");
+     }
+     EndSubmission(true);
++    last_swap_result_ = SwapResult::kSkippedForPipeline;
+     return;
+   }
+ 
+@@ -2679,7 +2726,7 @@ void VulkanCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr, uint32_t frontb
+   uint32_t display_width = std::max(uint32_t(1), uint32_t(video_mode.display_width));
+   uint32_t display_height = std::max(uint32_t(1), uint32_t(video_mode.display_height));
+ 
+-  presenter->RefreshGuestOutput(
++  const bool image_handed_over = presenter->RefreshGuestOutput(
+       guest_output_width, guest_output_height, display_width, display_height,
+       [this, guest_output_width, guest_output_height, frontbuffer_format, swap_texture_view,
+        swap_post_effect,
+@@ -3194,6 +3241,9 @@ void VulkanCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr, uint32_t frontb
+         EndSubmission(true);
+         return true;
+       });
++  if (image_handed_over) {
++    last_swap_result_ = SwapResult::kImageHandedOver;
++  }
+ 
+   // End the frame even if did not present for any reason (the image refresher
+   // was not called), to prevent leaking per-frame resources.
+@@ -4176,12 +4226,17 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, uint32_t
+   // may happen between pipeline configuration and binding.
+   pipeline_cache_->GetPipelineAndLayoutByHandle(pipeline_handle, pipeline, pipeline_layout_provider,
+                                                 &pipeline_is_placeholder);
+-  if (REXCVAR_GET(async_shader_compilation) && pipeline_is_placeholder) {
++  // ConfigurePipeline alone decides by async_shader_compilation. Reading it again
++  // here could see another value, as the guest thread changes it, and then a
++  // skipped draw would not mark the frame.
++  if (pipeline_is_placeholder) {
+     frame_used_async_placeholder_pipeline_ = true;
+     return true;
+   }
+   if (pipeline == VK_NULL_HANDLE || pipeline_layout_provider == nullptr) {
+-    return draw_fail("pipeline_lookup");
++    // Creation has failed, which was logged then. Skip the draw without an error
++    // for every one of them.
++    return true;
+   }
+   if (current_guest_graphics_pipeline_ != pipeline) {
+     deferred_command_buffer_.CmdVkBindPipeline(VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+@@ -4953,7 +5008,29 @@ bool VulkanCommandProcessor::IssueCopy_ReadbackResolvePath() {
+     }
+ 
+     VkBuffer scaled_resolve_buffer = texture_cache_->scaled_resolve_buffer();
+-    if (scaled_resolve_buffer == VK_NULL_HANDLE || scaled_start > uint64_t(UINT32_MAX)) {
++    if (scaled_resolve_buffer == VK_NULL_HANDLE) {
++      return true;
++    }
++    // Bind only the resolved range: from 3x3 the whole buffer is larger than any
++    // maxStorageBufferRange, and offsets in it don't fit in the 32 bits the
++    // shader has. The offset passed to the shader is relative to the binding,
++    // and only covers aligning the binding.
++    const ui::vulkan::VulkanDevice::Properties& device_properties = vulkan_device->properties();
++    const uint64_t source_alignment =
++        std::max(uint64_t(device_properties.minStorageBufferOffsetAlignment), uint64_t(4));
++    const uint64_t source_binding_start = scaled_start & ~(source_alignment - 1);
++    const uint64_t source_binding_length =
++        rex::align(scaled_start - source_binding_start + scaled_length, uint64_t(4));
++    if (source_binding_length > device_properties.maxStorageBufferRange) {
++      static bool readback_range_logged = false;
++      if (!readback_range_logged) {
++        readback_range_logged = true;
++        REXGPU_ERROR(
++            "[scale] resolve readback out of range: {:08X} + {} bytes is {} bytes scaled, "
++            "maxStorageBufferRange is {}; the CPU keeps the old data",
++            written_address, written_length, source_binding_length,
++            device_properties.maxStorageBufferRange);
++      }
+       return true;
+     }
+ 
+@@ -4999,8 +5076,8 @@ bool VulkanCommandProcessor::IssueCopy_ReadbackResolvePath() {
+ 
+     VkDescriptorBufferInfo buffer_infos[2] = {};
+     buffer_infos[0].buffer = scaled_resolve_buffer;
+-    buffer_infos[0].offset = 0;
+-    buffer_infos[0].range = VK_WHOLE_SIZE;
++    buffer_infos[0].offset = source_binding_start;
++    buffer_infos[0].range = source_binding_length;
+     buffer_infos[1].buffer = resolve_downscale_buffer_;
+     buffer_infos[1].offset = 0;
+     buffer_infos[1].range = written_length;
+@@ -5043,7 +5120,7 @@ bool VulkanCommandProcessor::IssueCopy_ReadbackResolvePath() {
+     constants.scale_y = StorageAxis(texture_cache_->draw_resolution_scale_y());
+     constants.pixel_size_log2 = pixel_size_log2;
+     constants.tile_count = tile_count;
+-    constants.source_offset_bytes = uint32_t(scaled_start);
++    constants.source_offset_bytes = uint32_t(scaled_start - source_binding_start);
+     constants.half_pixel_offset = (REXCVAR_GET(readback_resolve_half_pixel_offset) &&
+                                    !three_halves &&
+                                    (constants.scale_x > 1 || constants.scale_y > 1))
+@@ -5051,6 +5128,10 @@ bool VulkanCommandProcessor::IssueCopy_ReadbackResolvePath() {
+                                       : 0u;
+     if (three_halves) {
+       constants.half_pixel_offset = 2u;
++    } else if (constants.scale_x > 1 && (constants.scale_x & 1) && (constants.scale_y & 1)) {
++      // An odd scale has a host pixel exactly at the guest pixel's center
++      // (scale / 2), so take it like 1.5x takes the nearest one.
++      constants.half_pixel_offset = 1u;
+     }
+     deferred_command_buffer_.CmdVkPushConstants(resolve_downscale_pipeline_layout_,
+                                                 VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(constants),
+@@ -5560,13 +5641,31 @@ void VulkanCommandProcessor::CheckSubmissionFenceAndDeviceLoss(uint64_t await_su
+     // defined by vkQueueSubmit additionally include in the first
+     // synchronization scope all commands that occur earlier in submission
+     // order."
+-    VkResult wait_result =
+-        dfn.vkWaitForFences(device, uint32_t(await_submission - submission_completed_),
+-                            submissions_in_flight_fences_.data(), VK_TRUE, UINT64_MAX);
++    const uint32_t await_fence_count = uint32_t(await_submission - submission_completed_);
++    VkResult wait_result = dfn.vkWaitForFences(
++        device, await_fence_count, submissions_in_flight_fences_.data(), VK_TRUE, UINT64_MAX);
++    if (wait_result != VK_SUCCESS && wait_result != VK_ERROR_DEVICE_LOST) {
++      // The submission worker may not have reached the vkQueueSubmit of the last
++      // fences yet (EndSubmission only queues it). AMD's Windows driver returns
++      // VK_TIMEOUT at once for a fence that was never submitted, whatever the
++      // timeout, instead of blocking. Let the worker catch up and wait again.
++      // Not done before the first wait: that would also wait for newer submissions
++      // than the one asked for.
++      static bool retry_logged = false;
++      if (!retry_logged) {
++        retry_logged = true;
++        REXGPU_INFO("Waiting for {} submission fences returned VkResult {}, retrying once submitted",
++                    await_fence_count, int32_t(wait_result));
++      }
++      vulkan_device->DrainSubmissions();
++      wait_result = dfn.vkWaitForFences(device, await_fence_count,
++                                        submissions_in_flight_fences_.data(), VK_TRUE, UINT64_MAX);
++    }
+     if (wait_result == VK_SUCCESS) {
+-      fences_awaited += await_submission - submission_completed_;
++      fences_awaited += await_fence_count;
+     } else {
+-      REXGPU_ERROR("Failed to await submission completion Vulkan fences");
++      REXGPU_ERROR("Failed to await submission completion Vulkan fences: VkResult {}, {} fences",
++                   int32_t(wait_result), await_fence_count);
+       if (wait_result == VK_ERROR_DEVICE_LOST) {
+         device_lost_ = true;
+       }
+diff --git a/src/graphics/vulkan/pipeline_cache.cpp b/src/graphics/vulkan/pipeline_cache.cpp
+index 4f52f5a4..661d66d4 100644
+--- a/src/graphics/vulkan/pipeline_cache.cpp
++++ b/src/graphics/vulkan/pipeline_cache.cpp
+@@ -17,7 +17,8 @@
+ #include <memory>
+ #include <set>
+ #include <string>
+-#include <string_view>
++#include <system_error>
++#include <unordered_set>
+ #include <utility>
+ #include <vector>
+ 
+@@ -66,13 +67,54 @@ namespace rex::graphics::vulkan {
+ 
+ namespace {
+ 
+-constexpr std::string_view kPlaceholderPixelShaderSource = R"(#version 460
+-layout(location = 0) out vec4 oC0;
+-void main() {
+-  // Avoid full-screen black flashes while async pipelines are warming up.
+-  discard;
++// 'XEPS'.
++constexpr uint32_t kPipelineStorageMagic = 0x53504558;
++struct PipelineStorageFileHeader {
++  uint32_t magic;
++  uint32_t magic_api;
++  uint32_t version_swapped;
++};
++
++// 'XESH'.
++constexpr uint32_t kShaderStorageMagic = 0x48534558;
++struct ShaderStorageFileHeader {
++  uint32_t magic;
++  uint32_t version_swapped;
++};
++
++// Our header before the driver's data in the driver cache file. The driver only
++// has to check its own header, and some crash on damaged contents.
++struct PipelineCacheFileHeader {
++  uint32_t magic;
++  uint32_t version;
++  uint32_t driver_version;
++  uint32_t reserved;
++  uint64_t data_size;
++  uint64_t data_hash;
++};
++// 'XEVC'.
++constexpr uint32_t kPipelineCacheFileMagic = 0x43564558;
++constexpr uint32_t kPipelineCacheFileVersion = 1;
++
++// The game can exit without any teardown, so the driver cache is saved while
++// running: once no pipeline has been created for a while, but not later than the
++// maximum delay if they keep coming.
++constexpr std::chrono::seconds kPipelineCacheSaveQuietTime(2);
++constexpr std::chrono::seconds kPipelineCacheSaveMaxDelay(15);
++
++// How long a pipeline is left alone after the driver ran out of memory creating it.
++constexpr int64_t kCreationRetryIntervalNs = 1'000'000'000;
++
++int64_t SteadyNowNs() {
++  return std::chrono::duration_cast<std::chrono::nanoseconds>(
++             std::chrono::steady_clock::now().time_since_epoch())
++      .count();
++}
++
++double MillisecondsSince(std::chrono::steady_clock::time_point start) {
++  return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start)
++      .count();
+ }
+-)";
+ 
+ constexpr bool IsTriangleDomainHostVertexShaderType(
+     Shader::HostVertexShaderType host_vertex_shader_type) {
+@@ -343,23 +385,28 @@ bool VulkanPipelineCache::Initialize() {
+     }
+   }
+ 
+-  std::vector<uint32_t> placeholder_pixel_shader_spirv;
+-  std::string placeholder_pixel_shader_compile_error;
+-  if (command_processor_.CompileGlslToSpirv(
+-          VK_SHADER_STAGE_FRAGMENT_BIT, kPlaceholderPixelShaderSource,
+-          placeholder_pixel_shader_spirv, placeholder_pixel_shader_compile_error)) {
+-    placeholder_pixel_shader_ = ui::vulkan::util::CreateShaderModule(
+-        vulkan_device, placeholder_pixel_shader_spirv.data(),
+-        placeholder_pixel_shader_spirv.size() * sizeof(uint32_t));
+-  } else {
+-    REXGPU_WARN("VulkanPipelineCache: Failed to compile placeholder pixel shader: {}",
+-                placeholder_pixel_shader_compile_error);
+-  }
+-  if (placeholder_pixel_shader_ == VK_NULL_HANDLE) {
+-    REXGPU_WARN(
+-        "VulkanPipelineCache: Failed to create placeholder pixel shader - "
+-        "async placeholder hot-swap will be unavailable");
+-  }
++  // Without the driver cache object pipelines are still created, just slower.
++  const ui::vulkan::VulkanInstance::Functions& ifn = vulkan_device->vulkan_instance()->functions();
++  const VkDevice device = vulkan_device->device();
++  vk_create_pipeline_cache_ = PFN_vkCreatePipelineCache(
++      ifn.vkGetDeviceProcAddr(device, "vkCreatePipelineCache"));
++  vk_destroy_pipeline_cache_ = PFN_vkDestroyPipelineCache(
++      ifn.vkGetDeviceProcAddr(device, "vkDestroyPipelineCache"));
++  vk_get_pipeline_cache_data_ = PFN_vkGetPipelineCacheData(
++      ifn.vkGetDeviceProcAddr(device, "vkGetPipelineCacheData"));
++  if (vk_create_pipeline_cache_ && vk_destroy_pipeline_cache_ && vk_get_pipeline_cache_data_) {
++    VkPipelineCacheCreateInfo pipeline_cache_create_info = {};
++    pipeline_cache_create_info.sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO;
++    if (vk_create_pipeline_cache_(device, &pipeline_cache_create_info, nullptr,
++                                  &vk_pipeline_cache_) != VK_SUCCESS) {
++      vk_pipeline_cache_ = VK_NULL_HANDLE;
++    }
++  }
++  if (vk_pipeline_cache_ == VK_NULL_HANDLE) {
++    REXGPU_WARN("VulkanPipelineCache: Failed to create the driver pipeline cache object");
++  }
++  // The render target cache is created before this object and destroyed after it.
++  render_target_cache_.SetPipelineCache(this);
+ 
+   uint32_t logical_processor_count = rex::thread::logical_processor_count();
+   if (!logical_processor_count) {
+@@ -414,14 +461,16 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
+   bool edram_fragment_shader_interlock =
+       render_target_cache_.GetPath() == RenderTargetCache::Path::kPixelShaderInterlock;
+ 
+-  // Initialize the pipeline storage stream - read pipeline descriptions and
+-  // collect used shader modifications to translate.
+-  std::vector<PipelineStoredDescription> pipeline_stored_descriptions;
+-  // <Shader hash, modification bits>.
+-  std::set<std::pair<uint64_t, uint64_t>> shader_translations_needed;
+-  auto pipeline_storage_file_path =
+-      shader_storage_shareable_root /
++  // Read-only storage files shipped with the game, with the same names as in the
++  // user's storage, so that the first matches after installing don't have to
++  // compile everything.
++  const std::filesystem::path seed_root = rex::filesystem::GetExecutableFolder() / "shader_seed";
++
++  // Initialize the pipeline storage stream - read pipeline descriptions, add the
++  // ones only the seed has, and collect used shader modifications to translate.
++  const std::string pipeline_storage_file_name =
+       fmt::format("{:08X}.{}.vk.xpso", title_id, edram_fragment_shader_interlock ? "fsi" : "fbo");
++  auto pipeline_storage_file_path = shader_storage_shareable_root / pipeline_storage_file_name;
+   pipeline_storage_file_ = rex::filesystem::OpenFile(pipeline_storage_file_path, "a+b");
+   if (!pipeline_storage_file_) {
+     REXGPU_ERROR(
+@@ -431,80 +480,68 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
+     return;
+   }
+   pipeline_storage_file_flush_needed_ = false;
+-  // 'XEPS'.
+-  const uint32_t pipeline_storage_magic = 0x53504558;
+   const uint32_t pipeline_storage_magic_api = edram_fragment_shader_interlock ? 1u : 0u;
+-  const uint32_t pipeline_storage_version_swapped = rex::byte_swap(
+-      std::max(PipelineDescription::kVersion, SpirvShaderTranslator::Modification::kVersion));
+-  struct {
+-    uint32_t magic;
+-    uint32_t magic_api;
+-    uint32_t version_swapped;
+-  } pipeline_storage_file_header;
+-  if (fread(&pipeline_storage_file_header, sizeof(pipeline_storage_file_header), 1,
+-            pipeline_storage_file_) &&
+-      pipeline_storage_file_header.magic == pipeline_storage_magic &&
+-      pipeline_storage_file_header.magic_api == pipeline_storage_magic_api &&
+-      pipeline_storage_file_header.version_swapped == pipeline_storage_version_swapped) {
+-    rex::filesystem::Seek(pipeline_storage_file_, 0, SEEK_END);
+-    int64_t pipeline_storage_told_end = rex::filesystem::Tell(pipeline_storage_file_);
+-    size_t pipeline_storage_told_count =
+-        size_t(pipeline_storage_told_end >= int64_t(sizeof(pipeline_storage_file_header))
+-                   ? (uint64_t(pipeline_storage_told_end) - sizeof(pipeline_storage_file_header)) /
+-                         sizeof(PipelineStoredDescription)
+-                   : 0);
+-    if (pipeline_storage_told_count &&
+-        rex::filesystem::Seek(pipeline_storage_file_, int64_t(sizeof(pipeline_storage_file_header)),
+-                              SEEK_SET)) {
+-      pipeline_stored_descriptions.resize(pipeline_storage_told_count);
+-      pipeline_stored_descriptions.resize(
+-          fread(pipeline_stored_descriptions.data(), sizeof(PipelineStoredDescription),
+-                pipeline_storage_told_count, pipeline_storage_file_));
+-      size_t pipeline_storage_read_count = pipeline_stored_descriptions.size();
+-      size_t pipeline_storage_kept_count = 0;
+-      size_t pipeline_storage_skipped_unsupported_count = 0;
+-      size_t pipeline_storage_skipped_corrupted_count = 0;
+-      for (size_t i = 0; i < pipeline_storage_read_count; ++i) {
+-        const PipelineStoredDescription pipeline_stored_description =
+-            pipeline_stored_descriptions[i];
+-        // Validate file integrity, stop and truncate the stream if data is
+-        // corrupted.
+-        if (XXH3_64bits(&pipeline_stored_description.description,
+-                        sizeof(pipeline_stored_description.description)) !=
+-            pipeline_stored_description.description_hash) {
+-          pipeline_storage_skipped_corrupted_count = pipeline_storage_read_count - i;
+-          pipeline_storage_read_count = i;
+-          break;
+-        }
+-        if (!ArePipelineRequirementsMet(pipeline_stored_description.description)) {
+-          ++pipeline_storage_skipped_unsupported_count;
+-          continue;
+-        }
+-        pipeline_stored_descriptions[pipeline_storage_kept_count++] = pipeline_stored_description;
+-        // Mark the shader modifications as needed for translation.
+-        shader_translations_needed.emplace(
+-            pipeline_stored_description.description.vertex_shader_hash,
+-            pipeline_stored_description.description.vertex_shader_modification);
+-        if (pipeline_stored_description.description.pixel_shader_hash) {
+-          shader_translations_needed.emplace(
+-              pipeline_stored_description.description.pixel_shader_hash,
+-              pipeline_stored_description.description.pixel_shader_modification);
+-        }
++  std::vector<PipelineStoredDescription> pipeline_stored_descriptions;
++  uint64_t pipeline_storage_valid_bytes = ReadPipelineStorage(
++      pipeline_storage_file_, pipeline_storage_magic_api, pipeline_stored_descriptions);
++  // If any pipeline descriptions were corrupted (or the whole file has excess
++  // bytes in the end), truncate to the last valid pipeline description.
++  rex::filesystem::TruncateStdioFile(pipeline_storage_file_, pipeline_storage_valid_bytes);
++  rex::filesystem::Seek(pipeline_storage_file_, 0, SEEK_END);
++  if (!pipeline_storage_valid_bytes) {
++    PipelineStorageFileHeader pipeline_storage_file_header;
++    pipeline_storage_file_header.magic = kPipelineStorageMagic;
++    pipeline_storage_file_header.magic_api = pipeline_storage_magic_api;
++    pipeline_storage_file_header.version_swapped = PipelineStorageVersionSwapped();
++    fwrite(&pipeline_storage_file_header, sizeof(pipeline_storage_file_header), 1,
++           pipeline_storage_file_);
++  }
++  const size_t pipeline_storage_own_count = pipeline_stored_descriptions.size();
++  if (FILE* seed_file =
++          rex::filesystem::OpenFile(seed_root / pipeline_storage_file_name, "rb")) {
++    if (!ReadPipelineStorage(seed_file, pipeline_storage_magic_api, pipeline_stored_descriptions)) {
++      REXGPU_WARN("VulkanPipelineCache: The pipeline seed is for a different version, ignoring it");
++    }
++    fclose(seed_file);
++  }
++  // <Shader hash, modification bits>.
++  std::set<std::pair<uint64_t, uint64_t>> shader_translations_needed;
++  size_t pipeline_seed_added_count = 0;
++  size_t pipeline_unsupported_count = 0;
++  {
++    std::unordered_set<PipelineDescription, PipelineDescription::Hasher> known_descriptions;
++    size_t kept_count = 0;
++    for (size_t i = 0; i < pipeline_stored_descriptions.size(); ++i) {
++      const PipelineStoredDescription stored_description = pipeline_stored_descriptions[i];
++      const PipelineDescription& description = stored_description.description;
++      if (!known_descriptions.insert(description).second) {
++        continue;
+       }
+-      pipeline_stored_descriptions.resize(pipeline_storage_kept_count);
+-      if (pipeline_storage_skipped_unsupported_count || pipeline_storage_skipped_corrupted_count) {
+-        REXGPU_INFO(
+-            "VulkanPipelineCache: Pipeline storage filtering kept {} descriptions (skipped {} "
+-            "unsupported, {} corrupted)",
+-            pipeline_storage_kept_count, pipeline_storage_skipped_unsupported_count,
+-            pipeline_storage_skipped_corrupted_count);
++      if (i >= pipeline_storage_own_count) {
++        fwrite(&stored_description, sizeof(stored_description), 1, pipeline_storage_file_);
++        ++pipeline_seed_added_count;
++      }
++      // Kept in the file, as the storage may be used with another device later.
++      if (!ArePipelineRequirementsMet(description)) {
++        ++pipeline_unsupported_count;
++        continue;
++      }
++      pipeline_stored_descriptions[kept_count++] = stored_description;
++      // Mark the shader modifications as needed for translation.
++      shader_translations_needed.emplace(description.vertex_shader_hash,
++                                         description.vertex_shader_modification);
++      if (description.pixel_shader_hash) {
++        shader_translations_needed.emplace(description.pixel_shader_hash,
++                                           description.pixel_shader_modification);
+       }
+     }
++    pipeline_stored_descriptions.resize(kept_count);
+   }
++  fflush(pipeline_storage_file_);
+ 
+   // Initialize the Xenos shader storage stream.
+-  auto shader_storage_file_path =
+-      shader_storage_shareable_root / fmt::format("{:08X}.xsh", title_id);
++  const std::string shader_storage_file_name = fmt::format("{:08X}.xsh", title_id);
++  auto shader_storage_file_path = shader_storage_shareable_root / shader_storage_file_name;
+   shader_storage_file_ = rex::filesystem::OpenFile(shader_storage_file_path, "a+b");
+   if (!shader_storage_file_) {
+     REXGPU_ERROR(
+@@ -517,57 +554,50 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
+   }
+   ++shader_storage_index_;
+   shader_storage_file_flush_needed_ = false;
+-  struct {
+-    uint32_t magic;
+-    uint32_t version_swapped;
+-  } shader_storage_file_header;
+-  // 'XESH'.
+-  const uint32_t shader_storage_magic = 0x48534558;
+-  if (fread(&shader_storage_file_header, sizeof(shader_storage_file_header), 1,
+-            shader_storage_file_) &&
+-      shader_storage_file_header.magic == shader_storage_magic &&
+-      rex::byte_swap(shader_storage_file_header.version_swapped) == ShaderStoredHeader::kVersion) {
+-    uint64_t shader_storage_valid_bytes = sizeof(shader_storage_file_header);
+-    // Load shaders written by previous runs until the end of the file or until
+-    // a corrupted one is detected.
+-    ShaderStoredHeader shader_header;
+-    std::vector<uint32_t> ucode_dwords;
+-    ucode_dwords.reserve(0xFFFF);
+-    while (true) {
+-      if (!fread(&shader_header, sizeof(shader_header), 1, shader_storage_file_)) {
+-        break;
+-      }
+-      size_t ucode_byte_count = shader_header.ucode_dword_count * sizeof(uint32_t);
+-      ucode_dwords.resize(shader_header.ucode_dword_count);
+-      if (shader_header.ucode_dword_count &&
+-          !fread(ucode_dwords.data(), ucode_byte_count, 1, shader_storage_file_)) {
+-        break;
+-      }
+-      uint64_t ucode_data_hash = XXH3_64bits(ucode_dwords.data(), ucode_byte_count);
+-      if (shader_header.ucode_data_hash != ucode_data_hash) {
+-        // Validation failed.
+-        break;
+-      }
+-      shader_storage_valid_bytes += sizeof(shader_header) + ucode_byte_count;
+-      VulkanShader* shader = LoadShader(shader_header.type, ucode_dwords.data(),
+-                                        shader_header.ucode_dword_count, ucode_data_hash);
+-      if (shader->ucode_storage_index() == shader_storage_index_) {
+-        // Appeared twice in this file for some reason - skip.
+-        continue;
+-      }
+-      // Loaded from the current storage - don't write again.
+-      shader->set_ucode_storage_index(shader_storage_index_);
+-    }
+-    rex::filesystem::TruncateStdioFile(shader_storage_file_, shader_storage_valid_bytes);
+-  } else {
+-    rex::filesystem::TruncateStdioFile(shader_storage_file_, 0);
+-    shader_storage_file_header.magic = shader_storage_magic;
++  uint64_t shader_storage_valid_bytes = ReadShaderStorage(shader_storage_file_, nullptr);
++  rex::filesystem::TruncateStdioFile(shader_storage_file_, shader_storage_valid_bytes);
++  rex::filesystem::Seek(shader_storage_file_, 0, SEEK_END);
++  if (!shader_storage_valid_bytes) {
++    ShaderStorageFileHeader shader_storage_file_header;
++    shader_storage_file_header.magic = kShaderStorageMagic;
+     shader_storage_file_header.version_swapped = rex::byte_swap(ShaderStoredHeader::kVersion);
+     fwrite(&shader_storage_file_header, sizeof(shader_storage_file_header), 1,
+            shader_storage_file_);
+   }
++  size_t shader_seed_added_count = 0;
++  if (FILE* seed_file = rex::filesystem::OpenFile(seed_root / shader_storage_file_name, "rb")) {
++    if (!ReadShaderStorage(seed_file, &shader_seed_added_count)) {
++      REXGPU_WARN("VulkanPipelineCache: The shader seed is for a different version, ignoring it");
++    }
++    fclose(seed_file);
++  }
++  fflush(shader_storage_file_);
++  if (pipeline_seed_added_count || shader_seed_added_count) {
++    REXGPU_INFO("[vk-pipeline] seed: added {} pipelines and {} shaders to the storage",
++                pipeline_seed_added_count, shader_seed_added_count);
++  }
++
++  // The driver cache is only valid for one device and driver, so it's not in the
++  // shareable directory.
++  auto shader_storage_local_root = shader_storage_root / "local";
++  std::error_code local_root_error;
++  std::filesystem::create_directories(shader_storage_local_root, local_root_error);
++  OpenVkPipelineCache(
++      shader_storage_local_root /
++      fmt::format("{:08X}.{}.vkcache", title_id, edram_fragment_shader_interlock ? "fsi" : "fbo"));
++
++  // Create the pipelines of the render target cache used in previous sessions.
++  // They have only the host render target variant.
++  if (!edram_fragment_shader_interlock) {
++    const std::string render_target_storage_file_name =
++        fmt::format("{:08X}.fbo.vk.xrtp", title_id);
++    render_target_cache_.OpenPipelineStorage(
++        shader_storage_shareable_root / render_target_storage_file_name,
++        seed_root / render_target_storage_file_name);
++  }
+ 
+   // Translate shader modifications needed for stored pipelines.
++  const auto translate_start = std::chrono::steady_clock::now();
+   for (const std::pair<uint64_t, uint64_t>& translation_needed : shader_translations_needed) {
+     auto shader_it = shaders_.find(translation_needed.first);
+     if (shader_it == shaders_.end()) {
+@@ -588,7 +618,11 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
+     }
+   }
+ 
++  const double translate_ms = MillisecondsSince(translate_start);
++
+   // Create the pipelines.
++  const auto create_start = std::chrono::steady_clock::now();
++  size_t pipeline_failed_count = 0;
+   std::vector<PipelineCreationArguments> pipeline_creations;
+   pipeline_creations.reserve(pipeline_stored_descriptions.size());
+   for (const PipelineStoredDescription& pipeline_stored_description :
+@@ -604,6 +638,7 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
+     if (!TryGetPipelineCreationArgumentsForDescription(pipeline_description, &pipeline,
+                                                        creation_arguments)) {
+       pipelines_.erase(pipeline_description);
++      ++pipeline_failed_count;
+       continue;
+     }
+     uint32_t bound_rts = 0;
+@@ -624,6 +659,7 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
+     pipeline_creations.push_back(creation_arguments);
+   }
+ 
++  size_t creation_threads_used = 0;
+   if (!pipeline_creations.empty()) {
+     {
+       std::lock_guard<std::mutex> lock(creation_request_lock_);
+@@ -682,28 +718,28 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
+       }
+     }
+ 
+-    REXGPU_INFO("Created {} graphics pipelines from Vulkan storage ({} requested)",
+-                created_pipeline_count.load(), pipeline_creations.size());
++    creation_threads_used = creation_thread_count;
++    pipeline_failed_count += pipeline_creations.size() - created_pipeline_count.load();
+     {
+       std::lock_guard<std::mutex> lock(creation_request_lock_);
+       startup_loading_ = false;
+     }
+   }
+ 
+-  // If any pipeline descriptions were corrupted (or the whole file has excess
+-  // bytes in the end), truncate to the last valid pipeline description.
+-  rex::filesystem::TruncateStdioFile(
+-      pipeline_storage_file_,
+-      uint64_t(sizeof(pipeline_storage_file_header) +
+-               sizeof(PipelineStoredDescription) * pipeline_stored_descriptions.size()));
+-  if (pipeline_stored_descriptions.empty()) {
+-    rex::filesystem::TruncateStdioFile(pipeline_storage_file_, 0);
+-    pipeline_storage_file_header.magic = pipeline_storage_magic;
+-    pipeline_storage_file_header.magic_api = pipeline_storage_magic_api;
+-    pipeline_storage_file_header.version_swapped = pipeline_storage_version_swapped;
+-    fwrite(&pipeline_storage_file_header, sizeof(pipeline_storage_file_header), 1,
+-           pipeline_storage_file_);
+-  }
++  // The game hasn't been started yet, so nothing is drawn before this is done.
++  REXGPU_INFO(
++      "[vk-pipeline] boot replay: stored={} unsupported={} created={} failed={} threads={} "
++      "translate_ms={:.0f} create_ms={:.0f}",
++      pipeline_stored_descriptions.size() + pipeline_unsupported_count, pipeline_unsupported_count,
++      pipeline_stored_descriptions.size() - pipeline_failed_count, pipeline_failed_count,
++      creation_threads_used, translate_ms, MillisecondsSince(create_start));
++  // Only what is created from now on is a potential hitch.
++  play_logged_created_ = pipelines_created_.load(std::memory_order_relaxed);
++  play_logged_failed_ = pipelines_failed_.load(std::memory_order_relaxed);
++  play_render_target_created_ = 0;
++  play_render_target_failed_ = 0;
++  play_render_target_ms_ = 0.0;
++  play_present_ms_ = 0.0;
+ 
+   shader_storage_cache_root_ = cache_root;
+   shader_storage_title_id_ = title_id;
+@@ -730,6 +766,10 @@ void VulkanPipelineCache::ShutdownShaderStorage() {
+   storage_write_shader_queue_.clear();
+   storage_write_pipeline_queue_.clear();
+ 
++  SaveVkPipelineCache();
++  vk_pipeline_cache_path_.clear();
++  render_target_cache_.ClosePipelineStorage();
++
+   if (pipeline_storage_file_) {
+     fclose(pipeline_storage_file_);
+     pipeline_storage_file_ = nullptr;
+@@ -747,7 +787,26 @@ void VulkanPipelineCache::ShutdownShaderStorage() {
+ }
+ 
+ void VulkanPipelineCache::EndSubmission() {
+-  if (shader_storage_file_flush_needed_ || pipeline_storage_file_flush_needed_) {
++  bool startup_loading;
++  {
++    std::lock_guard<std::mutex> lock(creation_request_lock_);
++    startup_loading = startup_loading_;
++  }
++  if (!startup_loading) {
++    // Everything in the queue was needed by a draw of this submission. Those
++    // draws were skipped, and may have been one-time ones, so the pipelines must
++    // be ready for the next submission, or more would be lost.
++    const auto wait_start = std::chrono::steady_clock::now();
++    AwaitQueuedPipelines();
++    play_wait_ms_ += MillisecondsSince(wait_start);
++  }
++
++  // After the pipelines have been created, as this also makes the storage thread
++  // notice that the driver cache has grown.
++  if (shader_storage_file_flush_needed_ || pipeline_storage_file_flush_needed_ ||
++      render_target_pipelines_save_needed_) {
++    // Taking the lock even if only waking the thread up, so that it can't miss
++    // this between checking the creation count and starting to wait.
+     {
+       std::lock_guard<std::mutex> lock(storage_write_request_lock_);
+       if (shader_storage_file_flush_needed_) {
+@@ -760,38 +819,60 @@ void VulkanPipelineCache::EndSubmission() {
+     storage_write_request_cond_.notify_one();
+     shader_storage_file_flush_needed_ = false;
+     pipeline_storage_file_flush_needed_ = false;
++    render_target_pipelines_save_needed_ = false;
+   }
+ 
+-  if (!creation_threads_.empty()) {
+-    bool startup_loading = false;
+-    {
+-      std::lock_guard<std::mutex> lock(creation_request_lock_);
+-      startup_loading = startup_loading_;
+-    }
+-    if (startup_loading) {
+-      creation_request_cond_.notify_one();
+-    } else {
+-      // Help worker threads on the processor thread to reduce warm-up latency.
+-      CreateQueuedPipelinesOnProcessorThread();
+-      bool await_creation_completion_event;
+-      {
+-        std::lock_guard<std::mutex> lock(creation_request_lock_);
+-        // The queue is empty because of CreateQueuedPipelinesOnProcessorThread,
+-        // only check in-flight creation by worker threads.
+-        await_creation_completion_event = creation_threads_busy_ != 0;
+-        if (await_creation_completion_event) {
+-          creation_completion_event_->Reset();
+-          creation_completion_set_event_ = true;
+-        }
+-      }
+-      if (await_creation_completion_event) {
+-        creation_request_cond_.notify_one();
+-        rex::thread::Wait(creation_completion_event_.get(), false);
+-      }
+-    }
++  LogPlayStatistics();
++}
++
++void VulkanPipelineCache::OnRenderTargetPipelinesCreated(uint32_t created_count,
++                                                         uint32_t failed_count,
++                                                         double blocked_ms) {
++  if (created_count) {
++    render_target_pipelines_created_.fetch_add(created_count, std::memory_order_relaxed);
++    render_target_pipelines_save_needed_ = true;
+   }
++  play_render_target_created_ += created_count;
++  play_render_target_failed_ += failed_count;
++  play_render_target_ms_ += blocked_ms;
++}
+ 
+-  ProcessDeferredPipelineDestructions(false);
++void VulkanPipelineCache::LogPlayStatistics() {
++  const uint64_t created = pipelines_created_.load(std::memory_order_relaxed);
++  const uint64_t failed = pipelines_failed_.load(std::memory_order_relaxed);
++  if (created == play_logged_created_ && failed == play_logged_failed_ &&
++      !play_shaders_translated_ && !play_render_target_created_ && !play_render_target_failed_ &&
++      play_present_ms_ < 0.1) {
++    // Drop the nanoseconds of the empty waits. A held swap comes after the
++    // submission that created the pipelines, so it may need a line of its own.
++    play_wait_ms_ = 0.0;
++    play_present_ms_ = 0.0;
++    return;
++  }
++  const auto now = std::chrono::steady_clock::now();
++  if (now - play_logged_time_ < std::chrono::seconds(1)) {
++    return;
++  }
++  REXGPU_INFO(
++      "[vk-pipeline] play: created={} failed={} translated={} blocked_ms={:.1f} "
++      "(translate {:.1f}, create {:.1f}, wait {:.1f}, rt {:.1f}, present {:.1f}) total={} "
++      "rt_created={} rt_failed={}",
++      created - play_logged_created_, failed - play_logged_failed_, play_shaders_translated_,
++      play_translate_ms_ + play_create_ms_ + play_wait_ms_ + play_render_target_ms_ +
++          play_present_ms_,
++      play_translate_ms_, play_create_ms_, play_wait_ms_, play_render_target_ms_,
++      play_present_ms_, pipelines_.size(), play_render_target_created_, play_render_target_failed_);
++  play_logged_time_ = now;
++  play_logged_created_ = created;
++  play_logged_failed_ = failed;
++  play_shaders_translated_ = 0;
++  play_translate_ms_ = 0.0;
++  play_create_ms_ = 0.0;
++  play_wait_ms_ = 0.0;
++  play_render_target_created_ = 0;
++  play_render_target_failed_ = 0;
++  play_render_target_ms_ = 0.0;
++  play_present_ms_ = 0.0;
+ }
+ 
+ void VulkanPipelineCache::Shutdown() {
+@@ -820,12 +901,16 @@ void VulkanPipelineCache::Shutdown() {
+   creation_completion_event_.reset();
+ 
+   ShutdownShaderStorage();
++  render_target_cache_.SetPipelineCache(nullptr);
+ 
+   const ui::vulkan::VulkanDevice* const vulkan_device = command_processor_.GetVulkanDevice();
+   const ui::vulkan::VulkanDevice::Functions& dfn = vulkan_device->functions();
+   const VkDevice device = vulkan_device->device();
+ 
+-  ProcessDeferredPipelineDestructions(true);
++  if (vk_pipeline_cache_ != VK_NULL_HANDLE) {
++    vk_destroy_pipeline_cache_(device, vk_pipeline_cache_, nullptr);
++    vk_pipeline_cache_ = VK_NULL_HANDLE;
++  }
+ 
+   // Destroy all pipelines.
+   last_pipeline_ = nullptr;
+@@ -844,8 +929,6 @@ void VulkanPipelineCache::Shutdown() {
+                                          depth_float24_truncate_fragment_shader_);
+   ui::vulkan::util::DestroyAndNullHandle(dfn.vkDestroyShaderModule, device,
+                                          depth_float24_round_fragment_shader_);
+-  ui::vulkan::util::DestroyAndNullHandle(dfn.vkDestroyShaderModule, device,
+-                                         placeholder_pixel_shader_);
+   if (tessellation_indexed_vertex_shader_ != VK_NULL_HANDLE) {
+     dfn.vkDestroyShaderModule(device, tessellation_indexed_vertex_shader_, nullptr);
+     tessellation_indexed_vertex_shader_ = VK_NULL_HANDLE;
+@@ -1021,9 +1104,16 @@ bool VulkanPipelineCache::EnsureShadersTranslated(VulkanShader::VulkanTranslatio
+               register_file_.Get<reg::SQ_PROGRAM_CNTL>().vs_export_mode !=
+                   xenos::VertexShaderExportMode::kPosition2VectorsEdgeKill);
+   assert_false(register_file_.Get<reg::SQ_PROGRAM_CNTL>().gen_index_vtx);
++  auto translate = [this](VulkanShader::VulkanTranslation& translation) {
++    const auto translate_start = std::chrono::steady_clock::now();
++    translation.shader().AnalyzeUcode(ucode_disasm_buffer_);
++    bool translated = TranslateAnalyzedShader(*shader_translator_, translation);
++    play_translate_ms_ += MillisecondsSince(translate_start);
++    ++play_shaders_translated_;
++    return translated;
++  };
+   if (!vertex_shader->is_translated()) {
+-    vertex_shader->shader().AnalyzeUcode(ucode_disasm_buffer_);
+-    if (!TranslateAnalyzedShader(*shader_translator_, *vertex_shader)) {
++    if (!translate(*vertex_shader)) {
+       REXGPU_ERROR("Failed to translate the vertex shader!");
+       return false;
+     }
+@@ -1034,8 +1124,7 @@ bool VulkanPipelineCache::EnsureShadersTranslated(VulkanShader::VulkanTranslatio
+   }
+   if (pixel_shader != nullptr) {
+     if (!pixel_shader->is_translated()) {
+-      pixel_shader->shader().AnalyzeUcode(ucode_disasm_buffer_);
+-      if (!TranslateAnalyzedShader(*shader_translator_, *pixel_shader)) {
++      if (!translate(*pixel_shader)) {
+         REXGPU_ERROR("Failed to translate the pixel shader!");
+         return false;
+       }
+@@ -1133,7 +1222,7 @@ bool VulkanPipelineCache::ConfigurePipeline(
+   }
+ 
+   bool use_async = REXCVAR_GET(async_shader_compilation) && !creation_threads_.empty() &&
+-                   pixel_shader && placeholder_pixel_shader_ != VK_NULL_HANDLE;
++                   pixel_shader;
+   uint8_t async_priority = pipeline_util::kPriorityLowest;
+   if (use_async) {
+     uint32_t bound_rts =
+@@ -1148,12 +1237,40 @@ bool VulkanPipelineCache::ConfigurePipeline(
+ 
+   auto it = pipelines_.find(description);
+   if (it != pipelines_.end()) {
++    bool found_is_placeholder = it->second.is_placeholder.load(std::memory_order_acquire);
++    if (found_is_placeholder && !use_async) {
++      // Queued before asynchronous creation was turned off, and this draw must
++      // not be skipped.
++      const auto wait_start = std::chrono::steady_clock::now();
++      AwaitQueuedPipelines();
++      play_wait_ms_ += MillisecondsSince(wait_start);
++      found_is_placeholder = false;
++    }
+     VkPipeline found_pipeline = it->second.pipeline.load(std::memory_order_acquire);
+-    if (found_pipeline == VK_NULL_HANDLE) {
++    if (found_pipeline == VK_NULL_HANDLE && !found_is_placeholder) {
++      const bool failed_before = it->second.creation_failed.load(std::memory_order_acquire);
++      const auto skip_draw = [&]() {
++        pipeline_out = VK_NULL_HANDLE;
++        pipeline_layout_out = nullptr;
++        if (pipeline_handle_out) {
++          *pipeline_handle_out = &it->second;
++        }
++        return true;
++      };
++      if (failed_before) {
++        const int64_t retry_ns = it->second.creation_retry_ns.load(std::memory_order_acquire);
++        if (!retry_ns || SteadyNowNs() < retry_ns) {
++          return skip_draw();
++        }
++      }
++      const auto create_start = std::chrono::steady_clock::now();
+       PipelineCreationArguments creation_arguments;
+-      if (!TryGetPipelineCreationArgumentsForDescription(description, &*it, creation_arguments) ||
+-          !EnsurePipelineCreated(creation_arguments)) {
+-        return false;
++      bool created =
++          TryGetPipelineCreationArgumentsForDescription(description, &*it, creation_arguments) &&
++          EnsurePipelineCreated(creation_arguments);
++      play_create_ms_ += MillisecondsSince(create_start);
++      if (!created) {
++        return failed_before ? skip_draw() : false;
+       }
+       found_pipeline = it->second.pipeline.load(std::memory_order_acquire);
+     }
+@@ -1165,53 +1282,37 @@ bool VulkanPipelineCache::ConfigurePipeline(
+     if (pipeline_handle_out) {
+       *pipeline_handle_out = &it->second;
+     }
+-    return pipeline_out != VK_NULL_HANDLE && pipeline_layout_out != nullptr;
++    return found_is_placeholder ||
++           (pipeline_out != VK_NULL_HANDLE && pipeline_layout_out != nullptr);
+   }
+ 
+   // Create the pipeline if not already existing.
+   const auto create_start = std::chrono::steady_clock::now();
+   auto& pipeline = *pipelines_.emplace(description, Pipeline()).first;
+-  PipelineCreationArguments creation_arguments_real;
+-  if (!TryGetPipelineCreationArgumentsForDescription(description, &pipeline,
+-                                                     creation_arguments_real)) {
++  PipelineCreationArguments creation_arguments;
++  if (!TryGetPipelineCreationArgumentsForDescription(description, &pipeline, creation_arguments)) {
+     pipelines_.erase(description);
+     return false;
+   }
+ 
+-  bool queued_async_creation = false;
+   if (use_async) {
+-    creation_arguments_real.priority = async_priority;
+-    PipelineCreationArguments creation_arguments_placeholder;
+-    if (TryGetPipelineCreationArgumentsForDescription(description, &pipeline,
+-                                                      creation_arguments_placeholder, true)) {
+-      pipeline.second.is_placeholder.store(true, std::memory_order_release);
+-      if (EnsurePipelineCreated(creation_arguments_placeholder, placeholder_pixel_shader_)) {
+-        {
+-          std::lock_guard<std::mutex> lock(creation_request_lock_);
+-          creation_queue_.push(creation_arguments_real);
+-        }
+-        creation_request_cond_.notify_one();
+-        queued_async_creation = true;
+-      } else {
+-        pipeline.second.is_placeholder.store(false, std::memory_order_release);
+-      }
++    // The draw is skipped by the command processor while the pipeline is being
++    // created, so there's nothing to create on this thread in the meantime.
++    creation_arguments.priority = async_priority;
++    pipeline.second.is_placeholder.store(true, std::memory_order_release);
++    {
++      std::lock_guard<std::mutex> lock(creation_request_lock_);
++      creation_queue_.push(creation_arguments);
+     }
+-  }
+-
+-  if (!queued_async_creation && !EnsurePipelineCreated(creation_arguments_real)) {
+-    pipelines_.erase(description);
++    creation_request_cond_.notify_one();
++  } else if (!EnsurePipelineCreated(creation_arguments)) {
++    play_create_ms_ += MillisecondsSince(create_start);
+     return false;
+   }
+-  if (!queued_async_creation) {
+-    pipeline.second.is_placeholder.store(false, std::memory_order_release);
+-  }
++  play_create_ms_ += MillisecondsSince(create_start);
+   if (pipeline_log) {
+-    REXGPU_INFO("[vk-pipeline] new async={} cp_thread_ms={:.2f} total={}",
+-                queued_async_creation ? 1 : 0,
+-                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() -
+-                                                          create_start)
+-                    .count(),
+-                pipelines_.size());
++    REXGPU_INFO("[vk-pipeline] new async={} cp_thread_ms={:.2f} total={}", use_async ? 1 : 0,
++                MillisecondsSince(create_start), pipelines_.size());
+   }
+ 
+   if (pipeline_storage_file_) {
+@@ -1232,7 +1333,7 @@ bool VulkanPipelineCache::ConfigurePipeline(
+   if (pipeline_handle_out) {
+     *pipeline_handle_out = &pipeline.second;
+   }
+-  return pipeline_out != VK_NULL_HANDLE && pipeline_layout_out != nullptr;
++  return use_async || (pipeline_out != VK_NULL_HANDLE && pipeline_layout_out != nullptr);
+ }
+ 
+ bool VulkanPipelineCache::IsCreatingPipelines() const {
+@@ -1255,10 +1356,13 @@ void VulkanPipelineCache::GetPipelineAndLayoutByHandle(
+     return;
+   }
+   const auto* pipeline = reinterpret_cast<const Pipeline*>(handle);
++  // The flag must be loaded first: it's cleared after the pipeline is stored, so
++  // if it's not set, the pipeline loaded afterwards is the finished one.
++  bool is_placeholder = pipeline->is_placeholder.load(std::memory_order_acquire);
+   pipeline_out = pipeline->pipeline.load(std::memory_order_acquire);
+   pipeline_layout_out = pipeline->pipeline_layout.load(std::memory_order_acquire);
+   if (is_placeholder_out) {
+-    *is_placeholder_out = pipeline->is_placeholder.load(std::memory_order_acquire);
++    *is_placeholder_out = is_placeholder;
+   }
+ }
+ 
+@@ -2909,16 +3013,15 @@ VkShaderModule VulkanPipelineCache::GetGeometryShader(GeometryShaderKey key) {
+ bool VulkanPipelineCache::TryGetPipelineCreationArgumentsForDescription(
+     const PipelineDescription& description,
+     std::pair<const PipelineDescription, Pipeline>* pipeline,
+-    PipelineCreationArguments& creation_arguments, bool for_placeholder) {
++    PipelineCreationArguments& creation_arguments) {
+   auto fail = [&](const char* reason) {
+     REXGPU_ERROR(
+         "VulkanPipelineCache: TryGetPipelineCreationArgumentsForDescription "
+         "failed: {} (vs={:016X}, ps={:016X}, topo={}, geom={}, tess_mode={}, "
+-        "for_placeholder={}, render_pass_key=0x{:08X})",
++        "render_pass_key=0x{:08X})",
+         reason, description.vertex_shader_hash, description.pixel_shader_hash,
+         uint32_t(description.primitive_topology), uint32_t(description.geometry_shader),
+-        uint32_t(description.tessellation_mode), uint32_t(for_placeholder),
+-        description.render_pass_key.key);
++        uint32_t(description.tessellation_mode), description.render_pass_key.key);
+     return false;
+   };
+ 
+@@ -2945,7 +3048,7 @@ bool VulkanPipelineCache::TryGetPipelineCreationArgumentsForDescription(
+   bool tessellated = Shader::IsHostVertexShaderTypeDomain(host_vertex_shader_type);
+ 
+   VulkanShader::VulkanTranslation* pixel_shader = nullptr;
+-  if (description.pixel_shader_hash && !for_placeholder) {
++  if (description.pixel_shader_hash) {
+     auto pixel_shader_it = shaders_.find(description.pixel_shader_hash);
+     if (pixel_shader_it == shaders_.end()) {
+       return fail("pixel_shader_not_found");
+@@ -3006,14 +3109,14 @@ bool VulkanPipelineCache::TryGetPipelineCreationArgumentsForDescription(
+   }
+ 
+   const PipelineLayoutProvider* pipeline_layout = command_processor_.GetPipelineLayout(
+-      (!for_placeholder && pixel_shader) ? static_cast<const VulkanShader&>(pixel_shader->shader())
+-                                               .GetTextureBindingsAfterTranslation()
+-                                               .size()
+-                                         : 0,
+-      (!for_placeholder && pixel_shader) ? static_cast<const VulkanShader&>(pixel_shader->shader())
+-                                               .GetSamplerBindingsAfterTranslation()
+-                                               .size()
+-                                         : 0,
++      pixel_shader ? static_cast<const VulkanShader&>(pixel_shader->shader())
++                         .GetTextureBindingsAfterTranslation()
++                         .size()
++                   : 0,
++      pixel_shader ? static_cast<const VulkanShader&>(pixel_shader->shader())
++                         .GetSamplerBindingsAfterTranslation()
++                         .size()
++                   : 0,
+       static_cast<const VulkanShader&>(vertex_shader->shader())
+           .GetTextureBindingsAfterTranslation()
+           .size(),
+@@ -3027,7 +3130,7 @@ bool VulkanPipelineCache::TryGetPipelineCreationArgumentsForDescription(
+   creation_arguments.pipeline = pipeline;
+   creation_arguments.pipeline_layout = pipeline_layout;
+   creation_arguments.vertex_shader = vertex_shader;
+-  creation_arguments.pixel_shader = for_placeholder ? nullptr : pixel_shader;
++  creation_arguments.pixel_shader = pixel_shader;
+   creation_arguments.tessellation_vertex_shader = tessellation_vertex_shader;
+   creation_arguments.tessellation_control_shader = tessellation_control_shader;
+   creation_arguments.tessellation_patch_control_points = tessellation_patch_control_points;
+@@ -3036,24 +3139,26 @@ bool VulkanPipelineCache::TryGetPipelineCreationArgumentsForDescription(
+   return true;
+ }
+ 
+-bool VulkanPipelineCache::EnsurePipelineCreated(const PipelineCreationArguments& creation_arguments,
+-                                                VkShaderModule fragment_shader_override) {
+-  VkPipeline existing_pipeline =
+-      creation_arguments.pipeline->second.pipeline.load(std::memory_order_acquire);
+-  bool is_placeholder =
+-      creation_arguments.pipeline->second.is_placeholder.load(std::memory_order_acquire);
+-  bool creating_placeholder = fragment_shader_override != VK_NULL_HANDLE;
+-  if (existing_pipeline != VK_NULL_HANDLE) {
+-    if (!is_placeholder || creating_placeholder) {
+-      return true;
+-    }
++bool VulkanPipelineCache::EnsurePipelineCreated(
++    const PipelineCreationArguments& creation_arguments) {
++  Pipeline& pipeline_state = creation_arguments.pipeline->second;
++  if (pipeline_state.pipeline.load(std::memory_order_acquire) != VK_NULL_HANDLE) {
++    return true;
+   }
++  // Trying again after the driver ran out of memory. Everything about the pipeline
++  // was logged and counted the first time.
++  const bool is_retry =
++      pipeline_state.creation_retry_ns.exchange(0, std::memory_order_acq_rel) != 0;
++  // Until proven otherwise, for all the early exits.
++  pipeline_state.creation_failed.store(true, std::memory_order_release);
+ 
+   // This function preferably should validate the description to prevent
+   // unsupported behavior that may be dangerous/crashing because pipelines can
+   // be created from the disk storage.
+ 
+-  if (creation_arguments.pixel_shader) {
++  if (is_retry) {
++    // Not once a second for as long as memory is short.
++  } else if (creation_arguments.pixel_shader) {
+     REXGPU_INFO("Creating graphics pipeline state with VS {:016X}, PS {:016X}",
+                 creation_arguments.vertex_shader->shader().ucode_data_hash(),
+                 creation_arguments.pixel_shader->shader().ucode_data_hash());
+@@ -3155,9 +3260,7 @@ bool VulkanPipelineCache::EnsurePipelineCreated(const PipelineCreationArguments&
+   shader_stage_fragment.module = VK_NULL_HANDLE;
+   shader_stage_fragment.pName = "main";
+   shader_stage_fragment.pSpecializationInfo = nullptr;
+-  if (fragment_shader_override != VK_NULL_HANDLE) {
+-    shader_stage_fragment.module = fragment_shader_override;
+-  } else if (creation_arguments.pixel_shader) {
++  if (creation_arguments.pixel_shader) {
+     assert_true(creation_arguments.pixel_shader->is_translated());
+     if (!creation_arguments.pixel_shader->is_valid()) {
+       return false;
+@@ -3510,40 +3613,41 @@ bool VulkanPipelineCache::EnsurePipelineCreated(const PipelineCreationArguments&
+   const ui::vulkan::VulkanDevice::Functions& dfn = vulkan_device->functions();
+   const VkDevice device = vulkan_device->device();
+   VkPipeline pipeline;
+-  VkResult create_result = dfn.vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1,
++  VkResult create_result = dfn.vkCreateGraphicsPipelines(device, vk_pipeline_cache_, 1,
+                                                          &pipeline_create_info, nullptr, &pipeline);
+   if (create_result != VK_SUCCESS) {
++    // Any other error is about the pipeline itself and would only come again.
++    const bool out_of_memory = create_result == VK_ERROR_OUT_OF_HOST_MEMORY ||
++                               create_result == VK_ERROR_OUT_OF_DEVICE_MEMORY;
++    if (out_of_memory) {
++      pipeline_state.creation_retry_ns.store(SteadyNowNs() + kCreationRetryIntervalNs,
++                                             std::memory_order_release);
++      if (is_retry) {
++        return false;
++      }
++    }
++    pipelines_failed_.fetch_add(1, std::memory_order_relaxed);
+     uint64_t ps_hash = creation_arguments.pixel_shader
+                            ? creation_arguments.pixel_shader->shader().ucode_data_hash()
+                            : 0;
+     REXGPU_ERROR(
+         "VulkanPipelineCache: vkCreateGraphicsPipelines failed (result={}, vs={:016X}, "
+         "ps={:016X}, topo={}, geom={}, tess_mode={}, patch_cp={}, render_pass_key=0x{:08X}, "
+-        "dynamic_rendering={})",
++        "dynamic_rendering={}), {}",
+         int32_t(create_result), creation_arguments.vertex_shader->shader().ucode_data_hash(),
+         ps_hash, uint32_t(description.primitive_topology), uint32_t(description.geometry_shader),
+         uint32_t(description.tessellation_mode),
+         creation_arguments.tessellation_patch_control_points, description.render_pass_key.key,
+-        uint32_t(use_dynamic_rendering));
++        uint32_t(use_dynamic_rendering),
++        out_of_memory ? "its draws are skipped until a retry succeeds" : "its draws are skipped");
+     return false;
+   }
+-  bool was_placeholder =
+-      creation_arguments.pipeline->second.is_placeholder.load(std::memory_order_acquire);
+-  VkPipeline old_pipeline =
+-      creation_arguments.pipeline->second.pipeline.exchange(pipeline, std::memory_order_acq_rel);
+-  creation_arguments.pipeline->second.pipeline_layout.store(creation_arguments.pipeline_layout,
+-                                                            std::memory_order_release);
+-  if (creating_placeholder) {
+-    creation_arguments.pipeline->second.is_placeholder.store(true, std::memory_order_release);
+-  } else {
+-    creation_arguments.pipeline->second.is_placeholder.store(false, std::memory_order_release);
+-    if (was_placeholder && old_pipeline != VK_NULL_HANDLE) {
+-      std::lock_guard<std::mutex> lock(deferred_destroy_lock_);
+-      deferred_destroy_pipelines_.emplace_back(command_processor_.GetCurrentSubmission(),
+-                                               old_pipeline);
+-    }
+-  }
+-
++  pipelines_created_.fetch_add(1, std::memory_order_relaxed);
++  // The pipeline last, as whoever sees it also uses the layout.
++  pipeline_state.pipeline_layout.store(creation_arguments.pipeline_layout,
++                                       std::memory_order_release);
++  pipeline_state.creation_failed.store(false, std::memory_order_release);
++  pipeline_state.pipeline.store(pipeline, std::memory_order_release);
+   return true;
+ }
+ 
+@@ -3568,20 +3672,9 @@ void VulkanPipelineCache::CreationThread(size_t thread_index) {
+       ++creation_threads_busy_;
+     }
+ 
+-    bool created = EnsurePipelineCreated(creation_arguments);
+-    if (!created) {
+-      bool has_placeholder =
+-          creation_arguments.pipeline->second.is_placeholder.load(std::memory_order_acquire);
+-      VkPipeline pipeline =
+-          creation_arguments.pipeline->second.pipeline.load(std::memory_order_acquire);
+-      if (has_placeholder && pipeline != VK_NULL_HANDLE) {
+-        // Keep the placeholder resident and stop waiting for a real pipeline.
+-        creation_arguments.pipeline->second.is_placeholder.store(false, std::memory_order_release);
+-      } else {
+-        creation_arguments.pipeline->second.pipeline.store(VK_NULL_HANDLE,
+-                                                           std::memory_order_release);
+-      }
+-    }
++    EnsurePipelineCreated(creation_arguments);
++    // Also if creation has failed - waiting longer wouldn't help.
++    creation_arguments.pipeline->second.is_placeholder.store(false, std::memory_order_release);
+ 
+     {
+       std::lock_guard<std::mutex> lock(creation_request_lock_);
+@@ -3591,7 +3684,6 @@ void VulkanPipelineCache::CreationThread(size_t thread_index) {
+ }
+ 
+ void VulkanPipelineCache::CreateQueuedPipelinesOnProcessorThread() {
+-  assert_false(creation_threads_.empty());
+   while (true) {
+     PipelineCreationArguments creation_arguments;
+     {
+@@ -3602,54 +3694,232 @@ void VulkanPipelineCache::CreateQueuedPipelinesOnProcessorThread() {
+       creation_arguments = creation_queue_.top();
+       creation_queue_.pop();
+     }
+-    bool created = EnsurePipelineCreated(creation_arguments);
+-    if (!created) {
+-      bool has_placeholder =
+-          creation_arguments.pipeline->second.is_placeholder.load(std::memory_order_acquire);
+-      VkPipeline pipeline =
+-          creation_arguments.pipeline->second.pipeline.load(std::memory_order_acquire);
+-      if (has_placeholder && pipeline != VK_NULL_HANDLE) {
+-        creation_arguments.pipeline->second.is_placeholder.store(false, std::memory_order_release);
+-      } else {
+-        creation_arguments.pipeline->second.pipeline.store(VK_NULL_HANDLE,
+-                                                           std::memory_order_release);
+-      }
+-    }
++    EnsurePipelineCreated(creation_arguments);
++    creation_arguments.pipeline->second.is_placeholder.store(false, std::memory_order_release);
+   }
+ }
+ 
+-void VulkanPipelineCache::ProcessDeferredPipelineDestructions(bool force_all) {
+-  std::vector<VkPipeline> pipelines_to_destroy;
+-  uint64_t completed_submission = command_processor_.GetCompletedSubmission();
++void VulkanPipelineCache::AwaitQueuedPipelines() {
++  if (creation_threads_.empty()) {
++    // Nothing is ever queued without creation threads.
++    return;
++  }
++  // Help worker threads on the processor thread to reduce warm-up latency.
++  CreateQueuedPipelinesOnProcessorThread();
++  bool await_creation_completion_event;
+   {
+-    std::lock_guard<std::mutex> lock(deferred_destroy_lock_);
+-    if (deferred_destroy_pipelines_.empty()) {
+-      return;
++    std::lock_guard<std::mutex> lock(creation_request_lock_);
++    // The queue is empty because of CreateQueuedPipelinesOnProcessorThread,
++    // only check in-flight creation by worker threads.
++    await_creation_completion_event = creation_threads_busy_ != 0;
++    if (await_creation_completion_event) {
++      creation_completion_event_->Reset();
++      creation_completion_set_event_ = true;
+     }
+-    auto it = deferred_destroy_pipelines_.begin();
+-    while (it != deferred_destroy_pipelines_.end()) {
+-      if (force_all || it->first <= completed_submission) {
+-        pipelines_to_destroy.push_back(it->second);
+-        it = deferred_destroy_pipelines_.erase(it);
+-      } else if (!force_all) {
+-        // The queue is sorted by submission index.
+-        break;
+-      } else {
+-        ++it;
++  }
++  if (await_creation_completion_event) {
++    creation_request_cond_.notify_one();
++    rex::thread::Wait(creation_completion_event_.get(), false);
++  }
++}
++
++uint64_t VulkanPipelineCache::ReadPipelineStorage(
++    FILE* file, uint32_t magic_api, std::vector<PipelineStoredDescription>& descriptions_out) {
++  PipelineStorageFileHeader file_header;
++  if (!fread(&file_header, sizeof(file_header), 1, file) ||
++      file_header.magic != kPipelineStorageMagic || file_header.magic_api != magic_api ||
++      file_header.version_swapped != PipelineStorageVersionSwapped()) {
++    return 0;
++  }
++  uint64_t valid_bytes = sizeof(file_header);
++  PipelineStoredDescription stored_description;
++  while (fread(&stored_description, sizeof(stored_description), 1, file)) {
++    if (stored_description.description.GetHash() != stored_description.description_hash) {
++      // Corrupted, nothing after this can be trusted.
++      break;
++    }
++    descriptions_out.push_back(stored_description);
++    valid_bytes += sizeof(stored_description);
++  }
++  return valid_bytes;
++}
++
++uint64_t VulkanPipelineCache::ReadShaderStorage(FILE* file, size_t* added_count) {
++  ShaderStorageFileHeader file_header;
++  if (!fread(&file_header, sizeof(file_header), 1, file) ||
++      file_header.magic != kShaderStorageMagic ||
++      rex::byte_swap(file_header.version_swapped) != ShaderStoredHeader::kVersion) {
++    return 0;
++  }
++  uint64_t valid_bytes = sizeof(file_header);
++  // Load shaders written by previous runs until the end of the file or until a
++  // corrupted one is detected.
++  ShaderStoredHeader shader_header;
++  std::vector<uint32_t> ucode_dwords;
++  ucode_dwords.reserve(0xFFFF);
++  while (true) {
++    if (!fread(&shader_header, sizeof(shader_header), 1, file)) {
++      break;
++    }
++    size_t ucode_byte_count = shader_header.ucode_dword_count * sizeof(uint32_t);
++    ucode_dwords.resize(shader_header.ucode_dword_count);
++    if (shader_header.ucode_dword_count && !fread(ucode_dwords.data(), ucode_byte_count, 1, file)) {
++      break;
++    }
++    uint64_t ucode_data_hash = XXH3_64bits(ucode_dwords.data(), ucode_byte_count);
++    if (shader_header.ucode_data_hash != ucode_data_hash) {
++      // Validation failed.
++      break;
++    }
++    valid_bytes += sizeof(shader_header) + ucode_byte_count;
++    VulkanShader* shader = LoadShader(shader_header.type, ucode_dwords.data(),
++                                      shader_header.ucode_dword_count, ucode_data_hash);
++    if (shader->ucode_storage_index() == shader_storage_index_) {
++      // Already in the storage.
++      continue;
++    }
++    // In the current storage from now on - don't write again.
++    shader->set_ucode_storage_index(shader_storage_index_);
++    if (added_count) {
++      fwrite(&shader_header, sizeof(shader_header), 1, shader_storage_file_);
++      if (ucode_byte_count) {
++        fwrite(ucode_dwords.data(), ucode_byte_count, 1, shader_storage_file_);
+       }
++      ++*added_count;
+     }
+   }
+-  if (pipelines_to_destroy.empty()) {
++  return valid_bytes;
++}
++
++void VulkanPipelineCache::OpenVkPipelineCache(const std::filesystem::path& path) {
++  if (vk_pipeline_cache_ == VK_NULL_HANDLE) {
+     return;
+   }
++  vk_pipeline_cache_path_ = path;
++  vk_pipeline_cache_saved_size_ = 0;
++
++  const ui::vulkan::VulkanDevice* const vulkan_device = command_processor_.GetVulkanDevice();
++  FILE* file = rex::filesystem::OpenFile(path, "rb");
++  if (!file) {
++    REXGPU_INFO("[vk-pipeline] driver cache: no file yet, starting empty");
++    return;
++  }
++  std::vector<uint8_t> data;
++  const char* reject_reason = nullptr;
++  PipelineCacheFileHeader file_header;
++  std::error_code file_size_error;
++  const uintmax_t file_size = std::filesystem::file_size(path, file_size_error);
++  if (file_size_error || !fread(&file_header, sizeof(file_header), 1, file) ||
++      file_header.magic != kPipelineCacheFileMagic ||
++      file_header.version != kPipelineCacheFileVersion) {
++    reject_reason = "unknown format";
++  } else if (file_header.data_size < sizeof(VkPipelineCacheHeaderVersionOne) ||
++             file_header.data_size != file_size - sizeof(file_header)) {
++    reject_reason = "incomplete";
++  } else {
++    data.resize(size_t(file_header.data_size));
++    if (!fread(data.data(), data.size(), 1, file) ||
++        XXH3_64bits(data.data(), data.size()) != file_header.data_hash) {
++      reject_reason = "corrupted";
++    } else {
++      VkPhysicalDeviceProperties properties;
++      vulkan_device->vulkan_instance()->functions().vkGetPhysicalDeviceProperties(
++          vulkan_device->physical_device(), &properties);
++      VkPipelineCacheHeaderVersionOne data_header;
++      std::memcpy(&data_header, data.data(), sizeof(data_header));
++      if (data_header.headerVersion != VK_PIPELINE_CACHE_HEADER_VERSION_ONE ||
++          data_header.vendorID != properties.vendorID ||
++          data_header.deviceID != properties.deviceID ||
++          file_header.driver_version != properties.driverVersion ||
++          std::memcmp(data_header.pipelineCacheUUID, properties.pipelineCacheUUID, VK_UUID_SIZE)) {
++        reject_reason = "different device or driver";
++      }
++    }
++  }
++  fclose(file);
++
++  if (!reject_reason) {
++    VkPipelineCacheCreateInfo pipeline_cache_create_info = {};
++    pipeline_cache_create_info.sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO;
++    pipeline_cache_create_info.initialDataSize = data.size();
++    pipeline_cache_create_info.pInitialData = data.data();
++    VkPipelineCache loaded_pipeline_cache;
++    if (vk_create_pipeline_cache_(vulkan_device->device(), &pipeline_cache_create_info, nullptr,
++                                  &loaded_pipeline_cache) != VK_SUCCESS) {
++      reject_reason = "rejected by the driver";
++    } else {
++      // The creation threads must not be using the old one.
++      AwaitQueuedPipelines();
++      vk_destroy_pipeline_cache_(vulkan_device->device(), vk_pipeline_cache_, nullptr);
++      vk_pipeline_cache_ = loaded_pipeline_cache;
++      vk_pipeline_cache_saved_size_ = data.size();
++    }
++  }
++  if (reject_reason) {
++    REXGPU_INFO("[vk-pipeline] driver cache: file ignored ({}), starting empty", reject_reason);
++  } else {
++    REXGPU_INFO("[vk-pipeline] driver cache: loaded {} KB", data.size() >> 10);
++  }
++}
++
++void VulkanPipelineCache::SaveVkPipelineCache() {
++  if (vk_pipeline_cache_ == VK_NULL_HANDLE || vk_pipeline_cache_path_.empty()) {
++    return;
++  }
++  const auto save_start = std::chrono::steady_clock::now();
+   const ui::vulkan::VulkanDevice* const vulkan_device = command_processor_.GetVulkanDevice();
+-  const ui::vulkan::VulkanDevice::Functions& dfn = vulkan_device->functions();
+   const VkDevice device = vulkan_device->device();
+-  for (VkPipeline pipeline : pipelines_to_destroy) {
+-    if (pipeline != VK_NULL_HANDLE) {
+-      dfn.vkDestroyPipeline(device, pipeline, nullptr);
++  std::vector<uint8_t> data;
++  VkResult result = VK_INCOMPLETE;
++  // The cache may grow between obtaining the size and the data.
++  for (uint32_t i = 0; i < 4 && result == VK_INCOMPLETE; ++i) {
++    size_t data_size = 0;
++    result = vk_get_pipeline_cache_data_(device, vk_pipeline_cache_, &data_size, nullptr);
++    if (result != VK_SUCCESS) {
++      break;
++    }
++    if (data_size == vk_pipeline_cache_saved_size_) {
++      // Everything created since then came from the cache.
++      return;
+     }
++    data.resize(data_size);
++    result = vk_get_pipeline_cache_data_(device, vk_pipeline_cache_, &data_size, data.data());
++    data.resize(data_size);
++  }
++  if (result != VK_SUCCESS || data.empty()) {
++    REXGPU_WARN("[vk-pipeline] driver cache: failed to obtain the data ({})", int32_t(result));
++    return;
+   }
++
++  PipelineCacheFileHeader file_header = {};
++  file_header.magic = kPipelineCacheFileMagic;
++  file_header.version = kPipelineCacheFileVersion;
++  file_header.driver_version = vulkan_device->properties().driverVersion;
++  file_header.data_size = data.size();
++  file_header.data_hash = XXH3_64bits(data.data(), data.size());
++  // Written to a temporary file first, as the process may be terminated at any
++  // moment.
++  std::filesystem::path temporary_path = vk_pipeline_cache_path_;
++  temporary_path += ".tmp";
++  bool written = false;
++  if (FILE* file = rex::filesystem::OpenFile(temporary_path, "wb")) {
++    written = fwrite(&file_header, sizeof(file_header), 1, file) == 1 &&
++              fwrite(data.data(), data.size(), 1, file) == 1;
++    written = !fclose(file) && written;
++  }
++  std::error_code error;
++  if (written) {
++    std::filesystem::rename(temporary_path, vk_pipeline_cache_path_, error);
++  }
++  if (!written || error) {
++    REXGPU_WARN("[vk-pipeline] driver cache: failed to write {}",
++                rex::path_to_utf8(vk_pipeline_cache_path_));
++    std::filesystem::remove(temporary_path, error);
++    return;
++  }
++  vk_pipeline_cache_saved_size_ = data.size();
++  REXGPU_INFO("[vk-pipeline] driver cache: saved {} KB in {:.0f} ms", data.size() >> 10,
++              MillisecondsSince(save_start));
+ }
+ 
+ void VulkanPipelineCache::StorageWriteThread() {
+@@ -3663,6 +3933,11 @@ void VulkanPipelineCache::StorageWriteThread() {
+   bool flush_shaders = false;
+   bool flush_pipelines = false;
+ 
++  uint64_t cache_seen_created = 0;
++  bool cache_save_needed = false;
++  std::chrono::steady_clock::time_point cache_first_unsaved_time;
++  std::chrono::steady_clock::time_point cache_last_created_time;
++
+   while (true) {
+     if (flush_shaders) {
+       flush_shaders = false;
+@@ -3678,11 +3953,9 @@ void VulkanPipelineCache::StorageWriteThread() {
+     const Shader* shader = nullptr;
+     PipelineStoredDescription pipeline_description;
+     bool write_pipeline = false;
++    bool save_cache = false;
+     {
+       std::unique_lock<std::mutex> lock(storage_write_request_lock_);
+-      if (storage_write_thread_shutdown_) {
+-        return;
+-      }
+       if (!storage_write_shader_queue_.empty()) {
+         shader = storage_write_shader_queue_.front();
+         storage_write_shader_queue_.pop_front();
+@@ -3700,8 +3973,37 @@ void VulkanPipelineCache::StorageWriteThread() {
+         flush_pipelines = true;
+       }
+       if (!shader && !write_pipeline) {
+-        storage_write_request_cond_.wait(lock);
+-        continue;
++        if (flush_shaders || flush_pipelines) {
++          // Flush now, not when the next request comes - the process may exit
++          // without closing the files.
++          continue;
++        }
++        if (storage_write_thread_shutdown_) {
++          return;
++        }
++        const auto now = std::chrono::steady_clock::now();
++        const uint64_t created =
++            pipelines_created_.load(std::memory_order_relaxed) +
++            render_target_pipelines_created_.load(std::memory_order_relaxed);
++        if (created != cache_seen_created) {
++          cache_seen_created = created;
++          cache_last_created_time = now;
++          if (!cache_save_needed) {
++            cache_save_needed = true;
++            cache_first_unsaved_time = now;
++          }
++        }
++        if (!cache_save_needed) {
++          storage_write_request_cond_.wait(lock);
++          continue;
++        }
++        if (now - cache_last_created_time < kPipelineCacheSaveQuietTime &&
++            now - cache_first_unsaved_time < kPipelineCacheSaveMaxDelay) {
++          storage_write_request_cond_.wait_for(lock, std::chrono::milliseconds(500));
++          continue;
++        }
++        cache_save_needed = false;
++        save_cache = true;
+       }
+     }
+ 
+@@ -3726,6 +4028,11 @@ void VulkanPipelineCache::StorageWriteThread() {
+       assert_not_null(pipeline_storage_file_);
+       fwrite(&pipeline_description, sizeof(pipeline_description), 1, pipeline_storage_file_);
+     }
++
++    if (save_cache) {
++      SaveVkPipelineCache();
++      render_target_cache_.SavePipelineStorage();
++    }
+   }
+ }
+ 
+diff --git a/src/graphics/vulkan/render_target_cache.cpp b/src/graphics/vulkan/render_target_cache.cpp
+index dedbde46..4e3d5e0e 100644
+--- a/src/graphics/vulkan/render_target_cache.cpp
++++ b/src/graphics/vulkan/render_target_cache.cpp
+@@ -14,9 +14,13 @@
+ #include <chrono>
+ #include <cstddef>
+ #include <cstdint>
++#include <cstdio>
+ #include <cstdlib>
+ #include <cstring>
++#include <filesystem>
+ #include <memory>
++#include <mutex>
++#include <system_error>
+ #include <tuple>
+ #include <utility>
+ #include <vector>
+@@ -25,6 +29,7 @@
+ 
+ #include <rex/assert.h>
+ #include <rex/cvar.h>
++#include <rex/filesystem.h>
+ #include <rex/graphics/flags.h>
+ #include <rex/graphics/pipeline/shader/spirv_builder.h>
+ #include <rex/graphics/pipeline/shader/spirv_translator.h>
+@@ -33,8 +38,10 @@
+ #include <rex/graphics/util/draw.h>
+ #include <rex/graphics/vulkan/command_processor.h>
+ #include <rex/graphics/vulkan/deferred_command_buffer.h>
++#include <rex/graphics/vulkan/pipeline_cache.h>
+ #include <rex/graphics/vulkan/render_target_cache.h>
+ #include <rex/graphics/xenos.h>
++#include <rex/hash.h>
+ #include <rex/logging.h>
+ #include <rex/math.h>
+ #include <rex/graphics/util/resolution_scale.h>
+@@ -2636,6 +2643,335 @@ VulkanRenderTargetCache::GetHostRenderTargetsFramebuffer(
+               .first->second;
+ }
+ 
++namespace {
++
++// Header of the file with the pipelines of the render target cache, followed by
++// the MakeStoredPipeline values.
++struct PipelineStorageFileHeader {
++  uint32_t magic;
++  uint32_t version;
++  uint32_t count;
++  uint32_t reserved;
++  uint64_t data_hash;
++};
++// 'XERT'.
++constexpr uint32_t kPipelineStorageFileMagic = 0x54524558;
++
++}  // namespace
++
++VulkanRenderTargetCache::PipelineCreationScope::~PipelineCreationScope() {
++  if (created_count_) {
++    std::lock_guard<std::mutex> lock(render_target_cache_.pipeline_storage_mutex_);
++    std::vector<uint64_t>& stored_pipelines = render_target_cache_.stored_pipelines_;
++    if (!render_target_cache_.pipeline_storage_path_.empty() &&
++        std::find(stored_pipelines.begin(), stored_pipelines.end(), stored_pipeline_) ==
++            stored_pipelines.end()) {
++      stored_pipelines.push_back(stored_pipeline_);
++      render_target_cache_.pipeline_storage_save_needed_ = true;
++    }
++  }
++  // After adding to the storage, as this makes the storage thread save it.
++  if (render_target_cache_.pipeline_cache_) {
++    render_target_cache_.pipeline_cache_->OnRenderTargetPipelinesCreated(
++        created_count_, created_count_ ? 0 : 1,
++        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start_)
++            .count());
++  }
++}
++
++VkPipelineCache VulkanRenderTargetCache::GetVkPipelineCache() const {
++  return pipeline_cache_ ? pipeline_cache_->vk_pipeline_cache() : VK_NULL_HANDLE;
++}
++
++VkPipeline VulkanRenderTargetCache::CreateCachedComputePipeline(
++    VkPipelineLayout layout, const uint32_t* shader_code, size_t shader_code_size_bytes) const {
++  const ui::vulkan::VulkanDevice* const vulkan_device = command_processor_.GetVulkanDevice();
++  const ui::vulkan::VulkanDevice::Functions& dfn = vulkan_device->functions();
++  const VkDevice device = vulkan_device->device();
++  VkShaderModule shader_module =
++      ui::vulkan::util::CreateShaderModule(vulkan_device, shader_code, shader_code_size_bytes);
++  if (shader_module == VK_NULL_HANDLE) {
++    return VK_NULL_HANDLE;
++  }
++  VkComputePipelineCreateInfo pipeline_create_info = {};
++  pipeline_create_info.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
++  pipeline_create_info.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
++  pipeline_create_info.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
++  pipeline_create_info.stage.module = shader_module;
++  pipeline_create_info.stage.pName = "main";
++  pipeline_create_info.layout = layout;
++  pipeline_create_info.basePipelineHandle = VK_NULL_HANDLE;
++  pipeline_create_info.basePipelineIndex = -1;
++  VkPipeline pipeline;
++  if (dfn.vkCreateComputePipelines(device, GetVkPipelineCache(), 1, &pipeline_create_info, nullptr,
++                                   &pipeline) != VK_SUCCESS) {
++    pipeline = VK_NULL_HANDLE;
++  }
++  dfn.vkDestroyShaderModule(device, shader_module, nullptr);
++  return pipeline;
++}
++
++bool VulkanRenderTargetCache::IsStoredPipelineValid(uint64_t stored_pipeline) {
++  auto is_format_valid = [](uint32_t format, bool is_depth) {
++    if (is_depth) {
++      return format <= uint32_t(xenos::DepthRenderTargetFormat::kD24FS8);
++    }
++    switch (xenos::ColorRenderTargetFormat(format)) {
++      case xenos::ColorRenderTargetFormat::k_8_8_8_8:
++      case xenos::ColorRenderTargetFormat::k_8_8_8_8_GAMMA:
++      case xenos::ColorRenderTargetFormat::k_2_10_10_10:
++      case xenos::ColorRenderTargetFormat::k_2_10_10_10_FLOAT:
++      case xenos::ColorRenderTargetFormat::k_16_16:
++      case xenos::ColorRenderTargetFormat::k_16_16_16_16:
++      case xenos::ColorRenderTargetFormat::k_16_16_FLOAT:
++      case xenos::ColorRenderTargetFormat::k_16_16_16_16_FLOAT:
++      case xenos::ColorRenderTargetFormat::k_2_10_10_10_AS_10_10_10_10:
++      case xenos::ColorRenderTargetFormat::k_2_10_10_10_FLOAT_AS_16_16_16_16:
++      case xenos::ColorRenderTargetFormat::k_32_FLOAT:
++      case xenos::ColorRenderTargetFormat::k_32_32_FLOAT:
++        return true;
++      default:
++        return false;
++    }
++  };
++  const uint32_t key = uint32_t(stored_pipeline);
++  switch (StoredPipelineKind(uint32_t(stored_pipeline >> 32))) {
++    case StoredPipelineKind::kTransfer: {
++      TransferShaderKey shader_key;
++      shader_key.key = key;
++      if (uint32_t(shader_key.mode) >= uint32_t(TransferMode::kCount)) {
++        return false;
++      }
++      const TransferModeInfo& mode = kTransferModes[size_t(shader_key.mode)];
++      const bool source_is_depth =
++          !(kTransferPipelineLayoutInfos[size_t(mode.pipeline_layout)].used_descriptor_sets &
++            kTransferUsedDescriptorSetColorTextureBit);
++      // Transfers are done to one render target at a time, always bound as 0.
++      return shader_key.dest_msaa_samples <= xenos::MsaaSamples::k4X &&
++             shader_key.source_msaa_samples <= xenos::MsaaSamples::k4X &&
++             shader_key.host_depth_source_msaa_samples <= xenos::MsaaSamples::k4X &&
++             !shader_key.dest_color_rt_index &&
++             is_format_valid(shader_key.dest_resource_format,
++                             mode.output != TransferOutput::kColor) &&
++             is_format_valid(shader_key.source_resource_format, source_is_depth);
++    }
++    case StoredPipelineKind::kDump: {
++      DumpPipelineKey dump_key;
++      dump_key.key = key;
++      return dump_key.msaa_samples <= xenos::MsaaSamples::k4X &&
++             is_format_valid(dump_key.resource_format, dump_key.is_depth != 0);
++    }
++    case StoredPipelineKind::kDirectResolve: {
++      DumpPipelineKey dump_key;
++      dump_key.key = key;
++      // See PrepareDirectResolve.
++      return dump_key.msaa_samples <= xenos::MsaaSamples::k2X && !dump_key.resource_format;
++    }
++    default:
++      return false;
++  }
++}
++
++bool VulkanRenderTargetCache::IsStoredPipelineUsed(uint64_t stored_pipeline) const {
++  switch (StoredPipelineKind(uint32_t(stored_pipeline >> 32))) {
++    case StoredPipelineKind::kTransfer: {
++      TransferShaderKey shader_key;
++      shader_key.key = uint32_t(stored_pipeline);
++      // Stencil is written bit by bit only if it can't be written by the shader.
++      return kTransferModes[size_t(shader_key.mode)].output != TransferOutput::kStencilBit ||
++             !command_processor_.GetVulkanDevice()->extensions().ext_EXT_shader_stencil_export;
++    }
++    case StoredPipelineKind::kDirectResolve:
++      return !IsDrawResolutionScaled() && direct_resolve_pipeline_layout_color_ != VK_NULL_HANDLE &&
++             direct_resolve_pipeline_layout_depth_ != VK_NULL_HANDLE;
++    default:
++      return true;
++  }
++}
++
++bool VulkanRenderTargetCache::CreateStoredPipeline(uint64_t stored_pipeline) {
++  const uint32_t key = uint32_t(stored_pipeline);
++  switch (StoredPipelineKind(uint32_t(stored_pipeline >> 32))) {
++    case StoredPipelineKind::kTransfer: {
++      TransferShaderKey shader_key;
++      shader_key.key = key;
++      return GetTransferPipelines(TransferPipelineKey(
++                 GetTransferRenderPassKey(
++                     shader_key.dest_msaa_samples,
++                     kTransferModes[size_t(shader_key.mode)].output != TransferOutput::kColor,
++                     shader_key.dest_resource_format),
++                 shader_key)) != nullptr;
++    }
++    case StoredPipelineKind::kDump: {
++      DumpPipelineKey dump_key;
++      dump_key.key = key;
++      return GetDumpPipeline(dump_key) != VK_NULL_HANDLE;
++    }
++    case StoredPipelineKind::kDirectResolve: {
++      DirectResolvePipelineKey direct_resolve_key;
++      direct_resolve_key.dump_pipeline_key.key = key;
++      direct_resolve_key.copy_shader = draw_util::ResolveCopyShaderIndex::kFast32bpp1x2xMSAA;
++      direct_resolve_key.draw_resolution_scaled = false;
++      return GetDirectResolvePipeline(direct_resolve_key) != VK_NULL_HANDLE;
++    }
++    default:
++      return false;
++  }
++}
++
++void VulkanRenderTargetCache::ReadPipelineStorageFile(const std::filesystem::path& path,
++                                                      std::vector<uint64_t>& stored_pipelines_out) {
++  FILE* file = rex::filesystem::OpenFile(path, "rb");
++  if (!file) {
++    return;
++  }
++  PipelineStorageFileHeader file_header;
++  std::vector<uint64_t> stored_pipelines;
++  std::error_code file_size_error;
++  const uintmax_t file_size = std::filesystem::file_size(path, file_size_error);
++  bool is_valid = !file_size_error && fread(&file_header, sizeof(file_header), 1, file) == 1 &&
++                  file_header.magic == kPipelineStorageFileMagic &&
++                  file_header.version == kPipelineStorageVersion &&
++                  file_size == sizeof(file_header) + sizeof(uint64_t) * uintmax_t(file_header.count);
++  if (is_valid && file_header.count) {
++    stored_pipelines.resize(file_header.count);
++    is_valid = fread(stored_pipelines.data(), sizeof(uint64_t) * stored_pipelines.size(), 1,
++                     file) == 1 &&
++               XXH3_64bits(stored_pipelines.data(), sizeof(uint64_t) * stored_pipelines.size()) ==
++                   file_header.data_hash;
++  }
++  fclose(file);
++  if (!is_valid) {
++    REXGPU_WARN("[vk-pipeline] render target pipelines: {} is damaged or outdated, ignoring it",
++                rex::path_to_utf8(path));
++    return;
++  }
++  stored_pipelines_out.insert(stored_pipelines_out.end(), stored_pipelines.begin(),
++                              stored_pipelines.end());
++}
++
++void VulkanRenderTargetCache::OpenPipelineStorage(const std::filesystem::path& path,
++                                                  const std::filesystem::path& seed_path) {
++  ClosePipelineStorage();
++  assert_true(GetPath() == Path::kHostRenderTargets);
++
++  std::vector<uint64_t> read_pipelines;
++  ReadPipelineStorageFile(path, read_pipelines);
++  const size_t own_count = read_pipelines.size();
++  ReadPipelineStorageFile(seed_path, read_pipelines);
++  std::vector<uint64_t> stored_pipelines;
++  size_t seed_added_count = 0;
++  for (size_t i = 0; i < read_pipelines.size(); ++i) {
++    const uint64_t stored_pipeline = read_pipelines[i];
++    if (!IsStoredPipelineValid(stored_pipeline) ||
++        std::find(stored_pipelines.begin(), stored_pipelines.end(), stored_pipeline) !=
++            stored_pipelines.end()) {
++      continue;
++    }
++    stored_pipelines.push_back(stored_pipeline);
++    if (i >= own_count) {
++      ++seed_added_count;
++    }
++  }
++  {
++    std::lock_guard<std::mutex> lock(pipeline_storage_mutex_);
++    pipeline_storage_path_ = path;
++    stored_pipelines_ = stored_pipelines;
++    pipeline_storage_save_needed_ = seed_added_count != 0;
++  }
++
++  // On this thread, as the objects involved are not thread-safe, and there are
++  // only few of them.
++  const auto create_start = std::chrono::steady_clock::now();
++  size_t created_count = 0;
++  size_t failed_count = 0;
++  size_t unused_count = 0;
++  for (uint64_t stored_pipeline : stored_pipelines) {
++    // Kept in the file, as it may be used with another device or settings later.
++    if (!IsStoredPipelineUsed(stored_pipeline)) {
++      ++unused_count;
++    } else if (CreateStoredPipeline(stored_pipeline)) {
++      ++created_count;
++    } else {
++      ++failed_count;
++    }
++  }
++  REXGPU_INFO(
++      "[vk-pipeline] boot replay of render target pipelines: stored={} (from the seed {}) "
++      "unused={} created={} failed={} create_ms={:.0f}",
++      stored_pipelines.size(), seed_added_count, unused_count, created_count, failed_count,
++      std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - create_start)
++          .count());
++}
++
++void VulkanRenderTargetCache::SavePipelineStorage() {
++  std::filesystem::path path;
++  std::vector<uint64_t> stored_pipelines;
++  {
++    std::lock_guard<std::mutex> lock(pipeline_storage_mutex_);
++    if (!pipeline_storage_save_needed_ || pipeline_storage_path_.empty()) {
++      return;
++    }
++    pipeline_storage_save_needed_ = false;
++    path = pipeline_storage_path_;
++    stored_pipelines = stored_pipelines_;
++  }
++  PipelineStorageFileHeader file_header = {};
++  file_header.magic = kPipelineStorageFileMagic;
++  file_header.version = kPipelineStorageVersion;
++  file_header.count = uint32_t(stored_pipelines.size());
++  file_header.data_hash =
++      XXH3_64bits(stored_pipelines.data(), sizeof(uint64_t) * stored_pipelines.size());
++  // Written to a temporary file first, as the process may be terminated at any
++  // moment.
++  std::filesystem::path temporary_path = path;
++  temporary_path += ".tmp";
++  bool written = false;
++  if (FILE* file = rex::filesystem::OpenFile(temporary_path, "wb")) {
++    written = fwrite(&file_header, sizeof(file_header), 1, file) == 1 &&
++              fwrite(stored_pipelines.data(), sizeof(uint64_t) * stored_pipelines.size(), 1,
++                     file) == 1;
++    written = !fclose(file) && written;
++  }
++  std::error_code error;
++  if (written) {
++    std::filesystem::rename(temporary_path, path, error);
++  }
++  if (!written || error) {
++    REXGPU_WARN("[vk-pipeline] render target pipelines: failed to write {}",
++                rex::path_to_utf8(path));
++    std::filesystem::remove(temporary_path, error);
++    // Try again the next time something is saved.
++    std::lock_guard<std::mutex> lock(pipeline_storage_mutex_);
++    pipeline_storage_save_needed_ = true;
++    return;
++  }
++  REXGPU_INFO("[vk-pipeline] render target pipelines: saved {}", stored_pipelines.size());
++}
++
++void VulkanRenderTargetCache::ClosePipelineStorage() {
++  SavePipelineStorage();
++  std::lock_guard<std::mutex> lock(pipeline_storage_mutex_);
++  pipeline_storage_path_.clear();
++  stored_pipelines_.clear();
++  pipeline_storage_save_needed_ = false;
++}
++
++VulkanRenderTargetCache::RenderPassKey VulkanRenderTargetCache::GetTransferRenderPassKey(
++    xenos::MsaaSamples dest_msaa_samples, bool dest_is_depth, uint32_t dest_resource_format) {
++  RenderPassKey render_pass_key;
++  render_pass_key.msaa_samples = dest_msaa_samples;
++  if (dest_is_depth) {
++    render_pass_key.depth_and_color_used = 0b1;
++    render_pass_key.depth_format = xenos::DepthRenderTargetFormat(dest_resource_format);
++  } else {
++    render_pass_key.depth_and_color_used = 0b1 << 1;
++    render_pass_key.color_0_view_format = xenos::ColorRenderTargetFormat(dest_resource_format);
++    render_pass_key.color_rts_use_transfer_formats = 1;
++  }
++  return render_pass_key;
++}
++
+ VkShaderModule VulkanRenderTargetCache::GetTransferShader(TransferShaderKey key) {
+   auto shader_it = transfer_shaders_.find(key);
+   if (shader_it != transfer_shaders_.end()) {
+@@ -4621,6 +4957,7 @@ VkPipeline const* VulkanRenderTargetCache::GetTransferPipelines(TransferPipeline
+   if (pipeline_it != transfer_pipelines_.end()) {
+     return pipeline_it->second[0] != VK_NULL_HANDLE ? pipeline_it->second.data() : nullptr;
+   }
++  PipelineCreationScope creation_scope(*this, StoredPipelineKind::kTransfer, key.shader_key.key);
+ 
+   const TransferModeInfo& mode = kTransferModes[size_t(key.shader_key.mode)];
+ 
+@@ -4854,7 +5191,8 @@ VkPipeline const* VulkanRenderTargetCache::GetTransferPipelines(TransferPipeline
+   pipeline_create_info.subpass = 0;
+   pipeline_create_info.basePipelineHandle = VK_NULL_HANDLE;
+   pipeline_create_info.basePipelineIndex = -1;
+-  if (dfn.vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &pipeline_create_info, nullptr,
++  const VkPipelineCache vk_pipeline_cache = GetVkPipelineCache();
++  if (dfn.vkCreateGraphicsPipelines(device, vk_pipeline_cache, 1, &pipeline_create_info, nullptr,
+                                     &pipelines[0]) != VK_SUCCESS) {
+     REXGPU_ERROR(
+         "VulkanRenderTargetCache: Failed to create the render target ownership "
+@@ -4876,8 +5214,8 @@ VkPipeline const* VulkanRenderTargetCache::GetTransferPipelines(TransferPipeline
+           (dest_sample_count == 2 && !msaa_2x_attachments_supported_ && i == 1) ? 3 : i;
+       sample_id_specialization_constant = host_sample_index;
+       sample_mask = uint32_t(1) << host_sample_index;
+-      if (dfn.vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &pipeline_create_info, nullptr,
+-                                        &pipelines[i]) != VK_SUCCESS) {
++      if (dfn.vkCreateGraphicsPipelines(device, vk_pipeline_cache, 1, &pipeline_create_info,
++                                        nullptr, &pipelines[i]) != VK_SUCCESS) {
+         REXGPU_ERROR(
+             "VulkanRenderTargetCache: Failed to create the render target "
+             "ownership transfer pipeline for render pass 0x{:08X}, shader "
+@@ -4891,6 +5229,7 @@ VkPipeline const* VulkanRenderTargetCache::GetTransferPipelines(TransferPipeline
+       }
+     }
+   }
++  creation_scope.SetCreated(dest_is_masked_sample ? dest_sample_count : 1);
+   return transfer_pipelines_.emplace(key, pipelines).first->second.data();
+ }
+ 
+@@ -5180,16 +5519,8 @@ void VulkanRenderTargetCache::PerformTransfersAndResolveClears(
+     // loads on tile-based devices to make this actually applicable. Also
+     // overall perform all non-cross-copying transfers for the current
+     // framebuffer configuration in a single pass, to load / store only once.
+-    RenderPassKey transfer_render_pass_key;
+-    transfer_render_pass_key.msaa_samples = dest_rt_key.msaa_samples;
+-    if (dest_rt_key.is_depth) {
+-      transfer_render_pass_key.depth_and_color_used = 0b1;
+-      transfer_render_pass_key.depth_format = dest_rt_key.GetDepthFormat();
+-    } else {
+-      transfer_render_pass_key.depth_and_color_used = 0b1 << 1;
+-      transfer_render_pass_key.color_0_view_format = dest_rt_key.GetColorFormat();
+-      transfer_render_pass_key.color_rts_use_transfer_formats = 1;
+-    }
++    RenderPassKey transfer_render_pass_key = GetTransferRenderPassKey(
++        dest_rt_key.msaa_samples, dest_rt_key.is_depth != 0, dest_rt_key.resource_format);
+     VkRenderPass transfer_render_pass = GetHostRenderTargetsRenderPass(transfer_render_pass_key);
+     if (transfer_render_pass == VK_NULL_HANDLE) {
+       continue;
+@@ -5849,6 +6180,7 @@ VkPipeline VulkanRenderTargetCache::GetDumpPipeline(DumpPipelineKey key) {
+   if (pipeline_it != dump_pipelines_.end()) {
+     return pipeline_it->second;
+   }
++  PipelineCreationScope creation_scope(*this, StoredPipelineKind::kDump, key.key);
+ 
+   std::vector<spv::Id> id_vector_temp;
+ 
+@@ -6376,8 +6708,7 @@ VkPipeline VulkanRenderTargetCache::GetDumpPipeline(DumpPipelineKey key) {
+ 
+   // Create the pipeline, and store the handle even if creation fails not to try
+   // to create it again later.
+-  VkPipeline pipeline = ui::vulkan::util::CreateComputePipeline(
+-      command_processor_.GetVulkanDevice(),
++  VkPipeline pipeline = CreateCachedComputePipeline(
+       key.is_depth ? dump_pipeline_layout_depth_ : dump_pipeline_layout_color_,
+       reinterpret_cast<const uint32_t*>(shader_code.data()), sizeof(uint32_t) * shader_code.size());
+   if (pipeline == VK_NULL_HANDLE) {
+@@ -6387,6 +6718,8 @@ VkPipeline VulkanRenderTargetCache::GetDumpPipeline(DumpPipelineKey key) {
+         UINT32_C(1) << uint32_t(key.msaa_samples),
+         key.is_depth ? xenos::GetDepthRenderTargetFormatName(key.GetDepthFormat())
+                      : xenos::GetColorRenderTargetFormatName(key.GetColorFormat()));
++  } else {
++    creation_scope.SetCreated(1);
+   }
+   dump_pipelines_.emplace(key, pipeline);
+   return pipeline;
+@@ -6524,6 +6857,8 @@ VkPipeline VulkanRenderTargetCache::GetDirectResolvePipeline(DirectResolvePipeli
+   if (pipeline_it != direct_resolve_pipelines_.end()) {
+     return pipeline_it->second;
+   }
++  PipelineCreationScope creation_scope(*this, StoredPipelineKind::kDirectResolve,
++                                       key.dump_pipeline_key.key);
+   const bool is_multisampled = key.dump_pipeline_key.msaa_samples != xenos::MsaaSamples::k1X;
+   const uint32_t* code;
+   size_t code_size;
+@@ -6538,13 +6873,14 @@ VkPipeline VulkanRenderTargetCache::GetDirectResolvePipeline(DirectResolvePipeli
+     code_size = is_multisampled ? sizeof(shaders::resolve_direct_color_2xmsaa_cs)
+                                 : sizeof(shaders::resolve_direct_color_1xmsaa_cs);
+   }
+-  VkPipeline pipeline = ui::vulkan::util::CreateComputePipeline(
+-      command_processor_.GetVulkanDevice(),
++  VkPipeline pipeline = CreateCachedComputePipeline(
+       key.dump_pipeline_key.is_depth ? direct_resolve_pipeline_layout_depth_
+                                      : direct_resolve_pipeline_layout_color_,
+       code, code_size);
+   if (pipeline == VK_NULL_HANDLE) {
+     REXGPU_ERROR("VulkanRenderTargetCache: Failed to create a direct resolve pipeline");
++  } else {
++    creation_scope.SetCreated(1);
+   }
+   // Null too, not to try again.
+   direct_resolve_pipelines_.emplace(key, pipeline);
+diff --git a/src/graphics/vulkan/shared_memory.cpp b/src/graphics/vulkan/shared_memory.cpp
+index 25b6aceb..d1cebb0e 100644
+--- a/src/graphics/vulkan/shared_memory.cpp
++++ b/src/graphics/vulkan/shared_memory.cpp
+@@ -232,6 +232,16 @@ void VulkanSharedMemory::Use(Usage usage, std::pair<uint32_t, uint32_t> written_
+ 
+ bool VulkanSharedMemory::InitializeTraceSubmitDownloads() {
+   ResetTraceDownload();
++  // Memory gets into a trace when it is uploaded, so everything the GPU already
++  // has must be requested again. PrepareForTraceDownload alone leaves gaps: it
++  // fires only the watches of pages valid right now (a texture loaded from pages
++  // that have been invalidated by the frame-end refresh since stays up to date),
++  // and vertex buffers known to be resident are rechecked only when the
++  // invalidation generation changes. ClearCache fires every watch while keeping
++  // the GPU-written pages; invalidating one byte bumps the generation (page 0
++  // never holds anything the GPU wrote).
++  MemoryInvalidationCallback(0, 1, true);
++  ClearCache();
+   PrepareForTraceDownload();
+   uint32_t download_page_count = trace_download_page_count();
+   if (!download_page_count) {
+@@ -284,11 +294,20 @@ void VulkanSharedMemory::InitializeTraceCompleteDownloads() {
+   void* download_mapping;
+   if (dfn.vkMapMemory(device, trace_download_buffer_memory_, 0, VK_WHOLE_SIZE, 0,
+                       &download_mapping) == VK_SUCCESS) {
++    // Allowed on coherent memory too, where it does nothing.
++    VkMappedMemoryRange download_memory_range = {};
++    download_memory_range.sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE;
++    download_memory_range.memory = trace_download_buffer_memory_;
++    download_memory_range.offset = 0;
++    download_memory_range.size = VK_WHOLE_SIZE;
++    dfn.vkInvalidateMappedMemoryRanges(device, 1, &download_memory_range);
+     uint32_t download_buffer_offset = 0;
+     for (const auto& download_range : trace_download_ranges()) {
+       trace_writer_.WriteMemoryRead(
+           download_range.first, download_range.second,
+           reinterpret_cast<const uint8_t*>(download_mapping) + download_buffer_offset);
++      // The ranges are packed one after another in the download buffer.
++      download_buffer_offset += download_range.second;
+     }
+     dfn.vkUnmapMemory(device, trace_download_buffer_memory_);
+   } else {
+diff --git a/src/graphics/vulkan/texture_cache.cpp b/src/graphics/vulkan/texture_cache.cpp
+index 7d05cd3b..2f261844 100644
+--- a/src/graphics/vulkan/texture_cache.cpp
++++ b/src/graphics/vulkan/texture_cache.cpp
+@@ -1484,6 +1484,24 @@ bool VulkanTextureCache::LoadTextureDataFromResidentMemoryImpl(Texture& texture,
+         level_host_layout.y_pitch_blocks * level_guest_z_extent_texels;
+     host_buffer_size += level_host_layout.slice_size_bytes * array_size;
+   }
++  if (texture_key.scaled_resolve) {
++    // The whole host buffer is one binding, with 32-bit offsets in the shader.
++    const uint32_t max_host_buffer_size =
++        command_processor_.GetVulkanDevice()->properties().maxStorageBufferRange;
++    if (host_buffer_size > max_host_buffer_size) {
++      static bool host_buffer_size_logged = false;
++      if (!host_buffer_size_logged) {
++        host_buffer_size_logged = true;
++        REXGPU_ERROR(
++            "[scale] texture upload out of range: {}x{}x{} {} at {:08X} needs {} bytes, "
++            "maxStorageBufferRange is {}",
++            width, height, depth_or_array_size, guest_format_info->name,
++            uint32_t(texture_key.base_page) << 12, uint64_t(host_buffer_size),
++            max_host_buffer_size);
++      }
++      return false;
++    }
++  }
+   VulkanCommandProcessor::ScratchBufferAcquisition scratch_buffer_acquisition(
+       command_processor_.AcquireScratchGpuBuffer(
+           host_buffer_size, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT));
+@@ -2390,59 +2408,123 @@ VulkanTextureCache::VulkanTextureCache(const RegisterFile& register_file,
+       command_processor_(command_processor),
+       guest_shader_pipeline_stages_(guest_shader_pipeline_stages) {}
+ 
+-bool VulkanTextureCache::InitializeScaledResolveBuffer() {
+-  assert_true(IsDrawResolutionScaled());
+-
+-  uint64_t scale_area = uint64_t(StorageAxis(draw_resolution_scale_x())) *
+-                        uint64_t(StorageAxis(draw_resolution_scale_y()));
+-  scaled_resolve_buffer_size_ = uint64_t(SharedMemory::kBufferSize) * scale_area;
++uint64_t VulkanTextureCache::GetScaledResolveBufferSize(uint32_t draw_resolution_scale_x,
++                                                        uint32_t draw_resolution_scale_y) {
++  return uint64_t(SharedMemory::kBufferSize) * StorageAxis(draw_resolution_scale_x) *
++         StorageAxis(draw_resolution_scale_y);
++}
+ 
+-  const ui::vulkan::VulkanDevice* const vulkan_device = command_processor_.GetVulkanDevice();
++bool VulkanTextureCache::CreateSparseScaledResolveBuffer(
++    const ui::vulkan::VulkanDevice* vulkan_device, uint64_t size, VkBuffer& buffer_out,
++    VkDeviceSize& alignment_out, uint32_t& memory_type_out) {
++  if (!vulkan_device->properties().sparseResidencyBuffer) {
++    return false;
++  }
+   const ui::vulkan::VulkanDevice::Functions& dfn = vulkan_device->functions();
+   const VkDevice device = vulkan_device->device();
+ 
+-  const VkBufferCreateFlags sparse_flags =
+-      VK_BUFFER_CREATE_SPARSE_BINDING_BIT | VK_BUFFER_CREATE_SPARSE_RESIDENCY_BIT;
+-
+   VkBufferCreateInfo buffer_create_info;
+   buffer_create_info.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+   buffer_create_info.pNext = nullptr;
+-  buffer_create_info.flags = sparse_flags;
+-  buffer_create_info.size = scaled_resolve_buffer_size_;
++  buffer_create_info.flags =
++      VK_BUFFER_CREATE_SPARSE_BINDING_BIT | VK_BUFFER_CREATE_SPARSE_RESIDENCY_BIT;
++  buffer_create_info.size = size;
+   buffer_create_info.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+   buffer_create_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+   buffer_create_info.queueFamilyIndexCount = 0;
+   buffer_create_info.pQueueFamilyIndices = nullptr;
++  VkBuffer buffer;
++  if (dfn.vkCreateBuffer(device, &buffer_create_info, nullptr, &buffer) != VK_SUCCESS) {
++    return false;
++  }
++  VkMemoryRequirements memory_requirements;
++  dfn.vkGetBufferMemoryRequirements(device, buffer, &memory_requirements);
++  // A size below the requested one: past its maxBufferSize a driver may create
++  // the buffer, but with a truncated size.
++  if (memory_requirements.size < size ||
++      !rex::bit_scan_forward(
++          memory_requirements.memoryTypeBits & vulkan_device->memory_types().device_local,
++          &memory_type_out)) {
++    dfn.vkDestroyBuffer(device, buffer, nullptr);
++    return false;
++  }
++  buffer_out = buffer;
++  alignment_out = std::max(memory_requirements.alignment, VkDeviceSize(1));
++  return true;
++}
+ 
+-  if (vulkan_device->properties().sparseResidencyBuffer &&
+-      dfn.vkCreateBuffer(device, &buffer_create_info, nullptr, &scaled_resolve_buffer_) ==
+-          VK_SUCCESS) {
+-    VkMemoryRequirements memory_requirements;
+-    dfn.vkGetBufferMemoryRequirements(device, scaled_resolve_buffer_, &memory_requirements);
+-    if (rex::bit_scan_forward(
+-            memory_requirements.memoryTypeBits & vulkan_device->memory_types().device_local,
+-            &scaled_resolve_buffer_memory_type_)) {
+-      uint32_t alignment_log2;
+-      rex::bit_scan_forward(std::max(memory_requirements.alignment, VkDeviceSize(1)),
+-                            &alignment_log2);
+-      uint32_t size_log2 = rex::log2_ceil(scaled_resolve_buffer_size_);
+-      uint32_t preferred_log2 = std::max(uint32_t(0), size_log2 - uint32_t(10));
+-      scaled_resolve_sparse_granularity_log2_ =
+-          std::max(alignment_log2, std::max(uint32_t(22), preferred_log2));
+-      scaled_resolve_sparse_granularity_log2_ =
+-          std::min(scaled_resolve_sparse_granularity_log2_, size_log2);
+-      uint32_t allocation_count_log2 =
+-          std::max(uint32_t(6), size_log2 - scaled_resolve_sparse_granularity_log2_);
+-      scaled_resolve_sparse_allocated_.resize(size_t(1) << (allocation_count_log2 - uint32_t(6)));
+-      scaled_resolve_buffer_sparse_ = true;
+-    } else {
+-      dfn.vkDestroyBuffer(device, scaled_resolve_buffer_, nullptr);
+-      scaled_resolve_buffer_ = VK_NULL_HANDLE;
+-    }
++bool VulkanTextureCache::IsDrawResolutionScaleSupported(
++    const ui::vulkan::VulkanDevice* vulkan_device, uint32_t draw_resolution_scale_x,
++    uint32_t draw_resolution_scale_y, const char*& reason_out) {
++  // The EDRAM buffer is bound as a whole.
++  if (ScaleAxis(ScaleAxis(xenos::kEdramSizeBytes, draw_resolution_scale_x),
++                draw_resolution_scale_y) > vulkan_device->properties().maxStorageBufferRange) {
++    reason_out = "the EDRAM buffer exceeds maxStorageBufferRange";
++    return false;
++  }
++  uint64_t scaled_resolve_size =
++      GetScaledResolveBufferSize(draw_resolution_scale_x, draw_resolution_scale_y);
++  if (scaled_resolve_size <= kMaxNonSparseScaledResolveBufferSize) {
++    return true;
++  }
++  if (!vulkan_device->properties().sparseResidencyBuffer) {
++    reason_out = "no sparse buffers, and the scaled resolve buffer is too large to allocate";
++    return false;
++  }
++  // The address space a sparse resource may take differs between devices, so try
++  // creating the buffer - this doesn't allocate memory. maxBufferSize alone doesn't
++  // refuse the scale: AMD's Windows driver (26.12.1, RX 9070 XT) reports 2 GB, yet
++  // creates sparse buffers of 4.5 and 8 GB, so 3x would be lost on it.
++  const uint64_t max_buffer_size = vulkan_device->properties().maxBufferSize;
++  if (max_buffer_size && scaled_resolve_size > max_buffer_size) {
++    REXGPU_WARN(
++        "[scale] the scaled resolve buffer ({} MB) is over the device's maxBufferSize ({} MB), "
++        "trying it anyway",
++        scaled_resolve_size >> 20, max_buffer_size >> 20);
++  }
++  VkBuffer buffer;
++  VkDeviceSize alignment;
++  uint32_t memory_type;
++  if (!CreateSparseScaledResolveBuffer(vulkan_device, scaled_resolve_size, buffer, alignment,
++                                       memory_type)) {
++    reason_out = "the sparse scaled resolve buffer can't be created";
++    return false;
++  }
++  vulkan_device->functions().vkDestroyBuffer(vulkan_device->device(), buffer, nullptr);
++  return true;
++}
++
++bool VulkanTextureCache::InitializeScaledResolveBuffer() {
++  assert_true(IsDrawResolutionScaled());
++
++  scaled_resolve_buffer_size_ =
++      GetScaledResolveBufferSize(draw_resolution_scale_x(), draw_resolution_scale_y());
++  scaled_resolve_sparse_committed_size_ = 0;
++
++  const ui::vulkan::VulkanDevice* const vulkan_device = command_processor_.GetVulkanDevice();
++
++  VkDeviceSize sparse_alignment;
++  if (CreateSparseScaledResolveBuffer(vulkan_device, scaled_resolve_buffer_size_,
++                                      scaled_resolve_buffer_, sparse_alignment,
++                                      scaled_resolve_buffer_memory_type_)) {
++    uint32_t alignment_log2;
++    rex::bit_scan_forward(sparse_alignment, &alignment_log2);
++    // Not a power of two with odd scales, thus rounded up - the bits past the end
++    // of the buffer are never used, and the size is a multiple of the granularity
++    // because it's a multiple of 512 MB.
++    uint32_t size_log2 = uint32_t(rex::log2_ceil(scaled_resolve_buffer_size_));
++    uint32_t preferred_log2 = size_log2 - uint32_t(10);
++    scaled_resolve_sparse_granularity_log2_ =
++        std::max(alignment_log2, std::max(uint32_t(22), preferred_log2));
++    scaled_resolve_sparse_granularity_log2_ =
++        std::min(scaled_resolve_sparse_granularity_log2_, size_log2);
++    uint32_t allocation_count_log2 =
++        std::max(uint32_t(6), size_log2 - scaled_resolve_sparse_granularity_log2_);
++    scaled_resolve_sparse_allocated_.resize(size_t(1) << (allocation_count_log2 - uint32_t(6)));
++    scaled_resolve_buffer_sparse_ = true;
+   }
+ 
+   if (scaled_resolve_buffer_ == VK_NULL_HANDLE) {
+-    buffer_create_info.flags = 0;
+     if (!ui::vulkan::util::CreateDedicatedAllocationBuffer(
+             vulkan_device, scaled_resolve_buffer_size_, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+             ui::vulkan::util::MemoryPurpose::kDeviceLocal, scaled_resolve_buffer_,
+@@ -2458,6 +2540,16 @@ bool VulkanTextureCache::InitializeScaledResolveBuffer() {
+     scaled_resolve_sparse_allocated_.clear();
+   }
+ 
++  if (scaled_resolve_buffer_sparse_) {
++    REXGPU_INFO(
++        "[scale] scaled resolve buffer {} MB of address space, sparse, committed in {} MB blocks",
++        scaled_resolve_buffer_size_ >> 20,
++        (uint64_t(1) << scaled_resolve_sparse_granularity_log2_) >> 20);
++  } else {
++    REXGPU_INFO("[scale] scaled resolve buffer {} MB, not sparse, fully allocated",
++                scaled_resolve_buffer_size_ >> 20);
++  }
++
+   scaled_resolve_last_usage_write_ = false;
+   scaled_resolve_last_written_range_ = std::make_pair(uint64_t(0), uint64_t(0));
+   return true;
+@@ -2474,6 +2566,7 @@ void VulkanTextureCache::ShutdownScaledResolveBuffer() {
+   }
+   scaled_resolve_buffer_memory_.clear();
+   scaled_resolve_sparse_allocated_.clear();
++  scaled_resolve_sparse_committed_size_ = 0;
+   scaled_resolve_buffer_size_ = 0;
+   scaled_resolve_buffer_sparse_ = false;
+   scaled_resolve_buffer_memory_type_ = UINT32_MAX;
+@@ -2506,8 +2599,22 @@ bool VulkanTextureCache::GetScaledResolveRange(uint32_t start_unscaled, uint32_t
+   uint64_t alignment = uint64_t(1) << length_scaled_alignment_log2;
+   length_scaled = rex::align(length_scaled, alignment);
+ 
++  // Every range is bound as one storage buffer, and the offsets shaders calculate
++  // within it are 32-bit (maxStorageBufferRange is too).
++  const uint64_t max_length_scaled =
++      command_processor_.GetVulkanDevice()->properties().maxStorageBufferRange;
+   if (start_scaled > scaled_resolve_buffer_size_ ||
+-      length_scaled > scaled_resolve_buffer_size_ - start_scaled) {
++      length_scaled > scaled_resolve_buffer_size_ - start_scaled ||
++      length_scaled > max_length_scaled) {
++    static bool range_logged = false;
++    if (!range_logged) {
++      range_logged = true;
++      REXGPU_ERROR(
++          "[scale] scaled resolve range out of range: {:08X} + {} bytes is {} + {} bytes scaled, "
++          "buffer size {}, maxStorageBufferRange {}",
++          start_unscaled, length_unscaled, start_scaled, length_scaled, scaled_resolve_buffer_size_,
++          max_length_scaled);
++    }
+     return false;
+   }
+ 
+@@ -2565,6 +2672,15 @@ bool VulkanTextureCache::EnsureScaledResolveBufferAllocated(uint64_t start_scale
+ 
+     rex::bit::SetRange(scaled_resolve_sparse_allocated_.data(), allocation_range.first,
+                        allocation_range.second);
++    // Never freed until shutdown, so log the growth in coarse steps.
++    constexpr uint32_t kCommittedLogStepLog2 = 28;
++    uint64_t committed_size_old = scaled_resolve_sparse_committed_size_;
++    scaled_resolve_sparse_committed_size_ += memory_allocate_info.allocationSize;
++    if ((committed_size_old >> kCommittedLogStepLog2) !=
++        (scaled_resolve_sparse_committed_size_ >> kCommittedLogStepLog2)) {
++      REXGPU_INFO("[scale] scaled resolve buffer: {} MB of {} MB committed",
++                  scaled_resolve_sparse_committed_size_ >> 20, scaled_resolve_buffer_size_ >> 20);
++    }
+     allocation_first = uint32_t(allocation_range.first + allocation_range.second);
+   }
+   return true;
+diff --git a/src/ui/presenter.cpp b/src/ui/presenter.cpp
+index a92c4a5f..062e60f6 100644
+--- a/src/ui/presenter.cpp
++++ b/src/ui/presenter.cpp
+@@ -12,6 +12,8 @@
+ #include <algorithm>
+ #include <atomic>
+ #include <cctype>
++#include <chrono>
++#include <cmath>
+ #include <utility>
+ 
+ #include <rex/assert.h>
+@@ -276,11 +278,66 @@ GuestOutputPaintConfig BuildGuestOutputPaintConfigFromCVar() {
+   return config;
+ }
+ 
++// The display as the frame limiter sees it, see Presenter::GetDisplayTiming.
++// There is one presenter with a window, and the values are read by a thread that
++// doesn't know it.
++std::atomic<bool> g_display_vsync{false};
++std::atomic<int32_t> g_display_refresh_hz{0};
++std::atomic<int64_t> g_display_vblank_period_ns{0};
++std::atomic<int64_t> g_display_vblank_ns{0};
++std::atomic<int64_t> g_display_guest_paint_ns{0};
++std::atomic<bool> g_vblank_timing_wanted{false};
++std::atomic<bool> g_guest_drives_ui{false};
++
++// The UI repaints itself this long after the last paint unless a guest frame came
++// first. A little over a 60 Hz frame, so a guest at 60 fps or more leaves nothing
++// to do, and a 30 fps menu gets one UI paint between two of its frames.
++constexpr std::chrono::milliseconds kUIRepaintInterval(20);
++// On a slow display (30 Hz TV modes, 48 Hz) a paint waits for the display longer
++// than that with FIFO. The repaint would come due during it and take the refresh
++// after it from the next guest frame, so there it's a little over a refresh.
++std::chrono::nanoseconds UIRepaintInterval() {
++  std::chrono::nanoseconds interval = kUIRepaintInterval;
++  if (const int32_t refresh_hz = g_display_refresh_hz.load(std::memory_order_relaxed);
++      refresh_hz > 0) {
++    interval = std::max(interval, std::chrono::nanoseconds(1'250'000'000 / refresh_hz));
++  }
++  return interval;
++}
++// While the guest drives the UI, the UI repaints itself only once the guest has
++// delivered nothing for this long (loading): a repaint of the old image just
++// before a late guest frame would delay that frame, by a whole refresh with FIFO.
++constexpr std::chrono::milliseconds kGuestStallInterval(100);
++
++int64_t SteadyNowNs() {
++  return std::chrono::duration_cast<std::chrono::nanoseconds>(
++             std::chrono::steady_clock::now().time_since_epoch())
++      .count();
++}
++
+ }  // namespace
+ 
+ namespace rex {
+ namespace ui {
+ 
++Presenter::DisplayTiming Presenter::GetDisplayTiming() {
++  DisplayTiming timing;
++  timing.vsync = g_display_vsync.load(std::memory_order_relaxed);
++  timing.refresh_hz = g_display_refresh_hz.load(std::memory_order_relaxed);
++  timing.vblank_period_ns = g_display_vblank_period_ns.load(std::memory_order_relaxed);
++  timing.vblank_ns = g_display_vblank_ns.load(std::memory_order_relaxed);
++  timing.guest_paint_ns = g_display_guest_paint_ns.load(std::memory_order_relaxed);
++  return timing;
++}
++
++void Presenter::SetVblankTimingWanted(bool wanted) {
++  g_vblank_timing_wanted.store(wanted, std::memory_order_relaxed);
++}
++
++void Presenter::SetGuestDrivesUI(bool guest_drives_ui) {
++  g_guest_drives_ui.store(guest_drives_ui, std::memory_order_relaxed);
++}
++
+ void Presenter::FatalErrorHostGpuLossCallback([[maybe_unused]] bool is_responsible,
+                                               [[maybe_unused]] bool statically_from_ui_thread) {
+   rex::FatalError("Graphics device lost (probably due to an internal error)");
+@@ -291,6 +348,15 @@ Presenter::~Presenter() {
+   // it if needed.
+   assert_false(is_executing_ui_drawers_);
+ 
++  if (ui_repaint_thread_.joinable()) {
++    {
++      std::scoped_lock<std::mutex> ui_repaint_lock(ui_repaint_mutex_);
++      ui_repaint_thread_shutdown_ = true;
++    }
++    ui_repaint_condition_.notify_all();
++    ui_repaint_thread_.join();
++  }
++
+ #if REX_PLATFORM_WIN32
+   if (dxgi_ui_tick_thread_.joinable()) {
+     {
+@@ -374,7 +440,7 @@ void Presenter::SetWindowSurfaceFromUIThread(Window* new_window, Surface* new_su
+     // Request to paint as soon as possible in the UI thread if connected
+     // successfully.
+     if (request_repaint) {
+-      RequestPaintOrConnectionRecoveryViaWindow(true);
++      RequestPaintOrConnectionRecoveryViaWindow();
+     }
+   }
+ }
+@@ -426,7 +492,7 @@ void Presenter::OnSurfaceResizeFromUIThread() {
+ 
+   // Request to repaint as soon as possible in the UI thread if needed.
+   if (request_repaint) {
+-    RequestPaintOrConnectionRecoveryViaWindow(true);
++    RequestPaintOrConnectionRecoveryViaWindow();
+   }
+ }
+ 
+@@ -438,6 +504,9 @@ void Presenter::PaintFromUIThread(bool force_paint) {
+   // OS (which will still be live even if the window goes outside any monitor).
+   // But a surface check still won't cause harm, for simplicity.
+   if (!InSurfaceOnMonitorFromUIThread()) {
++    // Drop the request too: a flag left set would make every later request look
++    // pending already, and nothing else would ask the window to paint again.
++    ui_thread_paint_requested_.store(false, std::memory_order_relaxed);
+     return;
+   }
+ 
+@@ -465,7 +534,7 @@ void Presenter::PaintFromUIThread(bool force_paint) {
+     do_paint = true;
+   }
+   PaintResult paint_result = PaintResult::kNotPresented;
+-  bool request_repaint_at_tick = false;
++  bool request_repaint_later = false;
+   bool request_repaint_immediately = false;
+   if (do_paint) {
+     // Take ownership of painting if it's currently owned by the guest output
+@@ -492,12 +561,6 @@ void Presenter::PaintFromUIThread(bool force_paint) {
+       // is consistent with painting from the UI thread.
+       SetPaintModeFromUIThread(PaintMode::kUIThreadOnRequest);
+ 
+-      // Limit the frame rate of the UI, usually to the monitor refresh rate,
+-      // in a way so that the UI won't be stealing all the remaining GPU
+-      // resources if it's repainted continuously, and the window system itself
+-      // doesn't limit the frame rate.
+-      WaitForUITickFromUIThread();
+-
+       paint_result = PaintAndPresent(draw_ui);
+       if (surface_paint_connection_state_ == SurfacePaintConnectionState::kConnectedOutdated) {
+         // Request another PaintFromUIThread which will try to recover from the
+@@ -566,12 +629,19 @@ void Presenter::PaintFromUIThread(bool force_paint) {
+       request_repaint_immediately = true;
+     }
+     if (request_ui_paint_after_current_ui_thread_paint_ && !ui_drawers_.empty()) {
+-      request_repaint_at_tick = true;
++      request_repaint_later = true;
+     }
+   }
+-  if (request_repaint_at_tick || request_repaint_immediately) {
+-    RequestPaintOrConnectionRecoveryViaWindow(request_repaint_immediately);
++  if (request_repaint_immediately) {
++    RequestPaintOrConnectionRecoveryViaWindow();
++  } else if (request_repaint_later) {
++    // UI drawers ask for this after every draw. Following it at once repainted
++    // the window at the monitor's refresh rate on top of the guest frames, which
++    // carry the UI anyway.
++    ScheduleUIRepaintFromUIThread();
+   }
++  // Pick up a change of what the frame limiter needs.
++  UpdateUITicksNeededFromUIThread();
+ }
+ 
+ bool Presenter::RefreshGuestOutput(
+@@ -641,6 +711,8 @@ bool Presenter::RefreshGuestOutput(
+     guest_output_mailbox_writable_ = (3 - last_acquired - guest_output_mailbox_writable_) % 3;
+   }
+ 
++  guest_output_last_refresh_ns_.store(SteadyNowNs(), std::memory_order_relaxed);
++
+   // Trigger the presentation on the host.
+   PaintResult paint_result = PaintResult::kNotPresented;
+   {
+@@ -651,14 +723,14 @@ bool Presenter::RefreshGuestOutput(
+         break;
+       case PaintMode::kUIThreadOnRequest:
+         // Only window paint requesting is accessible.
+-        RequestPaintOrConnectionRecoveryViaWindow(true);
++        RequestPaintOrConnectionRecoveryViaWindow();
+         break;
+       case PaintMode::kGuestOutputThreadImmediately:
+         // Both painting and window paint requesting are accessible.
+         if (surface_paint_connection_state_ == SurfacePaintConnectionState::kConnectedPaintable) {
+           paint_result = PaintAndPresent(false);
+           if (surface_paint_connection_state_ == SurfacePaintConnectionState::kConnectedOutdated) {
+-            RequestPaintOrConnectionRecoveryViaWindow(true);
++            RequestPaintOrConnectionRecoveryViaWindow();
+           }
+         }
+         break;
+@@ -735,7 +807,7 @@ void Presenter::SetGuestOutputPaintConfigFromUIThread(const GuestOutputPaintConf
+         // instance, a UI drawer.
+         request_guest_output_paint_after_current_ui_thread_paint_ = true;
+       } else {
+-        RequestPaintOrConnectionRecoveryViaWindow(true);
++        RequestPaintOrConnectionRecoveryViaWindow();
+       }
+     }
+   }
+@@ -819,7 +891,9 @@ bool Presenter::InitializeCommonSurfaceIndependent() {
+     guest_output_paint_config_ = BuildGuestOutputPaintConfigFromCVar();
+   }
+ 
+-  // Initialize UI frame rate limiting.
++  ui_repaint_thread_ = std::thread(&Presenter::UIRepaintThread, this);
++
++  // Initialize display vertical blank timing.
+ #if REX_PLATFORM_WIN32
+   dxgi_ui_tick_thread_ = std::thread(&Presenter::DXGIUITickThread, this);
+ #endif  // XE_PLATFORM
+@@ -867,6 +941,9 @@ std::unique_lock<std::mutex> Presenter::ConsumeGuestOutput(
+     desired_acquired_and_ready =
+         (old_acquired_and_ready & ~uint32_t(3)) | (old_acquired_and_ready >> 2);
+   }
++  if (old_acquired_and_ready != desired_acquired_and_ready) {
++    guest_output_new_since_paint_.store(true, std::memory_order_relaxed);
++  }
+   uint32_t mailbox_index = desired_acquired_and_ready & 3;
+   // Give the current acquired image to the caller, or UINT32_MAX if it's
+   // inactive.
+@@ -1363,6 +1440,7 @@ void Presenter::DisconnectPaintingFromSurfaceFromUIThread(SurfacePaintConnection
+   }
+   surface_paint_connection_state_ = new_state;
+   surface_paint_connection_has_implicit_vsync_ = false;
++  g_display_vsync.store(false, std::memory_order_relaxed);
+   surface_width_in_paint_connection_ = 0;
+   surface_height_in_paint_connection_ = 0;
+ }
+@@ -1411,6 +1489,7 @@ void Presenter::UpdateSurfacePaintConnectionFromUIThread(bool* repaint_needed_ou
+           surface_paint_connection_was_optimal_at_successful_paint_ = false;
+           surface_paint_connection_state_ = SurfacePaintConnectionState::kConnectedPaintable;
+           surface_paint_connection_has_implicit_vsync_ = is_vsync_implicit;
++          g_display_vsync.store(is_vsync_implicit, std::memory_order_relaxed);
+           surface_width_in_paint_connection_ = surface_width;
+           surface_height_in_paint_connection_ = surface_height;
+           if (!is_reconnect) {
+@@ -1435,7 +1514,7 @@ void Presenter::UpdateSurfacePaintConnectionFromUIThread(bool* repaint_needed_ou
+   }
+ }
+ 
+-bool Presenter::RequestPaintOrConnectionRecoveryViaWindow(bool force_ui_thread_paint_tick) {
++bool Presenter::RequestPaintOrConnectionRecoveryViaWindow() {
+   // Can be called from any thread if an existing window_ is available in it,
+   // and it's known to have a Surface that will be the same throughout this
+   // call - not doing any checks whether this request can be satisfied
+@@ -1446,13 +1525,58 @@ bool Presenter::RequestPaintOrConnectionRecoveryViaWindow(bool force_ui_thread_p
+     // Invalidation pending already, no need to do it twice.
+     return false;
+   }
+-  if (force_ui_thread_paint_tick) {
+-    ForceUIThreadPaintTick();
+-  }
+   window_->RequestPaint();
+   return true;
+ }
+ 
++void Presenter::ScheduleUIRepaintFromUIThread() {
++  bool was_scheduled;
++  {
++    std::scoped_lock<std::mutex> ui_repaint_lock(ui_repaint_mutex_);
++    ui_repaint_last_paint_ = std::chrono::steady_clock::now();
++    was_scheduled = std::exchange(ui_repaint_scheduled_, true);
++  }
++  // If already scheduled, the time has only moved further away: the thread sees
++  // that when it wakes up, no need to wake it for every paint.
++  if (!was_scheduled) {
++    ui_repaint_condition_.notify_all();
++  }
++}
++
++void Presenter::UIRepaintThread() {
++  std::unique_lock<std::mutex> ui_repaint_lock(ui_repaint_mutex_);
++  while (!ui_repaint_thread_shutdown_) {
++    if (!ui_repaint_scheduled_) {
++      ui_repaint_condition_.wait(ui_repaint_lock);
++      continue;
++    }
++    std::chrono::steady_clock::time_point due =
++        ui_repaint_last_paint_ +
++        std::chrono::duration_cast<std::chrono::steady_clock::duration>(UIRepaintInterval());
++    if (g_guest_drives_ui.load(std::memory_order_relaxed)) {
++      const std::chrono::steady_clock::time_point last_refresh{
++          std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::nanoseconds(
++              guest_output_last_refresh_ns_.load(std::memory_order_relaxed)))};
++      due = std::max(due, last_refresh + kGuestStallInterval);
++    }
++    if (std::chrono::steady_clock::now() < due) {
++      ui_repaint_condition_.wait_until(ui_repaint_lock, due);
++      continue;
++    }
++    ui_repaint_scheduled_ = false;
++    ui_repaint_lock.unlock();
++    {
++      // The window may be used from here under the same rule as by the guest
++      // output thread: only while the paint mode says so.
++      std::lock_guard<std::mutex> paint_mode_mutex_lock(paint_mode_mutex_);
++      if (paint_mode_ == PaintMode::kUIThreadOnRequest) {
++        window_->RequestPaint();
++      }
++    }
++    ui_repaint_lock.lock();
++  }
++}
++
+ void Presenter::UpdateSurfaceMonitorFromUIThread(bool old_monitor_potentially_disconnected) {
+   // For dropping the monitor when the window is closing and is losing its
+   // surface, the existence of `surface_` (which implies that `window_` exists
+@@ -1468,6 +1592,24 @@ void Presenter::UpdateSurfaceMonitorFromUIThread(bool old_monitor_potentially_di
+       surface_new_win32_monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONULL);
+     }
+   }
++  // Every time, not only for another monitor: the mode of this one may have
++  // changed. A minimized window has none and keeps the last rate.
++  if (surface_new_win32_monitor) {
++    MONITORINFOEXW monitor_info = {};
++    monitor_info.cbSize = sizeof(monitor_info);
++    DEVMODEW mode = {};
++    mode.dmSize = sizeof(mode);
++    int32_t refresh_hz = 0;
++    // 0 and 1 stand for "the default rate of the hardware", not for a number.
++    if (GetMonitorInfoW(surface_new_win32_monitor, &monitor_info) &&
++        EnumDisplaySettingsExW(monitor_info.szDevice, ENUM_CURRENT_SETTINGS, &mode, 0) &&
++        mode.dmDisplayFrequency > 1) {
++      refresh_hz = int32_t(mode.dmDisplayFrequency);
++    }
++    if (g_display_refresh_hz.exchange(refresh_hz, std::memory_order_relaxed) != refresh_hz) {
++      REXLOG_INFO("Presenter: display refresh rate {} Hz", refresh_hz);
++    }
++  }
+   if (old_monitor_potentially_disconnected || surface_win32_monitor_ != surface_new_win32_monitor) {
+     surface_win32_monitor_ = surface_new_win32_monitor;
+     if (dxgi_ui_tick_factory_ && !dxgi_ui_tick_factory_->IsCurrent()) {
+@@ -1545,9 +1687,63 @@ Presenter::PaintResult Presenter::PaintAndPresent(bool execute_ui_drawers) {
+       // Another issue not directly related to the surface connection.
+       break;
+   }
++  NotePaint(result == PaintResult::kPresented || result == PaintResult::kPresentedSuboptimal);
+   return result;
+ }
+ 
++void Presenter::NotePaint(bool presented) {
++  const int64_t now = SteadyNowNs();
++  const bool new_guest_frame =
++      presented && guest_output_new_since_paint_.exchange(false, std::memory_order_relaxed);
++  if (new_guest_frame) {
++    g_display_guest_paint_ns.store(now, std::memory_order_relaxed);
++  }
++  if (!g_guest_drives_ui.load(std::memory_order_relaxed)) {
++    pace_window_start_ns_ = 0;
++    return;
++  }
++  if (!pace_window_start_ns_) {
++    pace_window_start_ns_ = now;
++    pace_last_frame_ns_ = 0;
++    pace_paints_ = 0;
++    pace_frames_ = 0;
++    pace_intervals_ms_.clear();
++  }
++  ++pace_paints_;
++  if (new_guest_frame) {
++    ++pace_frames_;
++    if (pace_last_frame_ns_) {
++      pace_intervals_ms_.push_back(float(double(now - pace_last_frame_ns_) * 1e-6));
++    }
++    pace_last_frame_ns_ = now;
++  }
++  const int64_t elapsed = now - pace_window_start_ns_;
++  if (elapsed < 1'000'000'000) {
++    return;
++  }
++  double mean = 0.0, median = 0.0, worst = 0.0;
++  size_t late = 0;
++  if (!pace_intervals_ms_.empty()) {
++    std::sort(pace_intervals_ms_.begin(), pace_intervals_ms_.end());
++    median = pace_intervals_ms_[pace_intervals_ms_.size() / 2];
++    worst = pace_intervals_ms_.back();
++    for (float interval : pace_intervals_ms_) {
++      mean += interval;
++      late += interval > median * 1.5;
++    }
++    mean /= double(pace_intervals_ms_.size());
++  }
++  REXLOG_INFO(
++      "[present-pace] frames={} mean_ms={:.2f} median_ms={:.2f} worst_ms={:.2f} late={} paints={} "
++      "window_ms={:.0f}",
++      pace_frames_, mean, median, worst, late, pace_paints_, double(elapsed) * 1e-6);
++  // The last frame's time stays, so the interval across two windows is counted.
++  pace_window_start_ns_ = now;
++  pace_paints_ = 0;
++  pace_frames_ = 0;
++  pace_intervals_ms_.clear();
++}
++
+ void Presenter::HandleUIDrawersChangeFromUIThread(bool drawers_were_empty) {
+   if (is_in_ui_thread_paint_) {
+     // Defer the refresh so no dangerous lifecycle-related changes happen during
+@@ -1570,8 +1766,6 @@ void Presenter::HandleUIDrawersChangeFromUIThread(bool drawers_were_empty) {
+     // Require the UI thread to paint if it needs the UI, or let the guest
+     // output thread paint immediately if not.
+     SetPaintModeFromUIThread(GetDesiredPaintModeFromUIThread(true));
+-    // Make sure the ticks for limiting the UI frame rate are sent.
+-    UpdateUITicksNeededFromUIThread();
+   }
+ 
+   // Request painting so the changes to the UI drawer list are reflected as
+@@ -1582,10 +1776,15 @@ void Presenter::HandleUIDrawersChangeFromUIThread(bool drawers_were_empty) {
+   // The coarse painting availability (and thus the availability of `window_`,
+   // which is required for the paint mode to be anything else than kNone) has
+   // already been checked above.
+-  ForceUIThreadPaintTick();
+   window_->RequestPaint();
+ }
+ 
++bool Presenter::AreUITicksNeededFromUIThread() const {
++  // Coarse check via paint_mode_, as the actual connection state may currently
++  // be unavailable from the UI thread.
++  return paint_mode_ != PaintMode::kNone && g_vblank_timing_wanted.load(std::memory_order_relaxed);
++}
++
+ void Presenter::UpdateUITicksNeededFromUIThread() {
+ #if REX_PLATFORM_WIN32
+   bool new_needed = AreUITicksNeededFromUIThread();
+@@ -1604,42 +1803,6 @@ void Presenter::UpdateUITicksNeededFromUIThread() {
+ #endif
+ }
+ 
+-void Presenter::WaitForUITickFromUIThread() {
+-#if REX_PLATFORM_WIN32
+-  if (!AreUITicksNeededFromUIThread()) {
+-    return;
+-  }
+-  std::unique_lock<std::mutex> dxgi_ui_tick_lock(dxgi_ui_tick_mutex_);
+-  uint64_t last_vblank_before_wait = dxgi_ui_tick_last_vblank_;
+-  while (true) {
+-    // Guest output present requests should interrupt the wait as quickly as
+-    // possible as they should be fulfilled as early as possible.
+-    if (dxgi_ui_tick_force_requested_) {
+-      dxgi_ui_tick_force_requested_ = false;
+-      return;
+-    }
+-    if (!AreDXGIUITicksWaitable(dxgi_ui_tick_lock)) {
+-      return;
+-    }
+-    if (dxgi_ui_tick_last_vblank_ > dxgi_ui_tick_last_draw_) {
+-      // If there have been multiple vblanks during the wait for some reason,
+-      // next time draw the UI immediately.
+-      dxgi_ui_tick_last_draw_ =
+-          std::min(last_vblank_before_wait + uint64_t(1), dxgi_ui_tick_last_vblank_);
+-      return;
+-    }
+-    dxgi_ui_tick_signal_condition_.wait(dxgi_ui_tick_lock);
+-  }
+-#endif  // XE_PLATFORM
+-}
+-
+-void Presenter::ForceUIThreadPaintTick() {
+-#if REX_PLATFORM_WIN32
+-  std::scoped_lock<std::mutex> dxgi_ui_tick_lock(dxgi_ui_tick_mutex_);
+-  dxgi_ui_tick_force_requested_ = true;
+-#endif  // XE_PLATFORM
+-}
+-
+ #if REX_PLATFORM_WIN32
+ Microsoft::WRL::ComPtr<IDXGIOutput> Presenter::GetDXGIOutputForMonitor(IDXGIFactory1* factory,
+                                                                        HMONITOR monitor) {
+@@ -1659,13 +1822,64 @@ Microsoft::WRL::ComPtr<IDXGIOutput> Presenter::GetDXGIOutputForMonitor(IDXGIFact
+   return nullptr;
+ }
+ 
++namespace {
++
++// Follows the display's vertical blanks. The thread waiting for them wakes up
++// with some jitter, so the time of the last one alone is no clock: phase and
++// period are smoothed over many. Counts as locked only after a run of evenly
++// spaced single refreshes. On a variable refresh rate display the blanks follow
++// our own presents, whole refreshes seem to be missing or come early, and it
++// stays unlocked - locking onto that would be the limiter chasing itself.
++class VblankClock {
++ public:
++  void Reset() {
++    count_ = 0;
++    g_display_vblank_period_ns.store(0, std::memory_order_relaxed);
++  }
++
++  void OnVblank(int64_t now, int32_t refresh_hz) {
++    if (refresh_hz <= 0) {
++      Reset();
++      return;
++    }
++    const double nominal = 1e9 / refresh_hz;
++    if (count_) {
++      const double error = double(now - phase_) - period_;
++      if (std::abs(error) < period_ * 0.25) {
++        phase_ += int64_t(period_ + error * 0.05);
++        // The nominal rate is a whole number (59 for 59.94 Hz), hence the 2 %.
++        period_ = std::clamp(period_ + error * 0.001, nominal * 0.98, nominal * 1.02);
++        if (++count_ >= kLockCount) {
++          g_display_vblank_ns.store(phase_, std::memory_order_relaxed);
++          g_display_vblank_period_ns.store(int64_t(period_), std::memory_order_relaxed);
++        }
++        return;
++      }
++    }
++    Reset();
++    phase_ = now;
++    period_ = nominal;
++    count_ = 1;
++  }
++
++ private:
++  static constexpr uint32_t kLockCount = 240;
++  int64_t phase_ = 0;
++  double period_ = 0.0;
++  uint32_t count_ = 0;
++};
++
++}  // namespace
++
+ void Presenter::DXGIUITickThread() {
++  VblankClock vblank_clock;
+   std::unique_lock<std::mutex> dxgi_ui_tick_lock(dxgi_ui_tick_mutex_);
+   while (true) {
+     if (dxgi_ui_tick_thread_shutdown_) {
+       return;
+     }
+     if (!AreDXGIUITicksWaitable(dxgi_ui_tick_lock)) {
++      vblank_clock.Reset();
+       dxgi_ui_tick_control_condition_.wait(dxgi_ui_tick_lock);
+       continue;
+     }
+@@ -1673,20 +1887,21 @@ void Presenter::DXGIUITickThread() {
+     // to the current output while it's happening) so subscribers can still do
+     // early-out checks.
+     bool wait_succeeded;
++    int64_t vblank_ns;
+     {
+       Microsoft::WRL::ComPtr<IDXGIOutput> dxgi_output = dxgi_ui_tick_output_;
+       dxgi_ui_tick_lock.unlock();
+-      wait_succeeded = SUCCEEDED(dxgi_ui_tick_output_->WaitForVBlank());
++      wait_succeeded = SUCCEEDED(dxgi_output->WaitForVBlank());
++      vblank_ns = SteadyNowNs();
+     }
+     dxgi_ui_tick_lock.lock();
+     if (wait_succeeded) {
+-      ++dxgi_ui_tick_last_vblank_;
++      vblank_clock.OnVblank(vblank_ns, g_display_refresh_hz.load(std::memory_order_relaxed));
+     } else {
+-      // Lost the ability to wait for a vertical blank on this output, notify
+-      // the waiting threads, and wait for a new one.
++      // Lost the ability to wait for a vertical blank on this output, wait for a
++      // new one.
+       dxgi_ui_tick_output_.Reset();
+     }
+-    dxgi_ui_tick_signal_condition_.notify_all();
+   }
+ }
+ #endif  // XE_PLATFORM
+diff --git a/src/ui/vulkan/vulkan_device.cpp b/src/ui/vulkan/vulkan_device.cpp
+index 1d072219..8b69a0a6 100644
+--- a/src/ui/vulkan/vulkan_device.cpp
++++ b/src/ui/vulkan/vulkan_device.cpp
+@@ -325,6 +325,8 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
+       VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
+   VkPhysicalDeviceFloatControlsProperties properties_1_2_KHR_shader_float_controls = {
+       VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FLOAT_CONTROLS_PROPERTIES};
++  VkPhysicalDeviceMaintenance4Properties properties_1_3_KHR_maintenance4 = {
++      VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_4_PROPERTIES};
+   VulkanFeatures<VkPhysicalDeviceFragmentShaderInterlockFeaturesEXT,
+                  VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADER_INTERLOCK_FEATURES_EXT>
+       features_EXT_fragment_shader_interlock;
+@@ -372,6 +374,10 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
+       properties_1_2_KHR_shader_float_controls.pNext = properties_2.pNext;
+       properties_2.pNext = &properties_1_2_KHR_shader_float_controls;
+     }
++    if (device->extensions_.ext_1_3_KHR_maintenance4) {
++      properties_1_3_KHR_maintenance4.pNext = properties_2.pNext;
++      properties_2.pNext = &properties_1_3_KHR_maintenance4;
++    }
+     if (ext_EXT_fragment_shader_interlock) {
+       features_EXT_fragment_shader_interlock.Link(supported_features_2, device_create_info);
+     }
+@@ -605,6 +611,9 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
+   XE_UI_VULKAN_LIMIT(maxImageDimensionCube)
+   XE_UI_VULKAN_LIMIT(maxImageArrayLayers)
+   XE_UI_VULKAN_LIMIT(maxStorageBufferRange)
++  if (properties_1_3_KHR_maintenance4.maxBufferSize) {
++    XE_UI_VULKAN_PROPERTY_2(properties_1_3_KHR_maintenance4, maxBufferSize);
++  }
+   XE_UI_VULKAN_LIMIT(maxSamplerAllocationCount)
+   XE_UI_VULKAN_LIMIT(maxPerStageDescriptorSamplers)
+   XE_UI_VULKAN_LIMIT(maxPerStageDescriptorStorageBuffers)
+diff --git a/src/ui/vulkan/vulkan_presenter.cpp b/src/ui/vulkan/vulkan_presenter.cpp
+index aaedc57a..7a391618 100644
+--- a/src/ui/vulkan/vulkan_presenter.cpp
++++ b/src/ui/vulkan/vulkan_presenter.cpp
+@@ -17,6 +17,7 @@
+ #include <cstring>
+ #include <cwchar>
+ #include <memory>
++#include <string>
+ #include <utility>
+ #include <vector>
+ 
+@@ -60,6 +61,12 @@ REXCVAR_DEFINE_BOOL(vulkan_prefer_present_mode_mailbox, false, "UI/Vulkan",
+                     "Use mailbox present mode ahead of immediate where the surface supports "
+                     "it (otherwise the usual order applies, immediate first)");
+ 
++REXCVAR_DEFINE_INT32(vulkan_present_sync, 0, "UI/Vulkan",
++                     "Whether presents wait for the display: 0 = no preference (the order of the "
++                     "other present mode options), 1 = wait (FIFO), 2 = don't wait (immediate, or "
++                     "mailbox in a window if that is preferred)")
++    .range(0, 2);
++
+ namespace rex {
+ namespace ui {
+ namespace vulkan {
+@@ -99,6 +106,40 @@ bool FullscreenExclusiveToTryFor([[maybe_unused]] void* hwnd) {
+   return FullscreenExclusiveToTry();
+ #endif
+ }
++
++// Whether the window fills its monitor (borderless or exclusive fullscreen).
++bool WindowCoversMonitor([[maybe_unused]] void* hwnd) {
++#ifdef VK_USE_PLATFORM_WIN32_KHR
++  RECT client;
++  POINT origin = {0, 0};
++  MONITORINFO monitor_info = {};
++  monitor_info.cbSize = sizeof(monitor_info);
++  if (!hwnd || !GetClientRect(HWND(hwnd), &client) || !ClientToScreen(HWND(hwnd), &origin) ||
++      !GetMonitorInfoW(MonitorFromWindow(HWND(hwnd), MONITOR_DEFAULTTONEAREST), &monitor_info)) {
++    return false;
++  }
++  const RECT& monitor = monitor_info.rcMonitor;
++  return origin.x <= monitor.left && origin.y <= monitor.top &&
++         origin.x + client.right >= monitor.right && origin.y + client.bottom >= monitor.bottom;
++#else
++  return false;
++#endif
++}
++
++const char* PresentModeName(VkPresentModeKHR mode) {
++  switch (mode) {
++    case VK_PRESENT_MODE_IMMEDIATE_KHR:
++      return "immediate";
++    case VK_PRESENT_MODE_MAILBOX_KHR:
++      return "mailbox";
++    case VK_PRESENT_MODE_FIFO_KHR:
++      return "FIFO";
++    case VK_PRESENT_MODE_FIFO_RELAXED_KHR:
++      return "FIFO relaxed";
++    default:
++      return "other";
++  }
++}
+ }  // namespace
+ 
+ void SetFullscreenExclusive(bool want) {
+@@ -1471,8 +1512,19 @@ VkSwapchainKHR VulkanPresenter::PaintContext::CreateSwapchainForVulkanSurface(
+   const bool mailbox_available =
+       std::find(present_modes.cbegin(), present_modes.cend(), VK_PRESENT_MODE_MAILBOX_KHR) !=
+       present_modes.cend();
+-  if (REXCVAR_GET(vulkan_prefer_present_mode_mailbox) &&
+-      REXCVAR_GET(vulkan_allow_present_mode_mailbox) && mailbox_available) {
++  const int32_t present_sync = REXCVAR_GET(vulkan_present_sync);
++  // A title that doesn't want to wait for the display gets immediate where the
++  // window fills the monitor: only that lets a variable refresh rate display
++  // follow the frames. In a smaller window its preference for mailbox stays, as
++  // immediate goes through a slow copy there on some drivers.
++  const bool prefer_mailbox = REXCVAR_GET(vulkan_prefer_present_mode_mailbox) &&
++                              (present_sync != 2 || !WindowCoversMonitor(hwnd));
++  if (present_sync == 1) {
++    // The display is the clock. Always available. Not FIFO relaxed: a late frame
++    // would tear.
++    swapchain_create_info.presentMode = VK_PRESENT_MODE_FIFO_KHR;
++  } else if (prefer_mailbox && REXCVAR_GET(vulkan_allow_present_mode_mailbox) &&
++             mailbox_available) {
+     // Preferred by the title over immediate, which can be slow in a window on
+     // some drivers. Drivers without mailbox (AMD on Windows, for instance) fall
+     // through to immediate rather than a refresh-rate-limited FIFO mode.
+@@ -1499,11 +1551,20 @@ VkSwapchainKHR VulkanPresenter::PaintContext::CreateSwapchainForVulkanSurface(
+     // Highest latency (but always guaranteed to be available).
+     swapchain_create_info.presentMode = VK_PRESENT_MODE_FIFO_KHR;
+   }
+-  REXLOG_INFO("VulkanPresenter: present mode {}",
+-              swapchain_create_info.presentMode == VK_PRESENT_MODE_IMMEDIATE_KHR      ? "immediate"
+-              : swapchain_create_info.presentMode == VK_PRESENT_MODE_MAILBOX_KHR      ? "mailbox"
+-              : swapchain_create_info.presentMode == VK_PRESENT_MODE_FIFO_RELAXED_KHR ? "FIFO relaxed"
+-                                                                                      : "FIFO");
++  std::string offered_modes;
++  for (VkPresentModeKHR mode : present_modes) {
++    if (!offered_modes.empty()) {
++      offered_modes += ", ";
++    }
++    offered_modes += PresentModeName(mode);
++  }
++  REXLOG_INFO("VulkanPresenter: present mode {} (sync {}, {}; the surface offers {})",
++              PresentModeName(swapchain_create_info.presentMode),
++              present_sync == 1   ? "on"
++              : present_sync == 2 ? "off"
++                                  : "not set",
++              WindowCoversMonitor(hwnd) ? "fills the monitor" : "window",
++              offered_modes.empty() ? "nothing, query failed" : offered_modes);
+   swapchain_create_info.clipped = VK_TRUE;
+   swapchain_create_info.oldSwapchain = old_swapchain;
+ #ifdef VK_USE_PLATFORM_WIN32_KHR
+diff --git a/thirdparty/CMakeLists.txt b/thirdparty/CMakeLists.txt
+index f2dbe79e..fefb8d1d 100644
+--- a/thirdparty/CMakeLists.txt
++++ b/thirdparty/CMakeLists.txt
+@@ -398,6 +398,10 @@ configure_file(
+   "${FFMPEG_OVERLAY_SRC_DIR}/bsf_list.c" "${FFMPEG_OVERLAY_BUILD_DIR}/libavcodec/bsf_list.c"
+   COPYONLY
+ )
++configure_file(
++  "${FFMPEG_OVERLAY_SRC_DIR}/config.h.in" "${FFMPEG_OVERLAY_BUILD_DIR}/config.h"
++  @ONLY
++)
+ 
+ # Common defines for both libraries
+ set(FFMPEG_COMMON_DEFINES
+@@ -611,6 +615,18 @@ add_library(libavcodec STATIC
+     ${FFMPEG_DIR}/libavcodec/fft_float.c
+     ${FFMPEG_DIR}/libavcodec/fft_fixed_32.c
+     ${FFMPEG_DIR}/libavcodec/fft_init_table.c
++    # VP6 video
++    ${FFMPEG_DIR}/libavcodec/vp6.c
++    ${FFMPEG_DIR}/libavcodec/vp6dsp.c
++    ${FFMPEG_DIR}/libavcodec/vp56.c
++    ${FFMPEG_DIR}/libavcodec/vp56data.c
++    ${FFMPEG_DIR}/libavcodec/vp56dsp.c
++    ${FFMPEG_DIR}/libavcodec/vp56rac.c
++    ${FFMPEG_DIR}/libavcodec/vp3dsp.c
++    ${FFMPEG_DIR}/libavcodec/h264chroma.c
++    ${FFMPEG_DIR}/libavcodec/hpeldsp.c
++    ${FFMPEG_DIR}/libavcodec/huffman.c
++    ${FFMPEG_DIR}/libavcodec/videodsp.c
+ )
+ 
+ # Windows-specific source
+@@ -630,6 +646,11 @@ if(IS_X86_64)
+         ${FFMPEG_DIR}/libavcodec/x86/fdct.c
+         ${FFMPEG_DIR}/libavcodec/x86/mpegaudiodsp.c
+         ${FFMPEG_DIR}/libavcodec/x86/dct_init.c
++        ${FFMPEG_DIR}/libavcodec/x86/h264chroma_init.c
++        ${FFMPEG_DIR}/libavcodec/x86/hpeldsp_init.c
++        ${FFMPEG_DIR}/libavcodec/x86/videodsp_init.c
++        ${FFMPEG_DIR}/libavcodec/x86/vp3dsp_init.c
++        ${FFMPEG_DIR}/libavcodec/x86/vp6dsp_init.c
+     )
+ endif()
+ 
+@@ -644,6 +665,11 @@ if(IS_ARM64)
+         ${FFMPEG_DIR}/libavcodec/aarch64/neon.S
+         ${FFMPEG_DIR}/libavcodec/aarch64/mpegaudiodsp_init.c
+         ${FFMPEG_DIR}/libavcodec/aarch64/mpegaudiodsp_neon.S
++        ${FFMPEG_DIR}/libavcodec/aarch64/h264chroma_init_aarch64.c
++        ${FFMPEG_DIR}/libavcodec/aarch64/h264cmc_neon.S
++        ${FFMPEG_DIR}/libavcodec/aarch64/hpeldsp_init_aarch64.c
++        ${FFMPEG_DIR}/libavcodec/aarch64/hpeldsp_neon.S
++        ${FFMPEG_DIR}/libavcodec/aarch64/videodsp_init.c
+     )
+     target_compile_definitions(libavcodec PRIVATE
+         HAVE_NEON=1
+diff --git a/thirdparty/ffmpeg-overlay/codec_list.c b/thirdparty/ffmpeg-overlay/codec_list.c
+index 8f32113f..8e7fbadf 100644
+--- a/thirdparty/ffmpeg-overlay/codec_list.c
++++ b/thirdparty/ffmpeg-overlay/codec_list.c
+@@ -5,6 +5,9 @@ static const AVCodec* const codec_list[] = {
+ #if CONFIG_MP3_DECODER
+     &ff_mp3_decoder,
+ #endif
++#if CONFIG_VP6_DECODER
++    &ff_vp6_decoder,
++#endif
+ #if CONFIG_WMAPRO_DECODER
+     &ff_wmapro_decoder,
+ #endif
+diff --git a/thirdparty/ffmpeg-overlay/config.h.in b/thirdparty/ffmpeg-overlay/config.h.in
+new file mode 100644
+index 00000000..f5d12b92
+--- /dev/null
++++ b/thirdparty/ffmpeg-overlay/config.h.in
+@@ -0,0 +1,20 @@
++// FFmpeg's own configuration for this platform, plus what this build adds to it. It is found
++// before FFmpeg's config.h, so one place serves every platform and the submodule stays as it is.
++#pragma once
++#include "@FFMPEG_DIR@/config.h"
++
++// VP6 (the game's movies) and the parts it needs (configure: vp6_decoder_select).
++#undef CONFIG_VP6_DECODER
++#undef CONFIG_H264CHROMA
++#undef CONFIG_HPELDSP
++#undef CONFIG_HUFFMAN
++#undef CONFIG_VIDEODSP
++#undef CONFIG_VP3DSP
++#undef CONFIG_VP56DSP
++#define CONFIG_VP6_DECODER 1
++#define CONFIG_H264CHROMA 1
++#define CONFIG_HPELDSP 1
++#define CONFIG_HUFFMAN 1
++#define CONFIG_VIDEODSP 1
++#define CONFIG_VP3DSP 1
++#define CONFIG_VP56DSP 1

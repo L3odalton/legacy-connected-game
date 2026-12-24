@@ -28,7 +28,21 @@ namespace nhl::graphics {
 // from VkSwapCount() at that time).
 void NotePresentedSwap(uint64_t swap);
 
-// Command-processor thread, after guest swap number `swap` was issued.
+// Command-processor thread, after guest swap number `swap` handed its image to the
+// presenter.
 void WaitForPresenter(uint64_t swap);
+
+// Command-processor thread, instead of WaitForPresenter when swap number `swap` had
+// no image for the presenter (a frame skipped for a new pipeline, an error): no
+// paint will follow, so the swap counts as done at once for both waits. Only a long
+// run of such swaps is held to about 60 a second. Returns the time held in ms.
+double NoteSkippedSwap(uint64_t swap);
+
+// Game thread, before a swap: waits until a new guest frame has been painted
+// since the last call (returns at once if one has been). With a FIFO swapchain
+// the paint waits for the display, so this hands the display's clock to the game
+// thread; without it only the command processor would be held, and the game
+// thread runs frames ahead of it in bursts. Same timeouts as WaitForPresenter.
+void WaitForNextPaint();
 
 }  // namespace nhl::graphics

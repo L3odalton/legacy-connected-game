@@ -19,6 +19,11 @@
 //                       press on the same game state in every run
 //   shot <name>         write the game's presented image to <name>.png beside
 //                       the command file
+//   trace <name> [frames]
+//                       record the GPU commands of the next frames (default 1), with all the
+//                       memory they read, to <name>.xtr beside the command file, and wait until it
+//                       is complete. NHL_REPLAY_XTR draws it again. Vulkan only, and only at
+//                       NHL_VK_SS=1: the EDRAM contents cannot be saved at a higher scale.
 //   mark <text>         log "[dev-pad] mark <text>" (for timing a run)
 //   say <text>          post a text-chat line as if typed (online/client/social/chat.h)
 //   accept | decline    answer the waiting game invite (the overlay's buttons)
@@ -33,22 +38,30 @@
 #include "shared/diagnostics/dev_pad.h"
 #include "online/client/social/chat.h"
 #include "shared/diagnostics/menu_probe.h"
+#include "shared/renderer/core/sync_shaders.h"
 #include "online/client/network/online.h"
 #include "online/client/diagnostics/probe.h"
 
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
+#include <mutex>
 #include <sstream>
 #include <string>
+#include <system_error>
 #include <thread>
 #include <vector>
 
+#include <rex/cvar.h>
 #include <rex/graphics/graphics_system.h>
+#include <rex/graphics/trace_protocol.h>
+#include <rex/graphics/xenos.h>
 #include <rex/input/input_system.h>
 #include <rex/logging.h>
 #include <rex/runtime.h>
@@ -121,6 +134,201 @@ void Shot(const std::string& name) {
   REXLOG_INFO("[dev-pad] shot {}", path.string());
 }
 
+// One trace at a time, between the pads' threads and the command processor.
+std::mutex g_trace_run;  // held by a pad thread for a whole "trace" command
+std::mutex g_trace_mutex;
+std::condition_variable g_trace_cv;
+TraceRequest g_trace_request;
+// kCancelled: the pad gave up on a recording that had begun. The command processor
+// ends it at its next swap and then cleans up in the pad's place (TraceClosed).
+enum class TracePhase { kIdle, kRequested, kRecording, kClosed, kCancelled };
+TracePhase g_trace_phase = TracePhase::kIdle;
+
+// What a trace holds, read back from the finished file: a trace that lacks
+// something still replays, only to a wrong picture, so the log has to tell.
+struct TraceSummary {
+  bool complete = false;  // the file ends where a command ends
+  uint32_t draws = 0, swaps = 0, memory_ranges = 0, edram_snapshots = 0;
+  // Draws ahead of the first vertex shader load use a shader that was set before
+  // the trace and is not in it.
+  uint32_t draws_without_shader = 0;
+  uint64_t memory_bytes = 0, file_bytes = 0;
+};
+
+TraceSummary ReadTraceSummary(const std::filesystem::path& path) {
+  namespace gfx = rex::graphics;
+  TraceSummary s;
+  std::ifstream f(path, std::ios::binary | std::ios::ate);
+  if (!f) return s;
+  std::vector<char> data(size_t(f.tellg()));
+  f.seekg(0);
+  if (!f.read(data.data(), std::streamsize(data.size()))) return s;
+  s.file_bytes = data.size();
+  size_t pos = sizeof(gfx::TraceHeader);
+  bool ok = pos <= data.size();
+  bool have_vertex_shader = false;
+  auto read = [&](auto& cmd) {
+    if (data.size() - pos < sizeof(cmd)) return ok = false;
+    std::memcpy(&cmd, data.data() + pos, sizeof(cmd));
+    pos += sizeof(cmd);
+    return true;
+  };
+  auto skip = [&](uint64_t n) {
+    if (data.size() - pos < n) return ok = false;
+    pos += size_t(n);
+    return true;
+  };
+  while (ok && data.size() - pos >= sizeof(gfx::TraceCommandType)) {
+    gfx::TraceCommandType type;
+    std::memcpy(&type, data.data() + pos, sizeof(type));
+    switch (type) {
+      case gfx::TraceCommandType::kPrimaryBufferStart:
+      case gfx::TraceCommandType::kIndirectBufferStart:
+        skip(sizeof(gfx::PrimaryBufferStartCommand));
+        break;
+      case gfx::TraceCommandType::kPrimaryBufferEnd:
+      case gfx::TraceCommandType::kIndirectBufferEnd:
+      case gfx::TraceCommandType::kPacketEnd:
+        skip(sizeof(gfx::PacketEndCommand));
+        break;
+      case gfx::TraceCommandType::kPacketStart: {
+        gfx::PacketStartCommand cmd;
+        if (!read(cmd)) break;
+        const auto* p = reinterpret_cast<const uint8_t*>(data.data()) + pos;
+        if (!skip(uint64_t(cmd.count) * 4)) break;
+        auto dword = [&](uint32_t i) {
+          return uint32_t(p[i * 4]) << 24 | uint32_t(p[i * 4 + 1]) << 16 |
+                 uint32_t(p[i * 4 + 2]) << 8 | uint32_t(p[i * 4 + 3]);
+        };
+        if (cmd.count < 2 || dword(0) >> 30 != 3) break;
+        const uint32_t opcode = (dword(0) >> 8) & 0x7F;
+        if (opcode == gfx::xenos::PM4_DRAW_INDX || opcode == gfx::xenos::PM4_DRAW_INDX_2) {
+          ++s.draws;
+          if (!have_vertex_shader) ++s.draws_without_shader;
+        } else if (opcode == gfx::xenos::PM4_IM_LOAD ||
+                   opcode == gfx::xenos::PM4_IM_LOAD_IMMEDIATE) {
+          // The shader type is in the low bits of the first dword: 0 = vertex.
+          if (!(dword(1) & 3)) have_vertex_shader = true;
+        }
+        break;
+      }
+      case gfx::TraceCommandType::kMemoryRead:
+      case gfx::TraceCommandType::kMemoryWrite: {
+        gfx::MemoryCommand cmd;
+        if (!read(cmd) || !skip(cmd.encoded_length)) break;
+        ++s.memory_ranges;
+        s.memory_bytes += cmd.decoded_length;
+        break;
+      }
+      case gfx::TraceCommandType::kEdramSnapshot: {
+        gfx::EdramSnapshotCommand cmd;
+        if (read(cmd) && skip(cmd.encoded_length)) ++s.edram_snapshots;
+        break;
+      }
+      case gfx::TraceCommandType::kEvent: {
+        gfx::EventCommand cmd;
+        if (read(cmd)) ++s.swaps;  // the only event there is
+        break;
+      }
+      case gfx::TraceCommandType::kRegisters: {
+        gfx::RegistersCommand cmd;
+        if (read(cmd)) skip(cmd.encoded_length);
+        break;
+      }
+      case gfx::TraceCommandType::kGammaRamp: {
+        gfx::GammaRampCommand cmd;
+        if (read(cmd)) skip(cmd.encoded_length);
+        break;
+      }
+      default:
+        ok = false;
+        break;
+    }
+  }
+  s.complete = ok && pos == data.size();
+  return s;
+}
+
+void Trace(const std::string& name, uint32_t frames) {
+  namespace fs = std::filesystem;
+  std::lock_guard<std::mutex> run(g_trace_run);
+  const fs::path path = fs::path(CommandFile(t_user)).parent_path() / (name + ".xtr");
+  // The SDK picks the file's name, so it writes into a folder of its own. The
+  // trace gets its real name only once it is complete.
+  const fs::path folder = path.string() + ".part";
+  {
+    // A cancelled recording still has its file open, perhaps in the same folder.
+    std::unique_lock<std::mutex> lock(g_trace_mutex);
+    if (!g_trace_cv.wait_for(lock, std::chrono::seconds(60),
+                             [] { return g_trace_phase == TracePhase::kIdle; })) {
+      REXLOG_WARN("[dev-pad] trace {}: the cancelled trace before it is still open", name);
+      return;
+    }
+  }
+  std::error_code ec;
+  fs::remove(path, ec);
+  // Left behind by a run that ended while it was recording.
+  fs::remove_all(folder, ec);
+  if (!fs::create_directories(folder, ec)) {
+    REXLOG_WARN("[dev-pad] trace {}: cannot create {}: {}", name, folder.string(),
+                ec ? ec.message() : "the old one could not be removed");
+    return;
+  }
+  // A draw whose pipeline is still compiling is dropped before its vertex buffers
+  // are requested, so they would be missing from the trace: compile in line.
+  nhl::sync_shaders::Force();
+  const auto start = std::chrono::steady_clock::now();
+  bool closed;
+  bool cancelled = false;
+  {
+    std::unique_lock<std::mutex> lock(g_trace_mutex);
+    g_trace_request = {folder, std::max(1u, frames)};
+    g_trace_phase = TracePhase::kRequested;
+    closed = g_trace_cv.wait_for(lock, std::chrono::seconds(60),
+                                 [] { return g_trace_phase == TracePhase::kClosed; });
+    // Until the file is closed the draws still go into it, so the shaders stay in
+    // line and the folder stays: TraceClosed ends both.
+    cancelled = !closed && g_trace_phase == TracePhase::kRecording;
+    g_trace_phase = cancelled ? TracePhase::kCancelled : TracePhase::kIdle;
+  }
+  if (!cancelled) nhl::sync_shaders::Release();
+  if (!closed) {
+    REXLOG_WARN("[dev-pad] trace {}: not finished after 60 s (Vulkan backend? frames swapping?){}",
+                name, cancelled ? ", cancelled" : "");
+    if (!cancelled) fs::remove_all(folder, ec);
+    return;
+  }
+  fs::path recorded;
+  for (const auto& e : fs::directory_iterator(folder, ec)) recorded = e.path();
+  if (recorded.empty()) {
+    REXLOG_WARN("[dev-pad] trace {}: no file was written", name);
+    fs::remove_all(folder, ec);
+    return;
+  }
+  const TraceSummary s = ReadTraceSummary(recorded);
+  fs::rename(recorded, path, ec);
+  if (ec) {
+    REXLOG_WARN("[dev-pad] trace {}: cannot rename {}: {}", name, recorded.string(), ec.message());
+    return;
+  }
+  fs::remove_all(folder, ec);
+  REXLOG_INFO(
+      "[dev-pad] trace {}: frames={} draws={} memory={:.1f} MB in {} ranges edram={} "
+      "file={:.1f} MB ms={}",
+      path.string(), s.swaps, s.draws, double(s.memory_bytes) / 1048576.0, s.memory_ranges,
+      s.edram_snapshots, double(s.file_bytes) / 1048576.0,
+      std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() -
+                                                            start)
+          .count());
+  if (!s.complete || s.swaps != std::max(1u, frames) || !s.draws || !s.memory_ranges ||
+      !s.edram_snapshots || s.draws_without_shader) {
+    REXLOG_WARN(
+        "[dev-pad] trace {} is incomplete: complete={} frames={} edram={} draws before the first "
+        "vertex shader={}",
+        name, s.complete, s.swaps, s.edram_snapshots, s.draws_without_shader);
+  }
+}
+
 uint16_t ButtonBit(const std::string& c) {
   using namespace rex::input;
   if (c == "A") return X_INPUT_GAMEPAD_A;
@@ -169,6 +377,12 @@ void Run(const std::string& line) {
     std::string name;
     in >> name;
     Shot(name.empty() ? "shot" : name);
+  } else if (cmd == "trace") {
+    std::string name;
+    uint32_t frames = 1;
+    in >> name >> frames;
+    // A failed read leaves 0 behind.
+    Trace(name.empty() ? "trace" : name, std::max(1u, frames));
   } else if (cmd == "mark") {
     std::string rest;
     std::getline(in, rest);
@@ -270,6 +484,37 @@ bool Enabled(uint32_t user) {
 }  // namespace
 
 bool Connected(uint32_t user_index) { return user_index == 1 && Enabled(1); }
+
+bool TakeTraceRequest(TraceRequest& out) {
+  std::lock_guard<std::mutex> lock(g_trace_mutex);
+  if (g_trace_phase != TracePhase::kRequested) return false;
+  out = g_trace_request;
+  g_trace_phase = TracePhase::kRecording;
+  return true;
+}
+
+bool TraceCancelled() {
+  std::lock_guard<std::mutex> lock(g_trace_mutex);
+  return g_trace_phase == TracePhase::kCancelled;
+}
+
+void TraceClosed() {
+  {
+    std::lock_guard<std::mutex> lock(g_trace_mutex);
+    if (g_trace_phase == TracePhase::kCancelled) {
+      // Nobody waits for this one any more: finish what Trace() left open.
+      std::error_code ec;
+      std::filesystem::remove_all(g_trace_request.folder, ec);
+      nhl::sync_shaders::Release();
+      g_trace_phase = TracePhase::kIdle;
+    } else if (g_trace_phase == TracePhase::kRecording) {
+      g_trace_phase = TracePhase::kClosed;
+    } else {
+      return;
+    }
+  }
+  g_trace_cv.notify_all();
+}
 
 bool GetState(uint32_t user_index, rex::input::X_INPUT_STATE* out, uint32_t* result) {
   if (!Enabled(user_index)) return false;

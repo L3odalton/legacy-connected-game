@@ -1,0 +1,17 @@
+trace opening_faceoff 2
+shot opening_faceoff_live
+tick 560
+trace open_play 2
+shot open_play_live
+tick 700
+wait 5500
+shot goal_banner_live
+trace goal_banner 2
+tick 1020
+shot replay_live
+trace replay 2
+tick 1330
+START
+wait 2500
+shot pause_menu_live
+trace pause_menu 2

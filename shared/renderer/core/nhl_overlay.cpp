@@ -1361,7 +1361,8 @@ void NhlEnhancementsDialog::DrawGraphicsTab() {
     }();
     RowBegin("Frame rate",
              "How many pictures per second the game draws. Higher feels smoother but works your PC "
-             "harder. Game default is what the console did (30 or 60). Uncapped turns V-Sync off. "
+             "harder. Game default is what the console did (30 or 60). With V-Sync on, the display's "
+             "refresh rate is the upper limit. "
              "The game speed stays the same either way.",
              combo_w, true);
     if (rinkside::Combo("##fps", &cap_index, kCapNames, int(std::size(kCapNames)))) {
@@ -1412,7 +1413,8 @@ void NhlEnhancementsDialog::DrawGraphicsTab() {
     struct Size { int w, h; const char* name; };
     static const Size kSizes[] = {{1280, 720, "720p (1280 x 720)"},
                                   {1920, 1080, "1080p (1920 x 1080)"},
-                                  {2560, 1440, "1440p (2560 x 1440)"}};
+                                  {2560, 1440, "1440p (2560 x 1440)"},
+                                  {3840, 2160, "2160p (3840 x 2160)"}};
     // Read once, not every frame; only this page saves it.
     static int cur_w = nhl::LoadWindowWidth(1920), cur_h = nhl::LoadWindowHeight(1080);
     const char* preview = "Custom";
@@ -1442,20 +1444,45 @@ void NhlEnhancementsDialog::DrawGraphicsTab() {
     }
     RowEnd();
   }
+#ifdef _WIN32
+  {
+    // The SDK counts the monitors as EnumDisplayMonitors lists them; it reads the
+    // choice when it opens the window.
+    static int monitor = nhl::LoadMonitor(/*fallback=*/0);
+    const int count = std::min(GetSystemMetrics(SM_CMONITORS), 16);
+    if (count > 1 || monitor > 0) {
+      const auto name = [](int i) { return i ? "Monitor " + std::to_string(i) : std::string("Default"); };
+      RowBegin("Monitor", "The screen the game opens on. Default leaves the choice to Windows.", combo_w, true);
+      const bool monitor_open = ImGui::BeginCombo("##monitor", name(monitor).c_str(), ImGuiComboFlags_NoArrowButton);
+      rinkside::ComboChevron(monitor_open);
+      if (monitor_open) {
+        for (int i = 0; i <= count; ++i) {
+          if (ImGui::Selectable(name(i).c_str(), i == monitor) && i != monitor) {
+            monitor = i;
+            nhl::SaveMonitor(monitor);
+          }
+        }
+        ImGui::EndCombo();
+      }
+      RowEnd();
+    }
+  }
+#endif
 
   rinkside::Section("Image quality");
   {
-    // Internal render resolution: 720p, 1080p (1.5x) or 1440p (2x supersampling,
-    // capped there, nhl_settings.h). Restart-required, so this shows the saved
+    // Internal render resolution: 720p, 1080p (1.5x), 1440p or 2160p (2x and 3x
+    // supersampling, nhl_settings.h). Restart-required, so this shows the saved
     // choice, not what the running game uses.
     static int render = nhl::LoadRenderResolutionIndex();
     static const char* const kRenders[] = {"720p (console)", "1080p (sharper)",
-                                           "1440p (sharpest, needs a stronger GPU)"};
+                                           "1440p (needs a stronger GPU)",
+                                           "2160p (sharpest, needs a very strong GPU)"};
     RowBegin("Internal render resolution",
              "How many pixels the game draws before it's stretched to your screen. More pixels "
              "means a sharper picture but more work for your graphics card. 720p is what the "
-             "console used and the lightest; 1080p is sharper and matches most monitors; 1440p is "
-             "the sharpest and needs a strong graphics card (about 4x the work of 720p).",
+             "console used and the lightest; 1080p is sharper and matches most monitors; 1440p "
+             "needs a strong graphics card (4x the pixels of 720p), 2160p a very strong one (9x).",
              combo_w, true);
     if (rinkside::Combo("##render", &render, kRenders, IM_ARRAYSIZE(kRenders))) {
       nhl::SaveRenderResolutionIndex(render);
@@ -1464,32 +1491,55 @@ void NhlEnhancementsDialog::DrawGraphicsTab() {
   }
 #if defined(REX_HAS_FIDELITYFX_SDK)
   {
+    // Restart-required, so these show the saved choice, as the render resolution does.
     static const char* const kEffects[] = {"bilinear", "fsr", "cas"};
-    static const char* const kEffectNames[] = {"Off (plain scaling)", "AMD FSR 1 (sharper upscale)",
-                                               "AMD CAS (sharpen only)"};
-    const std::string cur = REXCVAR_GET(present_effect);
+    static const char* const kEffectNames[] = {"Bilinear", "FSR 1", "CAS"};
+    static std::string effect = nhl::LoadFfxEffect(/*fallback=*/"bilinear");
+    static int sharpness = nhl::LoadFfxSharpnessPercent(effect);
     int idx = -1;
     for (int i = 0; i < IM_ARRAYSIZE(kEffects); ++i) {
-      if (cur == kEffects[i]) idx = i;
+      if (effect == kEffects[i]) idx = i;
     }
-    RowBegin("Upscaling",
-             "How the drawn picture is stretched to fit your screen. Off is plain, smooth scaling. "
-             "AMD FSR 1 keeps edges sharper when the game draws fewer pixels than your screen has. "
-             "AMD CAS doesn't scale, it only sharpens the picture.",
+    RowBegin("Scaling filter",
+             "How the drawn picture is fitted to your screen. Bilinear is plain, smooth scaling. "
+             "FSR 1 keeps edges sharper when the game draws fewer pixels than your screen has. "
+             "CAS mainly sharpens the picture.",
              combo_w, true);
-    const bool upscale_open =
-        ImGui::BeginCombo("##upscale", idx >= 0 ? kEffectNames[idx] : cur.c_str(), ImGuiComboFlags_NoArrowButton);
-    rinkside::ComboChevron(upscale_open);
-    if (upscale_open) {
+    const bool filter_open =
+        ImGui::BeginCombo("##upscale", idx >= 0 ? kEffectNames[idx] : effect.c_str(), ImGuiComboFlags_NoArrowButton);
+    rinkside::ComboChevron(filter_open);
+    if (filter_open) {
       for (int i = 0; i < IM_ARRAYSIZE(kEffects); ++i) {
-        if (ImGui::Selectable(kEffectNames[i], i == idx)) {
-          REXCVAR_SET(present_effect, std::string(kEffects[i]));
-          nhl::SaveFfxEffect(kEffects[i]);
+        if (ImGui::Selectable(kEffectNames[i], i == idx) && i != idx) {
+          effect = kEffects[i];
+          nhl::SaveFfxEffect(effect);
+          if (i != 0 && !nhl::HasFfxSharpness()) nhl::SaveFfxSharpnessPercent(nhl::kDefaultFfxSharpness);
+          sharpness = nhl::LoadFfxSharpnessPercent(effect);
         }
       }
       ImGui::EndCombo();
     }
     RowEnd();
+    if (effect != "bilinear") {
+      char now[16];
+      std::snprintf(now, sizeof(now), "%d%%", sharpness);
+      RowBegin("Sharpness", "How strongly the scaling filter sharpens the picture.", combo_w, true);
+      const bool sharpness_open = ImGui::BeginCombo("##sharpness", now, ImGuiComboFlags_NoArrowButton);
+      rinkside::ComboChevron(sharpness_open);
+      if (sharpness_open) {
+        for (int percent = 0; percent <= 100; percent += 10) {
+          char name[16];
+          std::snprintf(name, sizeof(name), "%d%%", percent);
+          if (ImGui::Selectable(name, percent == sharpness) && percent != sharpness) {
+            sharpness = percent;
+            nhl::SaveFfxSharpnessPercent(percent);
+          }
+          if (percent == sharpness) ImGui::SetItemDefaultFocus();
+        }
+        ImGui::EndCombo();
+      }
+      RowEnd();
+    }
   }
 #endif
   {
@@ -1580,8 +1630,7 @@ void NhlEnhancementsDialog::DrawGraphicsTab() {
     }
   }
   ImGui::Dummy(ImVec2(0, U(6)));
-  rinkside::Note("Display and render resolution change right away. Settings marked Restart apply the next time "
-                 "the game starts.");
+  rinkside::Note("Settings marked Restart apply the next time the game starts. The others change right away.");
 }
 
 // In a match: gameplay on screen (the game presents at its gameplay rate), an online

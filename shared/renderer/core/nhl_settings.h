@@ -10,6 +10,7 @@
 #pragma once
 
 #include <algorithm>
+#include <cmath>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -119,17 +120,17 @@ inline double LoadDouble(const std::string& key, double fallback) {
 
 // --- Named settings ---------------------------------------------------------
 
-// Supersampling scale (internal-resolution multiplier), 1..2.
-// Capped at 2x: at 3x/4x the scaled resolve buffer exceeds 4 GB, past this class
-// of GPU's maxStorageBufferRange, so CPU-reread composites (goalie/player
-// equipment) can't be read back and render black (and reading past 4 GB hard-
-// faults the GPU). 2x keeps the scaled buffer at 2 GB where everything is correct.
+// Supersampling scale (internal-resolution multiplier), 1..3 (3 = 3840x2160).
+// 3x needs a sparse 4.5 GB resolve buffer; the SDK goes down to 2x by itself on a
+// GPU that can't create it ("[scale]" in the log). 4x is untested and takes about
+// 1.8x the video memory of 3x, so it stays behind NHL_VK_SS_ALLOW_UNSAFE.
+inline constexpr int kMaxSupersampling = 3;
 inline int LoadSupersampling(int fallback) {
-  return LoadInt("supersampling", fallback, 1, 2);
+  return LoadInt("supersampling", fallback, 1, kMaxSupersampling);
 }
 inline void SaveSupersampling(int v) {
   if (v < 1) v = 1;
-  if (v > 2) v = 2;
+  if (v > kMaxSupersampling) v = kMaxSupersampling;
   SaveSetting("supersampling", std::to_string(v));
 }
 
@@ -145,14 +146,15 @@ inline bool LoadDiscordPresence() { return LoadBool("discord_presence", true); }
 inline void SaveDiscordPresence(bool v) { SaveSetting("discord_presence", v ? "1" : "0"); }
 
 // Render resolution choice shared by the overlay and the launchers:
-// 0 = 720p (console), 1 = 1080p (1.5x), 2 = 1440p (2x supersampling).
+// 0 = 720p (console), 1 = 1080p (1.5x), 2 = 1440p (2x supersampling), 3 = 2160p (3x).
 inline int LoadRenderResolutionIndex() {
   if (LoadRender1080p(false)) return 1;
-  return LoadSupersampling(1) >= 2 ? 2 : 0;
+  const int scale = LoadSupersampling(1);
+  return scale >= 2 ? scale : 0;
 }
 inline void SaveRenderResolutionIndex(int index) {
   SaveRender1080p(index == 1);
-  SaveSupersampling(index == 2 ? 2 : 1);
+  SaveSupersampling(index >= 2 ? index : 1);
 }
 
 // Soften shadows: restore bilinear filtering on the guest's depth/shadow maps
@@ -319,8 +321,9 @@ inline void SaveMonitor(int v) {
   SaveSetting("monitor", std::to_string(v));
 }
 
-// FidelityFX present-time effect: bilinear | cas | fsr | fsr2 | fsr3. Persisted
-// so the restart-required SDK cvar can be re-applied at launch in OnPreSetup.
+// FidelityFX present-time effect: bilinear | cas | fsr (FSR 1). The SDK also takes
+// fsr2 and fsr3, which don't work and are not offered. Persisted so the
+// restart-required SDK cvar can be re-applied at launch in OnPreSetup.
 inline std::string LoadFfxEffect(const std::string& fallback) {
   return LoadString("ffx_effect", fallback);
 }
@@ -338,6 +341,25 @@ inline double LoadFfxFsrSharpness(double fallback) {
 }
 inline void SaveFfxFsrSharpness(double v) {
   SaveSetting("ffx_fsr_sharpness", std::to_string(v));
+}
+
+// Sharpness as the overlay and the launcher show it: one value in percent for both
+// filters, saved in both keys. FSR's key counts the other way (stops of reduction,
+// 0 = sharpest .. 2 = softest), and FSR sharpens with CAS and its key whenever the
+// picture is not enlarged. A key that isn't saved counts as the SDK's default.
+inline constexpr int kDefaultFfxSharpness = 50;  // when a filter is picked for the first time
+inline bool HasFfxSharpness() {
+  const auto kv = LoadSettings();
+  return kv.count("ffx_cas_sharpness") && kv.count("ffx_fsr_sharpness");
+}
+inline int LoadFfxSharpnessPercent(const std::string& effect) {
+  const double v = effect == "cas" ? LoadFfxCasSharpness(0.0) : 1.0 - LoadFfxFsrSharpness(0.2) / 2.0;
+  return int(std::lround(std::min(1.0, std::max(0.0, v)) * 100.0));
+}
+inline void SaveFfxSharpnessPercent(int percent) {
+  percent = std::clamp(percent, 0, 100);
+  SaveFfxCasSharpness(percent / 100.0);
+  SaveFfxFsrSharpness((100 - percent) / 50.0);
 }
 
 // Color-grade post-process (SDK present_grade_* cvars). Hot-reloadable, but

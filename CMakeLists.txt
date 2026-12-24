@@ -538,18 +538,15 @@ target_link_libraries(nhllegacy PRIVATE winhttp)
 # timeBeginPeriod (shared/performance/cpu_affinity.cpp).
 target_link_libraries(nhllegacy PRIVATE winmm)
 
-# The VP6 movie bridge (shared/media/vp6_bridge.cpp) runs ffmpeg.exe from beside the game;
-# without it the guest's own decoder draws the EA stinger, matchup intro and replay
-# wipes as green blocks. Releases bundle it (tools/release/package_online.ps1); copy it into
-# dev/test builds too when tools/release/fetch_ffmpeg.ps1 has fetched it.
-set(NHL_FFMPEG_EXE "${CMAKE_SOURCE_DIR}/tools/release/vendor/ffmpeg/ffmpeg.exe")
-if(EXISTS "${NHL_FFMPEG_EXE}")
-    add_custom_command(TARGET nhllegacy POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${NHL_FFMPEG_EXE}"
-                "$<TARGET_FILE_DIR:nhllegacy>")
-else()
-    message(STATUS "ffmpeg.exe not fetched (tools/release/fetch_ffmpeg.ps1): VP6 movies use the guest decoder")
+# The movies' VP6 decoder (shared/media/vp6_bridge.cpp): the SDK's libavcodec, linked directly because
+# rexruntime.dll does not export it. The SDK does not install FFmpeg's headers; only that file sees them.
+if(TARGET rex::libavcodec)
+    target_link_libraries(nhllegacy PRIVATE rex::libavcodec rex::libavutil)
+else()  # SDK built from its source tree (REXSDK_DIR)
+    target_link_libraries(nhllegacy PRIVATE libavcodec libavutil)
 endif()
+set_source_files_properties(shared/media/vp6_bridge.cpp PROPERTIES INCLUDE_DIRECTORIES
+    "${CMAKE_SOURCE_DIR}/third_party/rexglue-sdk/thirdparty/FFmpeg")
 
 if(WIN32)
     enable_language(RC)

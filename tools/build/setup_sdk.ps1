@@ -149,7 +149,11 @@ $patches = @($patch, (Join-Path $repo "tools\sdk\rexglue-codegen-bcctr-tail-fix.
              (Join-Path $repo "tools\sdk\rexglue-vk-resolution-scale-1-5x.patch"),
              (Join-Path $repo "tools\sdk\rexglue-rosetta-vdswap-scalar-zero.patch"),
              (Join-Path $repo "tools\sdk\rexglue-rt-cheaper-passes.patch"),
-             (Join-Path $repo "tools\sdk\rexglue-title-media-hooks.patch"))
+             (Join-Path $repo "tools\sdk\rexglue-title-media-hooks.patch"),
+             # Renderer work: driver pipeline cache with boot replay and seed, present mode
+             # from the V-Sync setting, one paint per game frame, 3x render scale,
+             # complete GPU traces, VP6 decoding through libavcodec.
+             (Join-Path $repo "tools\sdk\rexglue-lc-renderer.patch"))
 # The patches stack on the same files, so they can't be checked one by one
 # against a partly patched tree. Build the patched tree in a scratch index (the
 # real index stays at the pin) and write only the files that differ from it: a

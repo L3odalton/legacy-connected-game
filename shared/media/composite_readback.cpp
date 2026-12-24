@@ -80,10 +80,10 @@
 #include <rex/types.h>
 
 #include "generated/default/nhllegacy_init.h"
+#include "shared/renderer/core/sync_shaders.h"
 
 REXCVAR_DECLARE(std::string, readback_resolve);
 REXCVAR_DECLARE(bool, readback_resolve_ignore_size_gate);
-REXCVAR_DECLARE(bool, async_shader_compilation);
 
 REX_EXTERN(__imp__sub_836A2F28);  // composite target texture cache (r4: descriptor)
 REX_EXTERN(__imp__sub_836214A8);  // composite step 2: resolve into the TargetTexture
@@ -98,7 +98,7 @@ constexpr auto kWatchdog = std::chrono::seconds(5);
 std::mutex g_mutex;
 bool g_forced = false;       // readback_resolve is "full" because of us
 bool g_gate = false;         // readback_resolve_ignore_size_gate is on because of us
-bool g_sync = false;         // async_shader_compilation is off because of us
+bool g_sync = false;         // we hold nhl::sync_shaders
 uint64_t g_sync_count = 0;
 std::string g_previous;      // value to put back
 Clock::time_point g_deadline;
@@ -132,7 +132,7 @@ bool SyncShaders() {
 void RestoreLocked(const char* why) {
   if (g_sync) {
     g_sync = false;
-    REXCVAR_SET(async_shader_compilation, true);
+    nhl::sync_shaders::Release();
   }
   if (g_gate) {
     g_gate = false;
@@ -200,9 +200,9 @@ void ForceSyncShaders() {
   if (!Enabled() || !SyncShaders()) return;
   std::lock_guard lock(g_mutex);
   g_deadline = Clock::now() + kWatchdog;
-  if (g_sync || !REXCVAR_GET(async_shader_compilation)) return;
+  if (g_sync) return;
   g_sync = true;
-  REXCVAR_SET(async_shader_compilation, false);
+  nhl::sync_shaders::Force();
   if (++g_sync_count <= 4) {
     REXLOG_INFO("[composite-readback] composite #{}: shaders compile before its draws", g_sync_count);
   }

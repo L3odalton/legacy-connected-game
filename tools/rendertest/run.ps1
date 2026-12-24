@@ -28,6 +28,8 @@ if ($FreshCache) { $bench.FreshCache = $true }
 if ($Perf) {
     $vars += "NHL_FRAME_CSV=$(Join-Path $out 'frames.csv')"
     $bench.FpsCap = -1
+    # V-Sync would hold the run at the refresh rate and hide the frame times being measured.
+    $vars += "NHL_VK_NO_VSYNC=1"
 } else {
     $bench.FpsCap = 60
     $bench.PadMoves = Join-Path $PSScriptRoot "ref_pad.txt"
