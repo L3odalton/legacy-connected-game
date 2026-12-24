@@ -388,4 +388,48 @@ inline void SaveGradeTint(double v) { SaveSetting("grade_tint", std::to_string(v
 inline double LoadGradeTonemap(double f) { return LoadDouble("grade_tonemap", f); }
 inline void SaveGradeTonemap(double v) { SaveSetting("grade_tonemap", std::to_string(v)); }
 
+// Graphics preset: one choice that sets the settings below. Nothing is saved for the
+// preset itself; it shows as whatever the settings are, kPresetCustom for any mix.
+// The crowd, the hidden items and the texture filtering change live, the rest on restart.
+enum GraphicsPreset { kPresetDefault = 0, kPresetLow = 1, kPresetCustom = 2 };
+struct GraphicsPresetValues {
+  int render_resolution;  // LoadRenderResolutionIndex
+  const char* ffx_effect;
+  bool fxaa;
+  int shadow_softness;
+  int anisotropic;
+  int crowd;
+  uint32_t perf_hide;
+  int fps_cap;
+  bool operator==(const GraphicsPresetValues& o) const {
+    return render_resolution == o.render_resolution && std::string(ffx_effect) == o.ffx_effect &&
+           fxaa == o.fxaa && shadow_softness == o.shadow_softness && anisotropic == o.anisotropic &&
+           crowd == o.crowd && perf_hide == o.perf_hide && fps_cap == o.fps_cap;
+  }
+};
+inline constexpr GraphicsPresetValues kGraphicsPresets[] = {
+    {0, "bilinear", false, 0, 5, 0, 0, kDefaultFpsCap},
+    // Empty seats; no ice or glass reflections, camera flashes or particles
+    // (nhl::perf::kHide*); 2x filtering; the console's own frame rate.
+    {0, "bilinear", false, 0, 2, 1, 2 | 4 | 32 | 64, 0},
+};
+inline GraphicsPreset LoadGraphicsPreset() {
+  const std::string effect = LoadFfxEffect("bilinear");
+  const GraphicsPresetValues now = {LoadRenderResolutionIndex(), effect.c_str(), LoadFxaa(false),
+                                    LoadShadowSoftness(0), LoadAnisotropic(5), LoadCrowdMode(0),
+                                    LoadPerfHide(0), LoadFpsCap(kDefaultFpsCap)};
+  if (now == kGraphicsPresets[kPresetDefault]) return kPresetDefault;
+  return now == kGraphicsPresets[kPresetLow] ? kPresetLow : kPresetCustom;
+}
+inline void SaveGraphicsPreset(const GraphicsPresetValues& v) {
+  SaveRenderResolutionIndex(v.render_resolution);
+  SaveFfxEffect(v.ffx_effect);
+  SaveFxaa(v.fxaa);
+  SaveShadowSoftness(v.shadow_softness);
+  SaveAnisotropic(v.anisotropic);
+  SaveCrowdMode(v.crowd);
+  SavePerfHide(v.perf_hide);
+  SaveFpsCap(v.fps_cap);
+}
+
 }  // namespace nhl

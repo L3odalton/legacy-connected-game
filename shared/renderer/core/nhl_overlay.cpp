@@ -1347,18 +1347,46 @@ void NhlEnhancementsDialog::DrawGraphicsTab() {
     }
   }
   if (!full_settings_) DrawGeneralTab();
+  // The rows below that show a saved choice read it again after a preset was picked.
+  bool reload = false;
+  rinkside::Section("Graphics");
+  {
+    static const char* const kPresets[] = {"Default", "Low", "Custom"};
+    // The rows below (and the launcher) change the settings too: look again every second.
+    static int preset = nhl::kPresetCustom;
+    static double next_look = 0.0;
+    if (ImGui::GetTime() >= next_look) {
+      preset = nhl::LoadGraphicsPreset();
+      next_look = ImGui::GetTime() + 1.0;
+    }
+    RowBegin("Preset", nullptr, combo_w, true);
+    // "Custom" is only shown, never picked.
+    if (rinkside::Combo("##preset", &preset, kPresets, preset == nhl::kPresetCustom ? 3 : 2) &&
+        preset != nhl::kPresetCustom) {
+      const nhl::GraphicsPresetValues& v = nhl::kGraphicsPresets[preset];
+      nhl::SaveGraphicsPreset(v);
+      REXCVAR_SET(anisotropic_override, v.anisotropic);
+      REXCVAR_SET(shadow_softness, v.shadow_softness);
+      nhl::perf::SetCrowdMode(v.crowd);
+      nhl::perf::SetHidden((nhl::perf::GetHidden() & nhl::perf::kHideExtraOfficials) | v.perf_hide);
+      reload = true;
+    }
+    RowEnd();
+  }
   rinkside::Section("Frame rate");
   {
     static const int kCaps[] = {0, 60, 120, 144, 165, 240, -1};
     static const char* const kCapNames[] = {"Game default (30 / 60)", "60 fps", "120 fps",
                                             "144 fps", "165 fps", "240 fps", "Uncapped"};
-    static int cap_index = [] {
+    const auto saved_cap = [] {
       const int saved = nhl::LoadFpsCap(nhl::kDefaultFpsCap);
       for (int i = 0; i < int(std::size(kCaps)); ++i) {
         if (kCaps[i] == saved) return i;
       }
       return 0;
-    }();
+    };
+    static int cap_index = saved_cap();
+    if (reload) cap_index = saved_cap();
     RowBegin("Frame rate",
              "How many pictures per second the game draws. Higher feels smoother but works your PC "
              "harder. Game default is what the console did (30 or 60). With V-Sync on, the display's "
@@ -1475,6 +1503,7 @@ void NhlEnhancementsDialog::DrawGraphicsTab() {
     // supersampling, nhl_settings.h). Restart-required, so this shows the saved
     // choice, not what the running game uses.
     static int render = nhl::LoadRenderResolutionIndex();
+    if (reload) render = nhl::LoadRenderResolutionIndex();
     static const char* const kRenders[] = {"720p (console)", "1080p (sharper)",
                                            "1440p (needs a stronger GPU)",
                                            "2160p (sharpest, needs a very strong GPU)"};
@@ -1496,6 +1525,10 @@ void NhlEnhancementsDialog::DrawGraphicsTab() {
     static const char* const kEffectNames[] = {"Bilinear", "FSR 1", "CAS"};
     static std::string effect = nhl::LoadFfxEffect(/*fallback=*/"bilinear");
     static int sharpness = nhl::LoadFfxSharpnessPercent(effect);
+    if (reload) {
+      effect = nhl::LoadFfxEffect(/*fallback=*/"bilinear");
+      sharpness = nhl::LoadFfxSharpnessPercent(effect);
+    }
     int idx = -1;
     for (int i = 0; i < IM_ARRAYSIZE(kEffects); ++i) {
       if (effect == kEffects[i]) idx = i;
@@ -1559,6 +1592,7 @@ void NhlEnhancementsDialog::DrawGraphicsTab() {
   {
     static const char* const kAa[] = {"Off", "FXAA (smoother edges, softer HUD text)"};
     static int aa = nhl::LoadFxaa(/*fallback=*/false) ? 1 : 0;
+    if (reload) aa = nhl::LoadFxaa(/*fallback=*/false) ? 1 : 0;
     RowBegin("Anti-aliasing",
              "Smooths jagged, stair-step edges on players, sticks and rink lines. FXAA is light on "
              "the graphics card but makes the picture and HUD text a little softer.",
