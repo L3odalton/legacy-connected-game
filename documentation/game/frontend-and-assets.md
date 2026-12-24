@@ -81,9 +81,8 @@ resolution on both axes. PlayStation Options, Create and Guide use the same scal
 its origin and stores lossless pixels. Screen positions and input targets stay fixed.
 Xbox ABXY caps are rendered procedurally. The icon cache keys include the controller family.
 
-On Vulkan, the theme suspends standard FXAA during menu frames to preserve fine text.
-The renderer restores it when match loading or gameplay begins. The extreme preset
-and the saved graphics settings stay unchanged.
+Anti-aliasing works on the 3D scene only (`documentation/renderer.md`, key `fxaa`), so menu text
+is never filtered.
 
 Set `NHL_NATIVE_MENU_THEME=0` before starting the client to compare the original colors.
 The setting participates in the cache stamp. Close all clients before switching. A player mod that

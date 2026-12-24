@@ -174,8 +174,9 @@ inline void SaveShadowFilterLinear(bool v) {
 inline int LoadAnisotropic(int fallback) { return LoadInt("anisotropic", fallback, 0, 5); }
 inline void SaveAnisotropic(int v) { SaveSetting("anisotropic", std::to_string(v)); }
 
-// FXAA on the swap (SDK `swap_post_effect`): cheap edge smoothing for the 720p
-// render; softens HUD text a little, so off unless chosen. Restart-required.
+// Anti-aliasing of the 3D scene (SDK `scene_anti_aliasing`): SMAA in place of the
+// game's own filter; HUD and menus are never filtered. The key is from the time it
+// was FXAA over the whole picture. Restart-required.
 inline bool LoadFxaa(bool fallback) { return LoadBool("fxaa", fallback); }
 inline void SaveFxaa(bool v) { SaveSetting("fxaa", v ? "1" : "0"); }
 

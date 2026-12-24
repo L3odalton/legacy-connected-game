@@ -80,3 +80,4 @@ see each project for its full license text:
   - Tracy Profiler client - BSD 3-Clause - https://github.com/wolfpld/tracy
   - o1heap - MIT - https://github.com/pavel-kirienko/o1heap
   - utfcpp - Boost Software License 1.0 - https://github.com/nemtrif/utfcpp
+  - SMAA - MIT - https://github.com/iryoku/smaa

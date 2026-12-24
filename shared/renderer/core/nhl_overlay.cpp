@@ -1557,11 +1557,11 @@ void NhlEnhancementsDialog::DrawGraphicsTab() {
     RowEnd();
   }
   {
-    static const char* const kAa[] = {"Off", "FXAA (smoother edges, softer HUD text)"};
+    static const char* const kAa[] = {"Off", "SMAA"};
     static int aa = nhl::LoadFxaa(/*fallback=*/false) ? 1 : 0;
     RowBegin("Anti-aliasing",
-             "Smooths jagged, stair-step edges on players, sticks and rink lines. FXAA is light on "
-             "the graphics card but makes the picture and HUD text a little softer.",
+             "Smooths jagged, stair-step edges on players, sticks and rink lines. SMAA keeps the "
+             "picture sharper than the game's own filter. HUD and menu text are never filtered.",
              combo_w, true);
     if (rinkside::Combo("##aa", &aa, kAa, IM_ARRAYSIZE(kAa))) nhl::SaveFxaa(aa == 1);
     RowEnd();

@@ -74,7 +74,7 @@ set it before launching. Context for the probes is in [probes-and-diagnostics.md
 | `NHL_MENU_REPEAT` | `<n>`: frontend update and ION script steps per call while the RinkSide menu covers the native one (default 4, `1` off) | `shared/renderer/core/nhl_overlay.cpp`, `shared/diagnostics/menu_probe.cpp` |
 | `NHL_TITLE_PRELOAD` | `0`: the title waits for the player's START instead of taking it for controller 1 and loading the main menu behind the RinkSide title | `shared/input/menu_kbm.cpp` |
 | `NHL_MENU_SPEED` | `0`: restore notices, interactive Press Start and stock menu waits | `shared/frontend/branding_assets.cpp`, `shared/frontend/menu_speed_assets.inc` |
-| `NHL_NATIVE_MENU_THEME` | Set to `0` to disable the arena scene, matchup styling, menu recoloring, 2× selection art, 4× prompts and ticker, and Vulkan menu FXAA adjustment on the next launch. Enabled by default. | `shared/frontend/native_menu_theme.inc` |
+| `NHL_NATIVE_MENU_THEME` | Set to `0` to disable the arena scene, matchup styling, menu recoloring, 2× selection art, 4× prompts and ticker on the next launch. Enabled by default. | `shared/frontend/native_menu_theme.inc` |
 | `NHL_BRANDING_SKIP` | Comma list (e.g. `teamselect,autosave`): leave those archives unpatched | `shared/frontend/branding_assets.cpp` |
 | `NHL_BUTTON_ICONS` | `playstation` (or `ps`) / `xbox`: force the menus' button icons; unset, a connected Sony controller decides | `shared/input/ps_buttons.cpp` |
 | `NHL_PS_BUTTONS_DUMP` | `<dir>`: also write every button icon file served redrawn for a PlayStation controller there (`tools/e2e/ps_button_icons.ps1`) | `shared/input/ps_buttons.cpp` |
@@ -138,6 +138,8 @@ set it before launching. Context for the probes is in [probes-and-diagnostics.md
 | `NHL_VK_FULLSCREEN` | `0` windowed, `1` borderless, `2` fullscreen | `app.h` |
 | `NHL_VK_MONITOR` | Monitor index | `app.h` |
 | `NHL_VK_SS` | Internal-resolution supersampling scale (overrides the saved setting; cap 2); `1.5` = 1080p render (1.5x) | `app.h` |
+| `NHL_SCENE_AA` | Anti-aliasing of the 3D scene, overrides the saved setting: `smaa`, `game` (the game's filter, distances in host pixels), `original` (the game's filter untouched), `off`, `fxaa`, `fxaa_extreme` | `app.h` |
+| `NHL_SCENE_MIP_BIAS` | Mip bias of the 3D scene's textures, default `-0.5` at every render scale; `0` = as the game asks | `app.h` |
 | `NHL_VK_SS_ALLOW_UNSAFE` | Any: lift the 2x supersampling cap to 4 (developers only; >4 GB buffer fault) | `app.h` |
 | `NHL_VK_SHADOW_FILTER` | `1`/`t`/`T` on: bilinear shadow filtering (overrides saved setting) | `app.h` |
 | `NHL_VK_SHADOW_BLUR` | Extra depth blur passes 0-4 (overrides saved setting) | `app.h` |
@@ -320,6 +322,7 @@ See [../online/client-online.md](../online/client-online.md) and [../online/spec
 | Env var | Effect | File |
 |---|---|---|
 | `NHL_APT_TRACE` | `1`: log front-end ActionScript `trace()` lines as `[apt]` | `shared/frontend/apt_trace.cpp` |
+| `NHL_VP6_DUMP` | Folder: writes pictures 0 and 15 of every movie decoder, read back from guest memory, and logs the plane addresses of the first 8 | `shared/media/vp6_bridge.cpp` |
 | `NHL_VP6_BRIDGE` | Default on; `0` opts out of the host ffmpeg VP6 decode bridge (ffmpeg inherits only its stdout pipe and stderr; a movie whose ffmpeg run ends without a frame is not retried) | `shared/media/vp6_hooks.cpp`, `shared/media/vp6_bridge.cpp` |
 | `NHL_VP6_FFMPEG` | Path of `ffmpeg.exe` for the bridge (default `ffmpeg.exe` on PATH) | `shared/media/vp6_bridge.cpp` |
 | `NHL_VP6_LAST_OPEN_HOST` | Set internally (`SetEnvironmentVariableA`) to the host path of the last `.vp6` the guest opened | `shared/filesystem/loose_tree_device.cpp`, `shared/media/vp6_bridge.cpp` |

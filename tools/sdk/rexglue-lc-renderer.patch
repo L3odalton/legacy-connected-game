@@ -1,5 +1,5 @@
 diff --git a/include/rex/graphics/flags.h b/include/rex/graphics/flags.h
-index befd841e..6499da5a 100644
+index d3aebf07..386f9c8e 100644
 --- a/include/rex/graphics/flags.h
 +++ b/include/rex/graphics/flags.h
 @@ -15,6 +15,7 @@
@@ -11,7 +11,7 @@ index befd841e..6499da5a 100644
  REXCVAR_DECLARE(bool, half_pixel_offset);
  REXCVAR_DECLARE(bool, async_shader_compilation);
 diff --git a/include/rex/graphics/pipeline/shader/spirv_translator.h b/include/rex/graphics/pipeline/shader/spirv_translator.h
-index fc989a30..b6c17d06 100644
+index a4b8b7f3..5039739d 100644
 --- a/include/rex/graphics/pipeline/shader/spirv_translator.h
 +++ b/include/rex/graphics/pipeline/shader/spirv_translator.h
 @@ -403,6 +403,8 @@ class SpirvShaderTranslator : public ShaderTranslator {
@@ -24,18 +24,19 @@ index fc989a30..b6c17d06 100644
  
    SpirvShaderTranslator(const Features& features, bool native_2x_msaa_with_attachments,
 diff --git a/include/rex/graphics/vulkan/command_processor.h b/include/rex/graphics/vulkan/command_processor.h
-index e0018d5e..950d07d4 100644
+index 38213cbe..e90858c8 100644
 --- a/include/rex/graphics/vulkan/command_processor.h
 +++ b/include/rex/graphics/vulkan/command_processor.h
-@@ -39,6 +39,7 @@
+@@ -39,6 +39,8 @@
  #include <rex/hash.h>
  #include <rex/system/kernel_state.h>
  #include <rex/ui/vulkan/linked_type_descriptor_set_allocator.h>
++#include <rex/graphics/vulkan/scene_aa.h>
 +#include <rex/graphics/vulkan/temporal.h>
  #include <rex/ui/vulkan/presenter.h>
  #include <rex/ui/vulkan/provider.h>
  #include <rex/ui/vulkan/upload_buffer_pool.h>
-@@ -154,6 +155,27 @@ class VulkanCommandProcessor : public CommandProcessor {
+@@ -154,6 +156,34 @@ class VulkanCommandProcessor : public CommandProcessor {
      return deferred_command_buffer_;
    }
  
@@ -55,6 +56,13 @@ index e0018d5e..950d07d4 100644
 +  }
 +  VulkanTextureCache& texture_cache() { return *texture_cache_; }
 +  TemporalPass* temporal_pass() { return temporal_pass_.get(); }
++  // The pixel shader's constants, to be changed for a single draw: call it again to
++  // put them back.
++  uint32_t* PixelConstantsForOverride() {
++    current_constant_buffers_up_to_date_ &=
++        ~(UINT32_C(1) << SpirvShaderTranslator::kConstantBufferFloatPixel);
++    return &register_file_->values[XE_GPU_REG_SHADER_CONSTANT_256_X];
++  }
 +  // Waits for everything submitted before the submission that is open now.
 +  void AwaitPreviousSubmissions() {
 +    if (GetCurrentSubmission() > 1) CheckSubmissionFenceAndDeviceLoss(GetCurrentSubmission() - 1);
@@ -63,7 +71,7 @@ index e0018d5e..950d07d4 100644
    bool submission_open() const { return submission_open_; }
    uint64_t GetCurrentSubmission() const {
      return submission_completed_ + uint64_t(submissions_in_flight_fences_.size()) + 1;
-@@ -270,6 +292,21 @@ class VulkanCommandProcessor : public CommandProcessor {
+@@ -270,6 +300,21 @@ class VulkanCommandProcessor : public CommandProcessor {
    void IssueSwap(uint32_t frontbuffer_ptr, uint32_t frontbuffer_width,
                   uint32_t frontbuffer_height) override;
  
@@ -85,7 +93,7 @@ index e0018d5e..950d07d4 100644
    Shader* LoadShader(xenos::ShaderType shader_type, uint32_t guest_address,
                       const uint32_t* host_address, uint32_t dword_count) override;
  
-@@ -552,6 +589,7 @@ class VulkanCommandProcessor : public CommandProcessor {
+@@ -552,6 +597,7 @@ class VulkanCommandProcessor : public CommandProcessor {
    // Tracks whether any draw in the current frame used an async placeholder
    // graphics pipeline and may have produced incomplete output.
    bool frame_used_async_placeholder_pipeline_ = false;
@@ -93,32 +101,36 @@ index e0018d5e..950d07d4 100644
    // Guest frame index, since some transient resources can be reused across
    // submissions. Values updated in the beginning of a frame.
    uint64_t frame_current_ = 1;
-@@ -632,6 +670,8 @@ class VulkanCommandProcessor : public CommandProcessor {
+@@ -632,6 +678,9 @@ class VulkanCommandProcessor : public CommandProcessor {
  
    std::unique_ptr<VulkanTextureCache> texture_cache_;
  
 +  std::unique_ptr<TemporalPass> temporal_pass_;
++  std::unique_ptr<SceneAntiAliasing> scene_aa_;
 +
    VkDescriptorPool shared_memory_and_edram_descriptor_pool_ = VK_NULL_HANDLE;
    VkDescriptorSet shared_memory_and_edram_descriptor_set_;
  
 diff --git a/include/rex/graphics/vulkan/deferred_command_buffer.h b/include/rex/graphics/vulkan/deferred_command_buffer.h
-index 474c2f81..17f50422 100644
+index c15f8efb..f4ff5b63 100644
 --- a/include/rex/graphics/vulkan/deferred_command_buffer.h
 +++ b/include/rex/graphics/vulkan/deferred_command_buffer.h
-@@ -13,6 +13,8 @@
+@@ -12,7 +12,9 @@
+ 
  #include <cstddef>
  #include <cstdint>
- #include <cstring>
+-#include <cstring>
++#include <cstring>
 +#include <functional>
 +#include <memory>
  #include <mutex>
  #include <vector>
  
-@@ -393,6 +395,15 @@ class DeferredCommandBuffer {
+@@ -393,7 +395,16 @@ class DeferredCommandBuffer {
      args.query = query;
    }
  
+-  void CmdVkSetViewport(uint32_t first_viewport, uint32_t viewport_count,
 +  // Runs `function` when the commands are replayed, with the real command buffer,
 +  // for code that records on its own (upscaler libraries). It is released with
 +  // the stream's execution; a stream that is dropped leaks it.
@@ -128,9 +140,10 @@ index 474c2f81..17f50422 100644
 +    args.function = new std::function<void(VkCommandBuffer)>(std::move(function));
 +  }
 +
-   void CmdVkSetViewport(uint32_t first_viewport, uint32_t viewport_count,
++  void CmdVkSetViewport(uint32_t first_viewport, uint32_t viewport_count,
                          const VkViewport* viewports) {
      const size_t header_size = rex::align(sizeof(ArgsVkSetViewport), alignof(VkViewport));
+     uint8_t* args_ptr = reinterpret_cast<uint8_t*>(
 @@ -437,6 +448,7 @@ class DeferredCommandBuffer {
      kVkSetViewport,
      kVkWriteTimestamp,
@@ -139,17 +152,19 @@ index 474c2f81..17f50422 100644
    };
  
    struct CommandHeader {
-@@ -446,6 +458,10 @@ class DeferredCommandBuffer {
+@@ -446,7 +458,11 @@ class DeferredCommandBuffer {
    static constexpr size_t kCommandHeaderSizeElements =
        (sizeof(CommandHeader) + sizeof(uintmax_t) - 1) / sizeof(uintmax_t);
  
+-  struct ArgsVkBeginRenderPass {
 +  struct ArgsExternal {
 +    std::function<void(VkCommandBuffer)>* function;
 +  };
 +
-   struct ArgsVkBeginRenderPass {
++  struct ArgsVkBeginRenderPass {
      VkRenderPass render_pass;
      VkFramebuffer framebuffer;
+     VkRect2D render_area;
 diff --git a/include/rex/graphics/vulkan/frame_log.h b/include/rex/graphics/vulkan/frame_log.h
 new file mode 100644
 index 00000000..f78b43ee
@@ -356,7 +371,7 @@ index 7b938b97..6539a7ef 100644
    // Currently open shader storage path.
    std::filesystem::path shader_storage_cache_root_;
 diff --git a/include/rex/graphics/vulkan/render_target_cache.h b/include/rex/graphics/vulkan/render_target_cache.h
-index 0a59a048..57311226 100644
+index 8df70121..54d5f58c 100644
 --- a/include/rex/graphics/vulkan/render_target_cache.h
 +++ b/include/rex/graphics/vulkan/render_target_cache.h
 @@ -11,11 +11,15 @@
@@ -483,12 +498,114 @@ index 0a59a048..57311226 100644
    VkPipelineLayout dump_pipeline_layout_color_ = VK_NULL_HANDLE;
    VkPipelineLayout dump_pipeline_layout_depth_ = VK_NULL_HANDLE;
    // Compute pipelines for copying host render target contents to the EDRAM
+diff --git a/include/rex/graphics/vulkan/scene_aa.h b/include/rex/graphics/vulkan/scene_aa.h
+new file mode 100644
+index 00000000..75762a32
+--- /dev/null
++++ b/include/rex/graphics/vulkan/scene_aa.h
+@@ -0,0 +1,96 @@
++#pragma once
++// Anti-aliasing of the 3D scene, at the place where the game has its own.
++//
++// Behind its first post effect the game filters the scene with FXAA (the console
++// variant of 3.11): the one full-screen draw that reads the scene's texture three
++// times. HUD and menus are drawn later and never pass through here. TemporalPass
++// recognises that draw; this class says what is to become of it. The choice is the
++// cvar scene_anti_aliasing:
++//   original   the game's filter untouched. Its sample distances are guest pixels,
++//              so at 2x and 3x it blurs over 2 and 3 times as many real ones.
++//   game       the same filter with distances in real pixels; the original at 1x
++//   off        the filter passes the picture on as it is
++//   fxaa, fxaa_extreme, smaa   ours instead, the game's passes the result on
++
++#include <array>
++#include <cstdint>
++
++#include <rex/graphics/register_file.h>
++#include <rex/graphics/vulkan/texture_cache.h>
++#include <rex/ui/vulkan/api.h>
++
++namespace rex::graphics::vulkan {
++
++class VulkanCommandProcessor;
++
++class SceneAntiAliasing {
++ public:
++  enum class Method { kOriginal, kGame, kOff, kFxaa, kFxaaExtreme, kSmaa };
++
++  explicit SceneAntiAliasing(VulkanCommandProcessor& command_processor);
++  ~SceneAntiAliasing();
++
++  bool active() const { return method_ != Method::kOriginal; }
++
++  // Before the textures of the game's filter are requested. Changes the picture it
++  // is going to read, if the method is one of ours.
++  void BeforeGameFilter(const xenos::xe_gpu_texture_fetch_t& scene_fetch);
++
++  // The game's filter with other constants, for the time of its draw.
++  class ConstantsOverride {
++   public:
++    // Nothing happens without a command processor.
++    ConstantsOverride(VulkanCommandProcessor* command_processor, Method method, float scale_x,
++                      float scale_y);
++    ~ConstantsOverride();
++    ConstantsOverride(const ConstantsOverride&) = delete;
++    ConstantsOverride& operator=(const ConstantsOverride&) = delete;
++
++   private:
++    VulkanCommandProcessor* command_processor_;
++    std::array<uint32_t, 5 * 4> saved_ = {};
++  };
++  // What the game's filter has to do now: ours may have failed.
++  Method game_filter_method() const { return failed_ ? Method::kGame : method_; }
++
++ private:
++  struct Image {
++    VkImage image = VK_NULL_HANDLE;
++    VkImageView view = VK_NULL_HANDLE;
++    VkDeviceMemory memory = VK_NULL_HANDLE;
++  };
++  struct PushConstants {
++    float metrics[4];  // 1 / width, 1 / height, width, height
++    float luma_weights[4];
++  };
++  static constexpr uint32_t kDescriptorSetCount = 16;
++  static constexpr uint32_t kSampledCount = 5;
++  static constexpr uint32_t kBindingCount = kSampledCount + 3;
++
++  bool Run(const VulkanTextureCache::HostTexture& scene);
++  bool EnsurePipelines();
++  bool EnsureImages(uint32_t width, uint32_t height);
++  bool CreateImage(VkFormat format, uint32_t width, uint32_t height, Image& image);
++  void DestroyImage(Image& image);
++
++  VulkanCommandProcessor& command_processor_;
++  Method method_ = Method::kOriginal;
++  bool failed_ = false;
++
++  uint32_t width_ = 0, height_ = 0;
++  Image edges_, weights_, result_, area_, search_;
++  VkBuffer tables_buffer_ = VK_NULL_HANDLE;
++  VkDeviceMemory tables_memory_ = VK_NULL_HANDLE;
++  bool tables_uploaded_ = false;
++
++  VkSampler sampler_ = VK_NULL_HANDLE;
++  VkDescriptorSetLayout set_layout_ = VK_NULL_HANDLE;
++  VkPipelineLayout pipeline_layout_ = VK_NULL_HANDLE;
++  std::array<VkPipeline, 3> pipelines_ = {};
++  uint32_t pipeline_count_ = 0;
++  VkDescriptorPool descriptor_pool_ = VK_NULL_HANDLE;
++  std::array<VkDescriptorSet, kDescriptorSetCount> descriptor_sets_ = {};
++  uint32_t descriptor_set_next_ = 0;
++};
++
++}  // namespace rex::graphics::vulkan
 diff --git a/include/rex/graphics/vulkan/temporal.h b/include/rex/graphics/vulkan/temporal.h
 new file mode 100644
-index 00000000..ccd0556e
+index 00000000..cc388407
 --- /dev/null
 +++ b/include/rex/graphics/vulkan/temporal.h
-@@ -0,0 +1,221 @@
+@@ -0,0 +1,227 @@
 +#pragma once
 +// Temporal anti-aliasing of the 3D scene, before the game's post effects and HUD.
 +//
@@ -568,6 +685,11 @@ index 00000000..ccd0556e
 +  ~TemporalPass();
 +
 +  bool active() const { return jitter_enabled_ || mode_ != Mode::kOff; }
++  // Follows the scene without a pass of its own, for IsGameFilterDraw.
++  void FollowScene() { follow_scene_ = true; }
++  // Is this the game's own anti-aliasing filter: behind the first post effect, the
++  // full-screen draw that reads the scene's texture three times?
++  bool IsGameFilterDraw(const RegisterFile& regs, uint32_t used_texture_mask) const;
 +
 +  // The mip bias for this draw's samplers, 0 outside of the main scene.
 +  float MipBias(const RegisterFile& regs) const {
@@ -638,6 +760,7 @@ index 00000000..ccd0556e
 +
 +  Mode mode_ = Mode::kOff;
 +  bool jitter_enabled_ = false;
++  bool follow_scene_ = false;
 +  uint32_t jitter_phases_ = 8;
 +  float mip_bias_ = 0.0f;
 +  uint32_t stage_ = 0;
@@ -711,7 +834,7 @@ index 00000000..ccd0556e
 +
 +}  // namespace rex::graphics::vulkan
 diff --git a/include/rex/graphics/vulkan/texture_cache.h b/include/rex/graphics/vulkan/texture_cache.h
-index 406b18a5..448309e5 100644
+index 89d5b741..0b1d6a73 100644
 --- a/include/rex/graphics/vulkan/texture_cache.h
 +++ b/include/rex/graphics/vulkan/texture_cache.h
 @@ -43,6 +43,7 @@ class VulkanTextureCache final : public TextureCache {
@@ -809,7 +932,7 @@ index 406b18a5..448309e5 100644
    std::pair<uint64_t, uint64_t> scaled_resolve_last_written_range_{0, 0};
  };
 diff --git a/include/rex/ui/presenter.h b/include/rex/ui/presenter.h
-index e38665f3..7f7551f2 100644
+index 69581ccb..5188b7e8 100644
 --- a/include/rex/ui/presenter.h
 +++ b/include/rex/ui/presenter.h
 @@ -13,6 +13,7 @@
@@ -978,7 +1101,7 @@ index e38665f3..7f7551f2 100644
    std::thread dxgi_ui_tick_thread_;
  #endif  // XE_PLATFORM
 diff --git a/include/rex/ui/vulkan/device.h b/include/rex/ui/vulkan/device.h
-index e8935bd8..f9c2bbb4 100644
+index a015870c..8420fb14 100644
 --- a/include/rex/ui/vulkan/device.h
 +++ b/include/rex/ui/vulkan/device.h
 @@ -60,6 +60,8 @@ class VulkanDevice {
@@ -990,19 +1113,30 @@ index e8935bd8..f9c2bbb4 100644
      uint32_t maxSamplerAllocationCount = 4000;
      uint32_t maxPerStageDescriptorSamplers = 16;
      uint32_t maxPerStageDescriptorStorageBuffers = 4;
-@@ -196,6 +198,8 @@ class VulkanDevice {
+@@ -195,7 +197,9 @@ class VulkanDevice {
+     // Has optional features not implied by this being true.
      bool ext_EXT_custom_border_color = false;
      // Has optional features not implied by this being true.
-     bool ext_EXT_robustness2 = false;
+-    bool ext_EXT_robustness2 = false;
++    bool ext_EXT_robustness2 = false;
 +    // Only when NHL_TAA_OBJECTS asks for it.
 +    bool ext_EXT_transform_feedback = false;
      // Has optional features not implied by this being true.
      bool ext_1_3_KHR_maintenance4 = false;  // #414
      // Has optional features not implied by this being true.
 diff --git a/include/rex/ui/vulkan/functions/device_1_0.inc b/include/rex/ui/vulkan/functions/device_1_0.inc
-index b3b5e135..db5cb0fc 100644
+index ce6af484..db5cb0fc 100644
 --- a/include/rex/ui/vulkan/functions/device_1_0.inc
 +++ b/include/rex/ui/vulkan/functions/device_1_0.inc
+@@ -11,7 +11,7 @@ XE_UI_VULKAN_FUNCTION(vkCmdBindIndexBuffer)
+ XE_UI_VULKAN_FUNCTION(vkCmdBindPipeline)
+ XE_UI_VULKAN_FUNCTION(vkCmdBindVertexBuffers)
+ XE_UI_VULKAN_FUNCTION(vkCmdClearAttachments)
+-XE_UI_VULKAN_FUNCTION(vkCmdBlitImage)
++XE_UI_VULKAN_FUNCTION(vkCmdBlitImage)
+ XE_UI_VULKAN_FUNCTION(vkCmdClearColorImage)
+ XE_UI_VULKAN_FUNCTION(vkCmdCopyBuffer)
+ XE_UI_VULKAN_FUNCTION(vkCmdCopyBufferToImage)
 @@ -21,6 +21,7 @@ XE_UI_VULKAN_FUNCTION(vkCmdDispatch)
  XE_UI_VULKAN_FUNCTION(vkCmdDraw)
  XE_UI_VULKAN_FUNCTION(vkCmdDrawIndexed)
@@ -1012,10 +1146,10 @@ index b3b5e135..db5cb0fc 100644
  XE_UI_VULKAN_FUNCTION(vkCmdEndQuery)
  XE_UI_VULKAN_FUNCTION(vkCmdPipelineBarrier)
 diff --git a/src/graphics/CMakeLists.txt b/src/graphics/CMakeLists.txt
-index 8e898b63..43b2f043 100644
+index 8e898b63..95ed58cc 100644
 --- a/src/graphics/CMakeLists.txt
 +++ b/src/graphics/CMakeLists.txt
-@@ -49,12 +49,14 @@ set(REXGRAPHICS_SPIRV_SOURCES
+@@ -49,12 +49,15 @@ set(REXGRAPHICS_SPIRV_SOURCES
  set(REXGRAPHICS_VULKAN_SOURCES
      vulkan/graphics_system.cpp
      vulkan/deferred_command_buffer.cpp
@@ -1024,13 +1158,14 @@ index 8e898b63..43b2f043 100644
      vulkan/pipeline_cache.cpp
      vulkan/primitive_processor.cpp
      vulkan/render_target_cache.cpp
++    vulkan/scene_aa.cpp
      vulkan/shader.cpp
      vulkan/shared_memory.cpp
 +    vulkan/temporal.cpp
      vulkan/texture_cache.cpp
  )
  
-@@ -138,6 +140,14 @@ if(REXGLUE_USE_VULKAN)
+@@ -138,6 +141,14 @@ if(REXGLUE_USE_VULKAN)
          OGLCompiler
      )
      target_compile_definitions(rexgraphics PUBLIC REX_HAS_VULKAN=1)
@@ -1046,7 +1181,7 @@ index 8e898b63..43b2f043 100644
  
  if(REXGLUE_USE_D3D12)
 diff --git a/src/graphics/command_processor.cpp b/src/graphics/command_processor.cpp
-index d68cfc64..57d19186 100644
+index a7a966f9..445f2e67 100644
 --- a/src/graphics/command_processor.cpp
 +++ b/src/graphics/command_processor.cpp
 @@ -39,6 +39,12 @@
@@ -1075,7 +1210,7 @@ index d68cfc64..57d19186 100644
          } else {
            rex::thread::Sleep(std::chrono::milliseconds(wait / 0x100));
 diff --git a/src/graphics/pipeline/shader/spirv_translator.cpp b/src/graphics/pipeline/shader/spirv_translator.cpp
-index 0b6acbfe..abf7d600 100644
+index ac626e58..a12b6539 100644
 --- a/src/graphics/pipeline/shader/spirv_translator.cpp
 +++ b/src/graphics/pipeline/shader/spirv_translator.cpp
 @@ -43,7 +43,8 @@ SpirvShaderTranslator::Features::Features(bool all)
@@ -1125,7 +1260,7 @@ index 0b6acbfe..abf7d600 100644
  }
  
 diff --git a/src/graphics/pipeline/texture/cache.cpp b/src/graphics/pipeline/texture/cache.cpp
-index 9dee01c8..fb8b85ff 100644
+index 34727ea2..3335a2df 100644
 --- a/src/graphics/pipeline/texture/cache.cpp
 +++ b/src/graphics/pipeline/texture/cache.cpp
 @@ -284,6 +284,17 @@ void TextureCache::CompletedSubmissionUpdated(uint64_t completed_submission_inde
@@ -1147,7 +1282,7 @@ index 9dee01c8..fb8b85ff 100644
      if (texture->last_usage_submission_index() > completed_submission_index) {
        break;
 diff --git a/src/graphics/vulkan/command_processor.cpp b/src/graphics/vulkan/command_processor.cpp
-index 4c96f98c..ccb031dd 100644
+index 16aace6b..eee7f966 100644
 --- a/src/graphics/vulkan/command_processor.cpp
 +++ b/src/graphics/vulkan/command_processor.cpp
 @@ -40,6 +40,7 @@
@@ -1204,24 +1339,27 @@ index 4c96f98c..ccb031dd 100644
    if (draw_resolution_scale_x > 1 || draw_resolution_scale_y > 1) {
      REXGPU_WARN(
          "Vulkan draw resolution scaling is experimental and may not affect all "
-@@ -1191,6 +1231,8 @@ bool VulkanCommandProcessor::SetupContext() {
+@@ -1191,6 +1231,10 @@ bool VulkanCommandProcessor::SetupContext() {
          "polygon modes will fall back to solid fill");
    }
  
 +  temporal_pass_ = std::make_unique<TemporalPass>(*this);
++  scene_aa_ = std::make_unique<SceneAntiAliasing>(*this);
++  if (scene_aa_->active()) temporal_pass_->FollowScene();
 +
    // Requires the transient descriptor set layouts.
    render_target_cache_ = std::make_unique<VulkanRenderTargetCache>(
        *register_file_, *memory_, trace_writer_, draw_resolution_scale_x, draw_resolution_scale_y,
-@@ -2134,6 +2176,7 @@ void VulkanCommandProcessor::ShutdownContext() {
+@@ -2134,6 +2178,8 @@ void VulkanCommandProcessor::ShutdownContext() {
    AwaitAllQueueOperationsCompletion();
    InvalidateAllVertexBufferResidency();
    ShutdownOcclusionQueryResources();
++  scene_aa_.reset();
 +  temporal_pass_.reset();
  
    const ui::vulkan::VulkanDevice* const vulkan_device = GetVulkanDevice();
    const ui::vulkan::VulkanDevice::Functions& dfn = vulkan_device->functions();
-@@ -2532,9 +2575,17 @@ void VulkanCommandProcessor::OnGammaRampPWLValueWritten() {
+@@ -2532,9 +2578,17 @@ void VulkanCommandProcessor::OnGammaRampPWLValueWritten() {
    gamma_ramp_pwl_current_frame_ = UINT32_MAX;
  }
  
@@ -1239,7 +1377,7 @@ index 4c96f98c..ccb031dd 100644
    vertex_buffers_in_sync_[0] = 0;
    vertex_buffers_in_sync_[1] = 0;
  
-@@ -2553,9 +2604,10 @@ void VulkanCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr, uint32_t frontb
+@@ -2553,9 +2607,10 @@ void VulkanCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr, uint32_t frontb
    }
  
    shmem_stats::NoteFrame();
@@ -1253,7 +1391,7 @@ index 4c96f98c..ccb031dd 100644
    if (skip_present_due_async_placeholder) {
      static const bool pipeline_log = [] {
        const char* e = std::getenv("REX_VK_PIPELINE_LOG");
-@@ -2572,6 +2624,7 @@ void VulkanCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr, uint32_t frontb
+@@ -2572,6 +2627,7 @@ void VulkanCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr, uint32_t frontb
            "usage in this frame");
      }
      EndSubmission(true);
@@ -1261,7 +1399,7 @@ index 4c96f98c..ccb031dd 100644
      return;
    }
  
-@@ -2679,7 +2732,7 @@ void VulkanCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr, uint32_t frontb
+@@ -2679,7 +2735,7 @@ void VulkanCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr, uint32_t frontb
    uint32_t display_width = std::max(uint32_t(1), uint32_t(video_mode.display_width));
    uint32_t display_height = std::max(uint32_t(1), uint32_t(video_mode.display_height));
  
@@ -1270,7 +1408,7 @@ index 4c96f98c..ccb031dd 100644
        guest_output_width, guest_output_height, display_width, display_height,
        [this, guest_output_width, guest_output_height, frontbuffer_format, swap_texture_view,
         swap_post_effect,
-@@ -3194,6 +3247,9 @@ void VulkanCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr, uint32_t frontb
+@@ -3194,6 +3250,9 @@ void VulkanCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr, uint32_t frontb
          EndSubmission(true);
          return true;
        });
@@ -1280,7 +1418,7 @@ index 4c96f98c..ccb031dd 100644
  
    // End the frame even if did not present for any reason (the image refresher
    // was not called), to prevent leaking per-frame resources.
-@@ -3848,6 +3904,25 @@ void VulkanCommandProcessor::BindExternalGraphicsPipeline(VkPipeline pipeline,
+@@ -3848,6 +3907,25 @@ void VulkanCommandProcessor::BindExternalGraphicsPipeline(VkPipeline pipeline,
    current_guest_graphics_pipeline_layout_ = VK_NULL_HANDLE;
  }
  
@@ -1306,7 +1444,7 @@ index 4c96f98c..ccb031dd 100644
  void VulkanCommandProcessor::BindExternalComputePipeline(VkPipeline pipeline) {
    if (current_external_compute_pipeline_ == pipeline) {
      return;
-@@ -4016,6 +4091,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, uint32_t
+@@ -4016,6 +4094,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, uint32_t
    // updates done previously must be performed again because the updates done
    // before the awaiting may be referencing objects destroyed by
    // CompletedSubmissionUpdated.
@@ -1314,15 +1452,22 @@ index 4c96f98c..ccb031dd 100644
    for (uint32_t i = 0; i < 2; ++i) {
      if (!BeginSubmission(true)) {
        return draw_fail("begin_submission");
-@@ -4149,6 +4225,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, uint32_t
+@@ -4149,6 +4228,14 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, uint32_t
    uint32_t used_texture_mask =
        vertex_shader->GetUsedTextureMaskAfterTranslation() |
        (pixel_shader != nullptr ? pixel_shader->GetUsedTextureMaskAfterTranslation() : 0);
 +  temporal_pass_->BeforeTextures(regs, used_texture_mask);
++  const bool game_filter =
++      scene_aa_->active() && temporal_pass_->IsGameFilterDraw(regs, used_texture_mask);
++  if (game_filter) scene_aa_->BeforeGameFilter(regs.GetTextureFetch(0));
++  const SceneAntiAliasing::ConstantsOverride game_filter_constants(
++      game_filter ? this : nullptr, scene_aa_->game_filter_method(),
++      ScaleAxisFactor(texture_cache_->draw_resolution_scale_x()),
++      ScaleAxisFactor(texture_cache_->draw_resolution_scale_y()));
    texture_cache_->RequestTextures(used_texture_mask);
  
    const VulkanPipelineCache::PipelineLayoutProvider* pipeline_layout_provider;
-@@ -4176,12 +4253,17 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, uint32_t
+@@ -4176,12 +4263,17 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, uint32_t
    // may happen between pipeline configuration and binding.
    pipeline_cache_->GetPipelineAndLayoutByHandle(pipeline_handle, pipeline, pipeline_layout_provider,
                                                  &pipeline_is_placeholder);
@@ -1342,7 +1487,7 @@ index 4c96f98c..ccb031dd 100644
    }
    if (current_guest_graphics_pipeline_ != pipeline) {
      deferred_command_buffer_.CmdVkBindPipeline(VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
-@@ -4247,6 +4329,13 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, uint32_t
+@@ -4247,6 +4339,13 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, uint32_t
        host_render_targets_used && render_target_cache_->depth_float24_convert_in_pixel_shader(),
        host_render_targets_used, pixel_shader && pixel_shader->writes_depth(), viewport_info);
  
@@ -1356,7 +1501,7 @@ index 4c96f98c..ccb031dd 100644
    // Update dynamic graphics pipeline state.
    UpdateDynamicState(viewport_info, primitive_polygonal, normalized_depth_control);
  
-@@ -4453,6 +4542,13 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, uint32_t
+@@ -4453,6 +4552,13 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, uint32_t
        render_target_cache_->last_update_framebuffer());
  
    // Draw.
@@ -1370,7 +1515,7 @@ index 4c96f98c..ccb031dd 100644
    if (primitive_processing_result.index_buffer_type ==
            PrimitiveProcessor::ProcessedIndexBufferType::kNone ||
        shader_32bit_index_dma) {
-@@ -4490,6 +4586,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, uint32_t
+@@ -4490,6 +4596,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, uint32_t
      deferred_command_buffer_.CmdVkDrawIndexed(primitive_processing_result.host_draw_vertex_count, 1,
                                                0, 0, 0);
    }
@@ -1378,7 +1523,7 @@ index 4c96f98c..ccb031dd 100644
    if (gpu_profiler.enabled()) {
      uint64_t pixel_hash = pixel_shader ? pixel_shader->ucode_data_hash() : 0;
      uint32_t depth_bits = (normalized_depth_control.value & 0x7) |
-@@ -4953,7 +5050,29 @@ bool VulkanCommandProcessor::IssueCopy_ReadbackResolvePath() {
+@@ -4953,7 +5060,29 @@ bool VulkanCommandProcessor::IssueCopy_ReadbackResolvePath() {
      }
  
      VkBuffer scaled_resolve_buffer = texture_cache_->scaled_resolve_buffer();
@@ -1409,7 +1554,7 @@ index 4c96f98c..ccb031dd 100644
        return true;
      }
  
-@@ -4999,8 +5118,8 @@ bool VulkanCommandProcessor::IssueCopy_ReadbackResolvePath() {
+@@ -4999,8 +5128,8 @@ bool VulkanCommandProcessor::IssueCopy_ReadbackResolvePath() {
  
      VkDescriptorBufferInfo buffer_infos[2] = {};
      buffer_infos[0].buffer = scaled_resolve_buffer;
@@ -1420,7 +1565,7 @@ index 4c96f98c..ccb031dd 100644
      buffer_infos[1].buffer = resolve_downscale_buffer_;
      buffer_infos[1].offset = 0;
      buffer_infos[1].range = written_length;
-@@ -5043,7 +5162,7 @@ bool VulkanCommandProcessor::IssueCopy_ReadbackResolvePath() {
+@@ -5043,7 +5172,7 @@ bool VulkanCommandProcessor::IssueCopy_ReadbackResolvePath() {
      constants.scale_y = StorageAxis(texture_cache_->draw_resolution_scale_y());
      constants.pixel_size_log2 = pixel_size_log2;
      constants.tile_count = tile_count;
@@ -1429,7 +1574,7 @@ index 4c96f98c..ccb031dd 100644
      constants.half_pixel_offset = (REXCVAR_GET(readback_resolve_half_pixel_offset) &&
                                     !three_halves &&
                                     (constants.scale_x > 1 || constants.scale_y > 1))
-@@ -5051,6 +5170,10 @@ bool VulkanCommandProcessor::IssueCopy_ReadbackResolvePath() {
+@@ -5051,6 +5180,10 @@ bool VulkanCommandProcessor::IssueCopy_ReadbackResolvePath() {
                                        : 0u;
      if (three_halves) {
        constants.half_pixel_offset = 2u;
@@ -1440,7 +1585,7 @@ index 4c96f98c..ccb031dd 100644
      }
      deferred_command_buffer_.CmdVkPushConstants(resolve_downscale_pipeline_layout_,
                                                  VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(constants),
-@@ -5560,13 +5683,31 @@ void VulkanCommandProcessor::CheckSubmissionFenceAndDeviceLoss(uint64_t await_su
+@@ -5560,13 +5693,31 @@ void VulkanCommandProcessor::CheckSubmissionFenceAndDeviceLoss(uint64_t await_su
      // defined by vkQueueSubmit additionally include in the first
      // synchronization scope all commands that occur earlier in submission
      // order."
@@ -1478,7 +1623,7 @@ index 4c96f98c..ccb031dd 100644
          device_lost_ = true;
        }
 diff --git a/src/graphics/vulkan/deferred_command_buffer.cpp b/src/graphics/vulkan/deferred_command_buffer.cpp
-index cbff15fb..e013ed16 100644
+index 079d0c87..1599af2f 100644
 --- a/src/graphics/vulkan/deferred_command_buffer.cpp
 +++ b/src/graphics/vulkan/deferred_command_buffer.cpp
 @@ -356,6 +356,12 @@ void DeferredCommandBuffer::ExecuteStream(const std::vector<uintmax_t>& command_
@@ -1496,10 +1641,10 @@ index cbff15fb..e013ed16 100644
              *const_cast<ArgsHoistSlot*>(reinterpret_cast<const ArgsHoistSlot*>(stream));
 diff --git a/src/graphics/vulkan/frame_log.cpp b/src/graphics/vulkan/frame_log.cpp
 new file mode 100644
-index 00000000..44454e78
+index 00000000..d21b4e9e
 --- /dev/null
 +++ b/src/graphics/vulkan/frame_log.cpp
-@@ -0,0 +1,114 @@
+@@ -0,0 +1,138 @@
 +#include <rex/graphics/vulkan/frame_log.h>
 +
 +#include <bit>
@@ -1581,6 +1726,30 @@ index 00000000..44454e78
 +                 uint32_t(tf.format), uint32_t(tf.size_2d.width) + 1,
 +                 uint32_t(tf.size_2d.height) + 1);
 +  }
++  // Per texture: mips, mag/min/mip filter (0 point, 1 linear, 2 base map or as is), aniso.
++  std::fprintf(s.file, " smp=");
++  for (uint32_t i = 0; i < xenos::kTextureFetchConstantCount; ++i) {
++    if (!(used_texture_mask & (1u << i))) continue;
++    const auto tf = regs.GetTextureFetch(i);
++    std::fprintf(s.file, "%u:%u-%u/%u%u%u/%u;", i, uint32_t(tf.mip_min_level),
++                 uint32_t(tf.mip_max_level), uint32_t(tf.mag_filter), uint32_t(tf.min_filter),
++                 uint32_t(tf.mip_filter), uint32_t(tf.aniso_filter));
++  }
++  // As the fetch constants are: for textures that look wrong.
++  static const bool raw = std::getenv("NHL_VK_FRAME_LOG_FETCH") != nullptr;
++  for (uint32_t i = 0; raw && i < xenos::kTextureFetchConstantCount; ++i) {
++    if (!(used_texture_mask & (1u << i))) continue;
++    const auto tf = regs.GetTextureFetch(i);
++    std::fprintf(s.file, " fetch%u=%08X,%08X,%08X,%08X,%08X,%08X", i, tf.dword_0, tf.dword_1,
++                 tf.dword_2, tf.dword_3, tf.dword_4, tf.dword_5);
++  }
++  // A full-screen pass: the constants of its filter.
++  if (index_count == 3 && uint32_t(surface.surface_pitch) == 1280) {
++    std::fprintf(s.file, " pc=");
++    for (uint32_t i = 0; i < 24; ++i) {
++      std::fprintf(s.file, "%g,", regs.Get<float>(XE_GPU_REG_SHADER_CONSTANT_256_X + i));
++    }
++  }
 +  std::fputc('\n', s.file);
 +}
 +
@@ -1615,7 +1784,7 @@ index 00000000..44454e78
 +
 +}  // namespace rex::graphics::vulkan::frame_log
 diff --git a/src/graphics/vulkan/pipeline_cache.cpp b/src/graphics/vulkan/pipeline_cache.cpp
-index 4f52f5a4..661d66d4 100644
+index fb65e152..40fca42d 100644
 --- a/src/graphics/vulkan/pipeline_cache.cpp
 +++ b/src/graphics/vulkan/pipeline_cache.cpp
 @@ -17,7 +17,8 @@
@@ -2835,7 +3004,7 @@ index 4f52f5a4..661d66d4 100644
 +  if (result != VK_SUCCESS || data.empty()) {
 +    REXGPU_WARN("[vk-pipeline] driver cache: failed to obtain the data ({})", int32_t(result));
 +    return;
-   }
++  }
 +
 +  PipelineCacheFileHeader file_header = {};
 +  file_header.magic = kPipelineCacheFileMagic;
@@ -2862,7 +3031,7 @@ index 4f52f5a4..661d66d4 100644
 +                rex::path_to_utf8(vk_pipeline_cache_path_));
 +    std::filesystem::remove(temporary_path, error);
 +    return;
-+  }
+   }
 +  vk_pipeline_cache_saved_size_ = data.size();
 +  REXGPU_INFO("[vk-pipeline] driver cache: saved {} KB in {:.0f} ms", data.size() >> 10,
 +              MillisecondsSince(save_start));
@@ -2947,7 +3116,7 @@ index 4f52f5a4..661d66d4 100644
  }
  
 diff --git a/src/graphics/vulkan/render_target_cache.cpp b/src/graphics/vulkan/render_target_cache.cpp
-index dedbde46..49228179 100644
+index e2918f87..f17f3d88 100644
 --- a/src/graphics/vulkan/render_target_cache.cpp
 +++ b/src/graphics/vulkan/render_target_cache.cpp
 @@ -14,9 +14,13 @@
@@ -3452,8 +3621,469 @@ index dedbde46..49228179 100644
    }
    // Null too, not to try again.
    direct_resolve_pipelines_.emplace(key, pipeline);
+diff --git a/src/graphics/vulkan/scene_aa.cpp b/src/graphics/vulkan/scene_aa.cpp
+new file mode 100644
+index 00000000..cd62cfd6
+--- /dev/null
++++ b/src/graphics/vulkan/scene_aa.cpp
+@@ -0,0 +1,455 @@
++#include <rex/graphics/vulkan/scene_aa.h>
++
++#include <bit>
++#include <cstring>
++#include <initializer_list>
++#include <string>
++#include <vector>
++
++#include <rex/cvar.h>
++#include <rex/graphics/vulkan/command_processor.h>
++#include <rex/logging.h>
++#include <rex/ui/vulkan/device.h>
++#include <rex/ui/vulkan/util.h>
++
++#include "smaa.h"
++
++REXCVAR_DEFINE_STRING(
++    scene_anti_aliasing, "original", "GPU",
++    "Anti-aliasing of the 3D scene, before the HUD: original, game, off, fxaa, fxaa_extreme, smaa");
++
++namespace rex::graphics::vulkan {
++
++namespace {
++
++constexpr char kHeader[] = R"(#version 450
++layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
++layout(set = 0, binding = 0) uniform sampler2D scene;
++layout(set = 0, binding = 1) uniform sampler2D edges;
++layout(set = 0, binding = 2) uniform sampler2D area;
++layout(set = 0, binding = 3) uniform sampler2D search;
++layout(set = 0, binding = 4) uniform sampler2D weights;
++layout(set = 0, binding = 5, rgba8) uniform writeonly image2D out_edges;
++layout(set = 0, binding = 6, rgba8) uniform writeonly image2D out_weights;
++layout(set = 0, binding = 7, rgba8) uniform writeonly image2D out_result;
++layout(push_constant) uniform Constants {
++  vec4 metrics;
++  vec4 luma;
++};
++#define SMAA_RT_METRICS metrics
++#define luma_weights luma.xyz
++)";
++
++// The filter of the swap (command_processor.cpp), here on the scene alone. The
++// luma is made of filtered colour: the scene's alpha is the game's.
++constexpr char kFxaa[] = R"(
++const float kDirReduceMul = 0.125;
++const float kDirReduceMin = 1.0 / 128.0;
++vec3 Color(vec2 uv) { return textureLod(scene, uv, 0.0).rgb; }
++float Luma(vec2 uv) { return dot(Color(uv), luma_weights); }
++void main() {
++  ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
++  if (any(greaterThanEqual(vec2(pixel), metrics.zw))) return;
++  vec2 texel = metrics.xy;
++  vec2 uv = (vec2(pixel) + 0.5) * texel;
++  vec4 middle = texelFetch(scene, pixel, 0);
++  float lumaM = dot(middle.rgb, luma_weights);
++  float lumaNW = Luma(uv + vec2(-texel.x, -texel.y));
++  float lumaNE = Luma(uv + vec2( texel.x, -texel.y));
++  float lumaSW = Luma(uv + vec2(-texel.x,  texel.y));
++  float lumaSE = Luma(uv + vec2( texel.x,  texel.y));
++  float lumaMin = min(lumaM, min(min(lumaNW, lumaNE), min(lumaSW, lumaSE)));
++  float lumaMax = max(lumaM, max(max(lumaNW, lumaNE), max(lumaSW, lumaSE)));
++  vec3 result = middle.rgb;
++  if (lumaMax - lumaMin >= max(kEdgeThresholdMin, lumaMax * kEdgeThreshold)) {
++    vec2 dir = vec2(-((lumaNW + lumaNE) - (lumaSW + lumaSE)), (lumaNW + lumaSW) - (lumaNE + lumaSE));
++    float dirReduce = max((lumaNW + lumaNE + lumaSW + lumaSE) * (0.25 * kDirReduceMul), kDirReduceMin);
++    float rcpDirMin = 1.0 / (min(abs(dir.x), abs(dir.y)) + dirReduce);
++    dir = clamp(dir * rcpDirMin, vec2(-kSpanMax), vec2(kSpanMax)) * texel;
++    vec3 rgbA = 0.5 * (Color(uv + dir * (1.0 / 3.0 - 0.5)) + Color(uv + dir * (2.0 / 3.0 - 0.5)));
++    vec3 rgbB = rgbA * 0.5 + 0.25 * (Color(uv + dir * -0.5) + Color(uv + dir * 0.5));
++    float lumaB = dot(rgbB, luma_weights);
++    result = (lumaB < lumaMin || lumaB > lumaMax) ? rgbA : rgbB;
++  }
++  imageStore(out_result, pixel, vec4(result, middle.a));
++}
++)";
++
++constexpr char kSmaaMain[] = R"(
++void main() {
++  ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
++  if (any(greaterThanEqual(vec2(pixel), metrics.zw))) return;
++  vec2 uv = (vec2(pixel) + 0.5) * metrics.xy;
++#if PASS == 0
++  vec4 offset[3];
++  SMAAEdgeDetectionVS(uv, offset);
++  imageStore(out_edges, pixel, vec4(SMAALumaEdgeDetectionPS(uv, offset, scene), 0.0, 0.0));
++#elif PASS == 1
++  vec4 offset[3];
++  vec2 position;
++  SMAABlendingWeightCalculationVS(uv, position, offset);
++  imageStore(out_weights, pixel,
++             SMAABlendingWeightCalculationPS(uv, position, offset, edges, area, search, vec4(0.0)));
++#else
++  vec4 offset;
++  SMAANeighborhoodBlendingVS(uv, offset);
++  imageStore(out_result, pixel, vec4(SMAANeighborhoodBlendingPS(uv, offset, scene, weights).rgb,
++                                     texelFetch(scene, pixel, 0).a));
++#endif
++}
++)";
++
++constexpr VkPipelineStageFlags kCompute = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
++constexpr VkPipelineStageFlags kTransfer = VK_PIPELINE_STAGE_TRANSFER_BIT;
++
++void Barrier(const ui::vulkan::VulkanDevice::Functions& dfn, VkCommandBuffer cb,
++             std::initializer_list<VkImage> images, VkPipelineStageFlags src_stage,
++             VkAccessFlags src_access, VkImageLayout old_layout, VkPipelineStageFlags dst_stage,
++             VkAccessFlags dst_access, VkImageLayout new_layout) {
++  std::array<VkImageMemoryBarrier, 4> barriers;
++  uint32_t count = 0;
++  for (VkImage image : images) {
++    if (image == VK_NULL_HANDLE) continue;
++    VkImageMemoryBarrier& b = barriers[count++];
++    b = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, nullptr, src_access, dst_access, old_layout,
++         new_layout, VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, image,
++         ui::vulkan::util::InitializeSubresourceRange()};
++  }
++  if (!count) return;
++  dfn.vkCmdPipelineBarrier(cb, src_stage, dst_stage, 0, 0, nullptr, 0, nullptr, count,
++                           barriers.data());
++}
++
++}  // namespace
++
++SceneAntiAliasing::SceneAntiAliasing(VulkanCommandProcessor& command_processor)
++    : command_processor_(command_processor) {
++  const std::string name = REXCVAR_GET(scene_anti_aliasing);
++  if (name == "game") method_ = Method::kGame;
++  if (name == "off") method_ = Method::kOff;
++  if (name == "fxaa") method_ = Method::kFxaa;
++  if (name == "fxaa_extreme") method_ = Method::kFxaaExtreme;
++  if (name == "smaa") method_ = Method::kSmaa;
++  REXGPU_INFO("[scene-aa] {}", name);
++}
++
++// The command processor waits for the GPU before it destroys this.
++SceneAntiAliasing::~SceneAntiAliasing() {
++  const auto* device = command_processor_.GetVulkanDevice();
++  const auto& dfn = device->functions();
++  for (Image* image : {&edges_, &weights_, &result_, &area_, &search_}) DestroyImage(*image);
++  ui::vulkan::util::DestroyAndNullHandle(dfn.vkDestroyBuffer, device->device(), tables_buffer_);
++  ui::vulkan::util::DestroyAndNullHandle(dfn.vkFreeMemory, device->device(), tables_memory_);
++  for (VkPipeline& pipeline : pipelines_) {
++    ui::vulkan::util::DestroyAndNullHandle(dfn.vkDestroyPipeline, device->device(), pipeline);
++  }
++  ui::vulkan::util::DestroyAndNullHandle(dfn.vkDestroyPipelineLayout, device->device(),
++                                         pipeline_layout_);
++  ui::vulkan::util::DestroyAndNullHandle(dfn.vkDestroyDescriptorPool, device->device(),
++                                         descriptor_pool_);
++  ui::vulkan::util::DestroyAndNullHandle(dfn.vkDestroyDescriptorSetLayout, device->device(),
++                                         set_layout_);
++  ui::vulkan::util::DestroyAndNullHandle(dfn.vkDestroySampler, device->device(), sampler_);
++}
++
++// c0 = distances of the first two samples along the edge, c1 = those of the outer
++// two, c4.x = the smallest contrast that is filtered at all.
++SceneAntiAliasing::ConstantsOverride::ConstantsOverride(VulkanCommandProcessor* command_processor,
++                                                        Method method, float scale_x,
++                                                        float scale_y)
++    : command_processor_(command_processor) {
++  if (!command_processor_) return;
++  uint32_t* c = command_processor_->PixelConstantsForOverride();
++  std::memcpy(saved_.data(), c, sizeof(saved_));
++  if (method == Method::kGame) {
++    for (uint32_t i = 0; i < 8; ++i) {
++      c[i] = std::bit_cast<uint32_t>(std::bit_cast<float>(c[i]) / (i & 1 ? scale_y : scale_x));
++    }
++  } else {
++    c[4 * 4] = std::bit_cast<uint32_t>(1000.0f);
++  }
++}
++
++SceneAntiAliasing::ConstantsOverride::~ConstantsOverride() {
++  if (command_processor_) {
++    std::memcpy(command_processor_->PixelConstantsForOverride(), saved_.data(), sizeof(saved_));
++  }
++}
++
++void SceneAntiAliasing::BeforeGameFilter(const xenos::xe_gpu_texture_fetch_t& scene_fetch) {
++  if (failed_ || method_ < Method::kFxaa) return;
++  VulkanTextureCache::HostTexture scene;
++  if (!command_processor_.texture_cache().RequestHostTexture(scene_fetch, scene) || !Run(scene)) {
++    failed_ = true;
++    REXGPU_ERROR("[scene-aa] switched off after an error, the game's own filter stays");
++  }
++}
++
++bool SceneAntiAliasing::CreateImage(VkFormat format, uint32_t width, uint32_t height,
++                                    Image& image) {
++  const auto* device = command_processor_.GetVulkanDevice();
++  VkImageCreateInfo info = {};
++  info.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
++  info.imageType = VK_IMAGE_TYPE_2D;
++  info.format = format;
++  info.extent = {width, height, 1};
++  info.mipLevels = 1;
++  info.arrayLayers = 1;
++  info.samples = VK_SAMPLE_COUNT_1_BIT;
++  info.tiling = VK_IMAGE_TILING_OPTIMAL;
++  info.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
++               VK_IMAGE_USAGE_TRANSFER_DST_BIT;
++  if (format == VK_FORMAT_R8G8B8A8_UNORM) info.usage |= VK_IMAGE_USAGE_STORAGE_BIT;
++  if (!ui::vulkan::util::CreateDedicatedAllocationImage(
++          device, info, ui::vulkan::util::MemoryPurpose::kDeviceLocal, image.image, image.memory)) {
++    return false;
++  }
++  VkImageViewCreateInfo view = {};
++  view.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
++  view.image = image.image;
++  view.viewType = VK_IMAGE_VIEW_TYPE_2D;
++  view.format = format;
++  view.subresourceRange = ui::vulkan::util::InitializeSubresourceRange();
++  return device->functions().vkCreateImageView(device->device(), &view, nullptr, &image.view) ==
++         VK_SUCCESS;
++}
++
++void SceneAntiAliasing::DestroyImage(Image& image) {
++  const auto* device = command_processor_.GetVulkanDevice();
++  const auto& dfn = device->functions();
++  ui::vulkan::util::DestroyAndNullHandle(dfn.vkDestroyImageView, device->device(), image.view);
++  ui::vulkan::util::DestroyAndNullHandle(dfn.vkDestroyImage, device->device(), image.image);
++  ui::vulkan::util::DestroyAndNullHandle(dfn.vkFreeMemory, device->device(), image.memory);
++}
++
++bool SceneAntiAliasing::EnsurePipelines() {
++  if (pipeline_count_) return true;
++  const auto* device = command_processor_.GetVulkanDevice();
++  const auto& dfn = device->functions();
++
++  VkSamplerCreateInfo sampler_info = {};
++  sampler_info.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
++  sampler_info.magFilter = sampler_info.minFilter = VK_FILTER_LINEAR;
++  sampler_info.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
++  sampler_info.addressModeU = sampler_info.addressModeV = sampler_info.addressModeW =
++      VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
++  if (dfn.vkCreateSampler(device->device(), &sampler_info, nullptr, &sampler_) != VK_SUCCESS) {
++    return false;
++  }
++
++  std::array<VkDescriptorSetLayoutBinding, kBindingCount> bindings = {};
++  for (uint32_t i = 0; i < kBindingCount; ++i) {
++    bindings[i].binding = i;
++    bindings[i].descriptorType = i < kSampledCount ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER
++                                                   : VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
++    bindings[i].descriptorCount = 1;
++    bindings[i].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
++  }
++  VkDescriptorSetLayoutCreateInfo set_info = {};
++  set_info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
++  set_info.bindingCount = kBindingCount;
++  set_info.pBindings = bindings.data();
++  if (dfn.vkCreateDescriptorSetLayout(device->device(), &set_info, nullptr, &set_layout_) !=
++      VK_SUCCESS) {
++    return false;
++  }
++  const VkPushConstantRange range = {VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(PushConstants)};
++  VkPipelineLayoutCreateInfo layout_info = {};
++  layout_info.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
++  layout_info.setLayoutCount = 1;
++  layout_info.pSetLayouts = &set_layout_;
++  layout_info.pushConstantRangeCount = 1;
++  layout_info.pPushConstantRanges = &range;
++  if (dfn.vkCreatePipelineLayout(device->device(), &layout_info, nullptr, &pipeline_layout_) !=
++      VK_SUCCESS) {
++    return false;
++  }
++  const std::array<VkDescriptorPoolSize, 2> sizes = {{
++      {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kSampledCount * kDescriptorSetCount},
++      {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, (kBindingCount - kSampledCount) * kDescriptorSetCount},
++  }};
++  VkDescriptorPoolCreateInfo pool_info = {};
++  pool_info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
++  pool_info.maxSets = kDescriptorSetCount;
++  pool_info.poolSizeCount = uint32_t(sizes.size());
++  pool_info.pPoolSizes = sizes.data();
++  if (dfn.vkCreateDescriptorPool(device->device(), &pool_info, nullptr, &descriptor_pool_) !=
++      VK_SUCCESS) {
++    return false;
++  }
++  std::array<VkDescriptorSetLayout, kDescriptorSetCount> layouts;
++  layouts.fill(set_layout_);
++  VkDescriptorSetAllocateInfo allocate_info = {};
++  allocate_info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
++  allocate_info.descriptorPool = descriptor_pool_;
++  allocate_info.descriptorSetCount = kDescriptorSetCount;
++  allocate_info.pSetLayouts = layouts.data();
++  if (dfn.vkAllocateDescriptorSets(device->device(), &allocate_info, descriptor_sets_.data()) !=
++      VK_SUCCESS) {
++    return false;
++  }
++
++  const uint32_t count = method_ == Method::kSmaa ? 3 : 1;
++  for (uint32_t i = 0; i < count; ++i) {
++    std::string source = kHeader;
++    if (method_ == Method::kSmaa) {
++      source += smaa::kSource;
++      source += "#define PASS " + std::to_string(i) + "\n";
++      source += kSmaaMain;
++    } else {
++      source += method_ == Method::kFxaaExtreme
++                    ? "const float kEdgeThreshold = 0.063, kEdgeThresholdMin = 0.0312, kSpanMax = 12.0;"
++                    : "const float kEdgeThreshold = 0.166, kEdgeThresholdMin = 0.0833, kSpanMax = 8.0;";
++      source += kFxaa;
++    }
++    std::vector<uint32_t> spirv;
++    std::string error;
++    if (!command_processor_.CompileGlslToSpirv(VK_SHADER_STAGE_COMPUTE_BIT, source, spirv, error)) {
++      REXGPU_ERROR("[scene-aa] shader: {}", error);
++      return false;
++    }
++    pipelines_[i] = ui::vulkan::util::CreateComputePipeline(
++        device, pipeline_layout_, spirv.data(), spirv.size() * sizeof(uint32_t));
++    if (pipelines_[i] == VK_NULL_HANDLE) return false;
++  }
++  pipeline_count_ = count;
++  return true;
++}
++
++bool SceneAntiAliasing::EnsureImages(uint32_t width, uint32_t height) {
++  // The render scale is fixed when the game starts, and so is the scene's size.
++  if (width_) return width_ == width && height_ == height;
++  if (!CreateImage(VK_FORMAT_R8G8B8A8_UNORM, width, height, result_)) return false;
++  if (method_ == Method::kSmaa) {
++    if (!CreateImage(VK_FORMAT_R8G8B8A8_UNORM, width, height, edges_) ||
++        !CreateImage(VK_FORMAT_R8G8B8A8_UNORM, width, height, weights_) ||
++        !CreateImage(VK_FORMAT_R8G8_UNORM, smaa::kAreaWidth, smaa::kAreaHeight, area_) ||
++        !CreateImage(VK_FORMAT_R8_UNORM, smaa::kSearchWidth, smaa::kSearchHeight, search_)) {
++      return false;
++    }
++    const auto* device = command_processor_.GetVulkanDevice();
++    const auto& dfn = device->functions();
++    if (!ui::vulkan::util::CreateDedicatedAllocationBuffer(
++            device, sizeof(smaa::kArea) + sizeof(smaa::kSearch), VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
++            ui::vulkan::util::MemoryPurpose::kUpload, tables_buffer_, tables_memory_)) {
++      return false;
++    }
++    void* mapping;
++    if (dfn.vkMapMemory(device->device(), tables_memory_, 0, VK_WHOLE_SIZE, 0, &mapping) !=
++        VK_SUCCESS) {
++      return false;
++    }
++    std::memcpy(mapping, smaa::kArea, sizeof(smaa::kArea));
++    std::memcpy(static_cast<uint8_t*>(mapping) + sizeof(smaa::kArea), smaa::kSearch,
++                sizeof(smaa::kSearch));
++    const VkMappedMemoryRange flush = {VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE, nullptr,
++                                       tables_memory_, 0, VK_WHOLE_SIZE};
++    dfn.vkFlushMappedMemoryRanges(device->device(), 1, &flush);
++    dfn.vkUnmapMemory(device->device(), tables_memory_);
++  }
++  width_ = width;
++  height_ = height;
++  return true;
++}
++
++bool SceneAntiAliasing::Run(const VulkanTextureCache::HostTexture& scene) {
++  if (!EnsurePipelines() || !EnsureImages(scene.width, scene.height)) return false;
++
++  // More sets than frames can be in flight.
++  const VkDescriptorSet set = descriptor_sets_[descriptor_set_next_];
++  descriptor_set_next_ = (descriptor_set_next_ + 1) % kDescriptorSetCount;
++  const std::array<VkImageView, kBindingCount> views = {scene.view,     edges_.view, area_.view,
++                                                        search_.view,   weights_.view, edges_.view,
++                                                        weights_.view, result_.view};
++  std::array<VkDescriptorImageInfo, kBindingCount> image_infos;
++  std::array<VkWriteDescriptorSet, kBindingCount> writes;
++  uint32_t write_count = 0;
++  for (uint32_t i = 0; i < kBindingCount; ++i) {
++    if (views[i] == VK_NULL_HANDLE) continue;  // FXAA's shader does not name it
++    const bool read_only = i == 0 || i == 2 || i == 3;
++    image_infos[i] = {i < kSampledCount ? sampler_ : VK_NULL_HANDLE, views[i],
++                      read_only ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
++                                : VK_IMAGE_LAYOUT_GENERAL};
++    VkWriteDescriptorSet& write = writes[write_count++];
++    write = {};
++    write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
++    write.dstSet = set;
++    write.dstBinding = i;
++    write.descriptorCount = 1;
++    write.descriptorType = i < kSampledCount ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER
++                                             : VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
++    write.pImageInfo = &image_infos[i];
++  }
++  const auto* device = command_processor_.GetVulkanDevice();
++  device->functions().vkUpdateDescriptorSets(device->device(), write_count, writes.data(), 0,
++                                             nullptr);
++
++  const float width = float(width_), height = float(height_);
++  PushConstants constants = {{1.0f / width, 1.0f / height, width, height}, {}};
++  const bool smaa = method_ == Method::kSmaa;
++  constants.luma_weights[0] = smaa ? 0.2126f : 0.299f;
++  constants.luma_weights[1] = smaa ? 0.7152f : 0.587f;
++  constants.luma_weights[2] = smaa ? 0.0722f : 0.114f;
++  if (scene.swap_red_blue) std::swap(constants.luma_weights[0], constants.luma_weights[2]);
++
++  const bool upload = smaa && !tables_uploaded_;
++  tables_uploaded_ |= upload;
++  command_processor_.SubmitBarriers(true);
++  command_processor_.RecordExternalCompute([this, device, set, constants, upload,
++                                            scene_image = scene.image](VkCommandBuffer cb) {
++    const auto& dfn = device->functions();
++    if (upload) {
++      Barrier(dfn, cb, {area_.image, search_.image}, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, 0,
++              VK_IMAGE_LAYOUT_UNDEFINED, kTransfer, VK_ACCESS_TRANSFER_WRITE_BIT,
++              VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
++      VkBufferImageCopy copy = {};
++      copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
++      copy.imageExtent = {smaa::kAreaWidth, smaa::kAreaHeight, 1};
++      dfn.vkCmdCopyBufferToImage(cb, tables_buffer_, area_.image,
++                                 VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
++      copy.bufferOffset = sizeof(smaa::kArea);
++      copy.imageExtent = {smaa::kSearchWidth, smaa::kSearchHeight, 1};
++      dfn.vkCmdCopyBufferToImage(cb, tables_buffer_, search_.image,
++                                 VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
++      Barrier(dfn, cb, {area_.image, search_.image}, kTransfer, VK_ACCESS_TRANSFER_WRITE_BIT,
++              VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, kCompute, VK_ACCESS_SHADER_READ_BIT,
++              VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
++    }
++    // Nothing in them is needed any more: every pixel is written again.
++    Barrier(dfn, cb, {edges_.image, weights_.image, result_.image}, kCompute | kTransfer,
++            VK_ACCESS_SHADER_WRITE_BIT, VK_IMAGE_LAYOUT_UNDEFINED, kCompute,
++            VK_ACCESS_SHADER_WRITE_BIT, VK_IMAGE_LAYOUT_GENERAL);
++    dfn.vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline_layout_, 0, 1, &set, 0,
++                                nullptr);
++    dfn.vkCmdPushConstants(cb, pipeline_layout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(constants),
++                           &constants);
++    for (uint32_t i = 0; i < pipeline_count_; ++i) {
++      if (i) {
++        Barrier(dfn, cb, {i == 1 ? edges_.image : weights_.image}, kCompute,
++                VK_ACCESS_SHADER_WRITE_BIT, VK_IMAGE_LAYOUT_GENERAL, kCompute,
++                VK_ACCESS_SHADER_READ_BIT, VK_IMAGE_LAYOUT_GENERAL);
++      }
++      dfn.vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, pipelines_[i]);
++      dfn.vkCmdDispatch(cb, (width_ + 7) / 8, (height_ + 7) / 8, 1);
++    }
++    Barrier(dfn, cb, {result_.image}, kCompute, VK_ACCESS_SHADER_WRITE_BIT, VK_IMAGE_LAYOUT_GENERAL,
++            kTransfer, VK_ACCESS_TRANSFER_READ_BIT, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
++    Barrier(dfn, cb, {scene_image}, kCompute, VK_ACCESS_SHADER_READ_BIT,
++            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, kTransfer, VK_ACCESS_TRANSFER_WRITE_BIT,
++            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
++    VkImageBlit blit = {};
++    blit.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
++    blit.srcOffsets[1] = {int32_t(width_), int32_t(height_), 1};
++    blit.dstSubresource = blit.srcSubresource;
++    blit.dstOffsets[1] = blit.srcOffsets[1];
++    dfn.vkCmdBlitImage(cb, result_.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, scene_image,
++                       VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, VK_FILTER_NEAREST);
++    // The state the texture cache believes it in (Usage::kSwapSampled).
++    Barrier(dfn, cb, {scene_image}, kTransfer, VK_ACCESS_TRANSFER_WRITE_BIT,
++            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, kCompute | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
++            VK_ACCESS_SHADER_READ_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
++  });
++  return true;
++}
++
++}  // namespace rex::graphics::vulkan
 diff --git a/src/graphics/vulkan/shared_memory.cpp b/src/graphics/vulkan/shared_memory.cpp
-index 25b6aceb..d1cebb0e 100644
+index 2a8b5fea..152a954f 100644
 --- a/src/graphics/vulkan/shared_memory.cpp
 +++ b/src/graphics/vulkan/shared_memory.cpp
 @@ -232,6 +232,16 @@ void VulkanSharedMemory::Use(Usage usage, std::pair<uint32_t, uint32_t> written_
@@ -3494,12 +4124,1486 @@ index 25b6aceb..d1cebb0e 100644
      }
      dfn.vkUnmapMemory(device, trace_download_buffer_memory_);
    } else {
+diff --git a/src/graphics/vulkan/smaa.h b/src/graphics/vulkan/smaa.h
+new file mode 100644
+index 00000000..d0b214fd
+--- /dev/null
++++ b/src/graphics/vulkan/smaa.h
+@@ -0,0 +1,1468 @@
++#pragma once
++// SMAA 1x (preset "high"), from https://github.com/iryoku/smaa at 71c806a8, cut down to what
++// it needs: GLSL only, luma edges, no predication, no reprojection, and of the area texture
++// the first of the seven sub-sample tables. "discard" is a return, for compute shaders. The
++// shader that includes the text has to define SMAA_RT_METRICS and luma_weights.
++//
++// Copyright (C) 2013 Jorge Jimenez (jorge@iryoku.com)
++// Copyright (C) 2013 Jose I. Echevarria (joseignacioechevarria@gmail.com)
++// Copyright (C) 2013 Belen Masia (bmasia@unizar.es)
++// Copyright (C) 2013 Fernando Navarro (fernandn@microsoft.com)
++// Copyright (C) 2013 Diego Gutierrez (diegog@unizar.es)
++// Permission is hereby granted, free of charge, to any person obtaining a copy
++// this software and associated documentation files (the "Software"), to deal in
++// the Software without restriction, including without limitation the rights to
++// use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies
++// of the Software, and to permit persons to whom the Software is furnished to
++// do so, subject to the following conditions:
++// The above copyright notice and this permission notice shall be included in
++// all copies or substantial portions of the Software. As clarification, there
++// is no requirement that the copyright notice and permission be included in
++// binary distributions of the Software.
++// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
++// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
++// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
++// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
++// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
++// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
++// SOFTWARE.
++
++namespace rex::graphics::vulkan::smaa {
++
++inline constexpr char kSource[] =
++R"smaa(#define SMAA_THRESHOLD 0.1
++#define SMAA_MAX_SEARCH_STEPS 16
++#define SMAA_MAX_SEARCH_STEPS_DIAG 8
++#define SMAA_CORNER_ROUNDING_NORM 0.25
++#define SMAA_LOCAL_CONTRAST_ADAPTATION_FACTOR 2.0
++#define SMAA_AREATEX_MAX_DISTANCE 16
++#define SMAA_AREATEX_MAX_DISTANCE_DIAG 20
++#define SMAA_AREATEX_PIXEL_SIZE (1.0 / float2(160.0, 80.0))
++#define SMAA_AREATEX_SUBTEX_SIZE 1.0
++#define SMAA_SEARCHTEX_SIZE float2(66.0, 33.0)
++#define SMAA_SEARCHTEX_PACKED_SIZE float2(64.0, 16.0)
++#define SMAA_AREATEX_SELECT(s) s.rg
++#define SMAA_SEARCHTEX_SELECT(s) s.r
++#define SMAATexture2D(tex) sampler2D tex
++#define SMAATexturePass2D(tex) tex
++#define SMAASampleLevelZero(tex, coord) textureLod(tex, coord, 0.0)
++#define SMAASampleLevelZeroOffset(tex, coord, offset) textureLodOffset(tex, coord, 0.0, offset)
++#define SMAASample(tex, coord) textureLod(tex, coord, 0.0)
++#define SMAASamplePoint(tex, coord) textureLod(tex, coord, 0.0)
++#define SMAA_FLATTEN
++#define SMAA_BRANCH
++#define saturate(a) clamp(a, 0.0, 1.0)
++#define mad(a, b, c) ((a) * (b) + (c))
++#define float2 vec2
++#define float3 vec3
++#define float4 vec4
++#define int2 ivec2
++#define bool2 bvec2
++#define bool4 bvec4
++void SMAAMovc(bool2 cond, inout float2 variable, float2 value) {
++    SMAA_FLATTEN if (cond.x) variable.x = value.x;
++    SMAA_FLATTEN if (cond.y) variable.y = value.y;
++}
++
++void SMAAMovc(bool4 cond, inout float4 variable, float4 value) {
++    SMAAMovc(cond.xy, variable.xy, value.xy);
++    SMAAMovc(cond.zw, variable.zw, value.zw);
++}
++
++void SMAAEdgeDetectionVS(float2 texcoord,
++                         out float4 offset[3]) {
++    offset[0] = mad(SMAA_RT_METRICS.xyxy, float4(-1.0, 0.0, 0.0, -1.0), texcoord.xyxy);
++    offset[1] = mad(SMAA_RT_METRICS.xyxy, float4( 1.0, 0.0, 0.0,  1.0), texcoord.xyxy);
++    offset[2] = mad(SMAA_RT_METRICS.xyxy, float4(-2.0, 0.0, 0.0, -2.0), texcoord.xyxy);
++}
++
++void SMAABlendingWeightCalculationVS(float2 texcoord,
++                                     out float2 pixcoord,
++                                     out float4 offset[3]) {
++    pixcoord = texcoord * SMAA_RT_METRICS.zw;
++
++    offset[0] = mad(SMAA_RT_METRICS.xyxy, float4(-0.25, -0.125,  1.25, -0.125), texcoord.xyxy);
++    offset[1] = mad(SMAA_RT_METRICS.xyxy, float4(-0.125, -0.25, -0.125,  1.25), texcoord.xyxy);
++
++    offset[2] = mad(SMAA_RT_METRICS.xxyy,
++                    float4(-2.0, 2.0, -2.0, 2.0) * float(SMAA_MAX_SEARCH_STEPS),
++                    float4(offset[0].xz, offset[1].yw));
++}
++
++void SMAANeighborhoodBlendingVS(float2 texcoord,
++                                out float4 offset) {
++    offset = mad(SMAA_RT_METRICS.xyxy, float4( 1.0, 0.0, 0.0,  1.0), texcoord.xyxy);
++}
++
++float2 SMAALumaEdgeDetectionPS(float2 texcoord,
++                               float4 offset[3],
++                               SMAATexture2D(colorTex)
++                               ) {
++
++    float2 threshold = float2(SMAA_THRESHOLD, SMAA_THRESHOLD);
++
++    float3 weights = luma_weights;
++    float L = dot(SMAASamplePoint(colorTex, texcoord).rgb, weights);
++
++    float Lleft = dot(SMAASamplePoint(colorTex, offset[0].xy).rgb, weights);
++    float Ltop  = dot(SMAASamplePoint(colorTex, offset[0].zw).rgb, weights);
++
++    float4 delta;
++    delta.xy = abs(L - float2(Lleft, Ltop));
++    float2 edges = step(threshold, delta.xy);
++
++    if (dot(edges, float2(1.0, 1.0)) == 0.0)
++        return float2(0.0, 0.0);
++
++    float Lright = dot(SMAASamplePoint(colorTex, offset[1].xy).rgb, weights);
++    float Lbottom  = dot(SMAASamplePoint(colorTex, offset[1].zw).rgb, weights);
++    delta.zw = abs(L - float2(Lright, Lbottom));
++
++    float2 maxDelta = max(delta.xy, delta.zw);
++
++    float Lleftleft = dot(SMAASamplePoint(colorTex, offset[2].xy).rgb, weights);
++    float Ltoptop = dot(SMAASamplePoint(colorTex, offset[2].zw).rgb, weights);
++    delta.zw = abs(float2(Lleft, Ltop) - float2(Lleftleft, Ltoptop));
++
++    maxDelta = max(maxDelta.xy, delta.zw);
++    float finalDelta = max(maxDelta.x, maxDelta.y);
++
++    edges.xy *= step(finalDelta, SMAA_LOCAL_CONTRAST_ADAPTATION_FACTOR * delta.xy);
++
++    return edges;
++}
++
++float2 SMAADecodeDiagBilinearAccess(float2 e) {
++
++    e.r = e.r * abs(5.0 * e.r - 5.0 * 0.75);
++    return round(e);
++}
++
++float4 SMAADecodeDiagBilinearAccess(float4 e) {
++    e.rb = e.rb * abs(5.0 * e.rb - 5.0 * 0.75);
++    return round(e);
++}
++
++float2 SMAASearchDiag1(SMAATexture2D(edgesTex), float2 texcoord, float2 dir, out float2 e) {
++    float4 coord = float4(texcoord, -1.0, 1.0);
++    float3 t = float3(SMAA_RT_METRICS.xy, 1.0);
++    while (coord.z < float(SMAA_MAX_SEARCH_STEPS_DIAG - 1) &&
++           coord.w > 0.9) {
++        coord.xyz = mad(t, float3(dir, 1.0), coord.xyz);
++        e = SMAASampleLevelZero(edgesTex, coord.xy).rg;
++        coord.w = dot(e, float2(0.5, 0.5));
++    }
++    return coord.zw;
++}
++
++float2 SMAASearchDiag2(SMAATexture2D(edgesTex), float2 texcoord, float2 dir, out float2 e) {
++    float4 coord = float4(texcoord, -1.0, 1.0);
++    coord.x += 0.25 * SMAA_RT_METRICS.x;
++    float3 t = float3(SMAA_RT_METRICS.xy, 1.0);
++    while (coord.z < float(SMAA_MAX_SEARCH_STEPS_DIAG - 1) &&
++           coord.w > 0.9) {
++        coord.xyz = mad(t, float3(dir, 1.0), coord.xyz);
++
++        e = SMAASampleLevelZero(edgesTex, coord.xy).rg;
++        e = SMAADecodeDiagBilinearAccess(e);
++
++        coord.w = dot(e, float2(0.5, 0.5));
++    }
++    return coord.zw;
++}
++
++float2 SMAAAreaDiag(SMAATexture2D(areaTex), float2 dist, float2 e, float offset) {
++    float2 texcoord = mad(float2(SMAA_AREATEX_MAX_DISTANCE_DIAG, SMAA_AREATEX_MAX_DISTANCE_DIAG), e, dist);
++
++    texcoord = mad(SMAA_AREATEX_PIXEL_SIZE, texcoord, 0.5 * SMAA_AREATEX_PIXEL_SIZE);
++
++    texcoord.x += 0.5;
++
++    texcoord.y += SMAA_AREATEX_SUBTEX_SIZE * offset;
++
++    return SMAA_AREATEX_SELECT(SMAASampleLevelZero(areaTex, texcoord));
++}
++
++float2 SMAACalculateDiagWeights(SMAATexture2D(edgesTex), SMAATexture2D(areaTex), float2 texcoord, float2 e, float4 subsampleIndices) {
++    float2 weights = float2(0.0, 0.0);
++
++    float4 d;
++    float2 end;
++    if (e.r > 0.0) {
++        d.xz = SMAASearchDiag1(SMAATexturePass2D(edgesTex), texcoord, float2(-1.0,  1.0), end);
++        d.x += float(end.y > 0.9);
++    } else
++        d.xz = float2(0.0, 0.0);
++    d.yw = SMAASearchDiag1(SMAATexturePass2D(edgesTex), texcoord, float2(1.0, -1.0), end);
++
++    SMAA_BRANCH
++    if (d.x + d.y > 2.0) {
++
++        float4 coords = mad(float4(-d.x + 0.25, d.x, d.y, -d.y - 0.25), SMAA_RT_METRICS.xyxy, texcoord.xyxy);
++        float4 c;
++        c.xy = SMAASampleLevelZeroOffset(edgesTex, coords.xy, int2(-1,  0)).rg;
++        c.zw = SMAASampleLevelZeroOffset(edgesTex, coords.zw, int2( 1,  0)).rg;
++        c.yxwz = SMAADecodeDiagBilinearAccess(c.xyzw);
++
++        float2 cc = mad(float2(2.0, 2.0), c.xz, c.yw);
++
++        SMAAMovc(bool2(step(0.9, d.zw)), cc, float2(0.0, 0.0));
++
++        weights += SMAAAreaDiag(SMAATexturePass2D(areaTex), d.xy, cc, subsampleIndices.z);
++    }
++
++    d.xz = SMAASearchDiag2(SMAATexturePass2D(edgesTex), texcoord, float2(-1.0, -1.0), end);
++    if (SMAASampleLevelZeroOffset(edgesTex, texcoord, int2(1, 0)).r > 0.0) {
++        d.yw = SMAASearchDiag2(SMAATexturePass2D(edgesTex), texcoord, float2(1.0, 1.0), end);
++        d.y += float(end.y > 0.9);
++    } else
++        d.yw = float2(0.0, 0.0);
++
++    SMAA_BRANCH
++    if (d.x + d.y > 2.0) {
++
++        float4 coords = mad(float4(-d.x, -d.x, d.y, d.y), SMAA_RT_METRICS.xyxy, texcoord.xyxy);
++        float4 c;
++        c.x  = SMAASampleLevelZeroOffset(edgesTex, coords.xy, int2(-1,  0)).g;
++        c.y  = SMAASampleLevelZeroOffset(edgesTex, coords.xy, int2( 0, -1)).r;
++        c.zw = SMAASampleLevelZeroOffset(edgesTex, coords.zw, int2( 1,  0)).gr;
++        float2 cc = mad(float2(2.0, 2.0), c.xz, c.yw);
++
++        SMAAMovc(bool2(step(0.9, d.zw)), cc, float2(0.0, 0.0));
++
++        weights += SMAAAreaDiag(SMAATexturePass2D(areaTex), d.xy, cc, subsampleIndices.w).gr;
++    }
++
++    return weights;
++}
++
++float SMAASearchLength(SMAATexture2D(searchTex), float2 e, float offset) {
++
++    float2 scale = SMAA_SEARCHTEX_SIZE * float2(0.5, -1.0);
++    float2 bias = SMAA_SEARCHTEX_SIZE * float2(offset, 1.0);
++
++    scale += float2(-1.0,  1.0);
++    bias  += float2( 0.5, -0.5);
++
++    scale *= 1.0 / SMAA_SEARCHTEX_PACKED_SIZE;
++    bias *= 1.0 / SMAA_SEARCHTEX_PACKED_SIZE;
++
++    return SMAA_SEARCHTEX_SELECT(SMAASampleLevelZero(searchTex, mad(scale, e, bias)));
++}
++
++float SMAASearchXLeft(SMAATexture2D(edgesTex), SMAATexture2D(searchTex), float2 texcoord, float end) {
++
++    float2 e = float2(0.0, 1.0);
++    while (texcoord.x > end &&
++           e.g > 0.8281 &&
++           e.r == 0.0) {
++        e = SMAASampleLevelZero(edgesTex, texcoord).rg;
++        texcoord = mad(-float2(2.0, 0.0), SMAA_RT_METRICS.xy, texcoord);
++    }
++
++    float offset = mad(-(255.0 / 127.0), SMAASearchLength(SMAATexturePass2D(searchTex), e, 0.0), 3.25);
++    return mad(SMAA_RT_METRICS.x, offset, texcoord.x);
++
++}
++
++float SMAASearchXRight(SMAATexture2D(edgesTex), SMAATexture2D(searchTex), float2 texcoord, float end) {
++    float2 e = float2(0.0, 1.0);
++    while (texcoord.x < end &&
++           e.g > 0.8281 &&
++           e.r == 0.0) {
++        e = SMAASampleLevelZero(edgesTex, texcoord).rg;
++        texcoord = mad(float2(2.0, 0.0), SMAA_RT_METRICS.xy, texcoord);
++    }
++    float offset = mad(-(255.0 / 127.0), SMAASearchLength(SMAATexturePass2D(searchTex), e, 0.5), 3.25);
++    return mad(-SMAA_RT_METRICS.x, offset, texcoord.x);
++}
++
++float SMAASearchYUp(SMAATexture2D(edgesTex), SMAATexture2D(searchTex), float2 texcoord, float end) {
++    float2 e = float2(1.0, 0.0);
++    while (texcoord.y > end &&
++           e.r > 0.8281 &&
++           e.g == 0.0) {
++        e = SMAASampleLevelZero(edgesTex, texcoord).rg;
++        texcoord = mad(-float2(0.0, 2.0), SMAA_RT_METRICS.xy, texcoord);
++    }
++    float offset = mad(-(255.0 / 127.0), SMAASearchLength(SMAATexturePass2D(searchTex), e.gr, 0.0), 3.25);
++    return mad(SMAA_RT_METRICS.y, offset, texcoord.y);
++}
++
++float SMAASearchYDown(SMAATexture2D(edgesTex), SMAATexture2D(searchTex), float2 texcoord, float end) {
++    float2 e = float2(1.0, 0.0);
++    while (texcoord.y < end &&
++           e.r > 0.8281 &&
++           e.g == 0.0) {
++        e = SMAASampleLevelZero(edgesTex, texcoord).rg;
++        texcoord = mad(float2(0.0, 2.0), SMAA_RT_METRICS.xy, texcoord);
++    }
++    float offset = mad(-(255.0 / 127.0), SMAASearchLength(SMAATexturePass2D(searchTex), e.gr, 0.5), 3.25);
++    return mad(-SMAA_RT_METRICS.y, offset, texcoord.y);
++}
++
++float2 SMAAArea(SMAATexture2D(areaTex), float2 dist, float e1, float e2, float offset) {
++
++    float2 texcoord = mad(float2(SMAA_AREATEX_MAX_DISTANCE, SMAA_AREATEX_MAX_DISTANCE), round(4.0 * float2(e1, e2)), dist);
++
++    texcoord = mad(SMAA_AREATEX_PIXEL_SIZE, texcoord, 0.5 * SMAA_AREATEX_PIXEL_SIZE);
++
++    texcoord.y = mad(SMAA_AREATEX_SUBTEX_SIZE, offset, texcoord.y);
++
++    return SMAA_AREATEX_SELECT(SMAASampleLevelZero(areaTex, texcoord));
++}
++
++void SMAADetectHorizontalCornerPattern(SMAATexture2D(edgesTex), inout float2 weights, float4 texcoord, float2 d) {
++    float2 leftRight = step(d.xy, d.yx);
++    float2 rounding = (1.0 - SMAA_CORNER_ROUNDING_NORM) * leftRight;
++
++    rounding /= leftRight.x + leftRight.y;
++
++    float2 factor = float2(1.0, 1.0);
++    factor.x -= rounding.x * SMAASampleLevelZeroOffset(edgesTex, texcoord.xy, int2(0,  1)).r;
++    factor.x -= rounding.y * SMAASampleLevelZeroOffset(edgesTex, texcoord.zw, int2(1,  1)).r;
++    factor.y -= rounding.x * SMAASampleLevelZeroOffset(edgesTex, texcoord.xy, int2(0, -2)).r;
++    factor.y -= rounding.y * SMAASampleLevelZeroOffset(edgesTex, texcoord.zw, int2(1, -2)).r;
++
++    weights *= saturate(factor);
++}
++
++void SMAADetectVerticalCornerPattern(SMAATexture2D(edgesTex), inout float2 weights, float4 texcoord, float2 d) {
++    float2 leftRight = step(d.xy, d.yx);
++    float2 rounding = (1.0 - SMAA_CORNER_ROUNDING_NORM) * leftRight;
++
++    rounding /= leftRight.x + leftRight.y;
++
++    float2 factor = float2(1.0, 1.0);
++    factor.x -= rounding.x * SMAASampleLevelZeroOffset(edgesTex, texcoord.xy, int2( 1, 0)).g;
++    factor.x -= rounding.y * SMAASampleLevelZeroOffset(edgesTex, texcoord.zw, int2( 1, 1)).g;
++)smaa"
++R"smaa(    factor.y -= rounding.x * SMAASampleLevelZeroOffset(edgesTex, texcoord.xy, int2(-2, 0)).g;
++    factor.y -= rounding.y * SMAASampleLevelZeroOffset(edgesTex, texcoord.zw, int2(-2, 1)).g;
++
++    weights *= saturate(factor);
++}
++
++float4 SMAABlendingWeightCalculationPS(float2 texcoord,
++                                       float2 pixcoord,
++                                       float4 offset[3],
++                                       SMAATexture2D(edgesTex),
++                                       SMAATexture2D(areaTex),
++                                       SMAATexture2D(searchTex),
++                                       float4 subsampleIndices) {
++    float4 weights = float4(0.0, 0.0, 0.0, 0.0);
++
++    float2 e = SMAASample(edgesTex, texcoord).rg;
++
++    SMAA_BRANCH
++    if (e.g > 0.0) {
++
++        weights.rg = SMAACalculateDiagWeights(SMAATexturePass2D(edgesTex), SMAATexturePass2D(areaTex), texcoord, e, subsampleIndices);
++
++        SMAA_BRANCH
++        if (weights.r == -weights.g) {
++
++        float2 d;
++
++        float3 coords;
++        coords.x = SMAASearchXLeft(SMAATexturePass2D(edgesTex), SMAATexturePass2D(searchTex), offset[0].xy, offset[2].x);
++        coords.y = offset[1].y;
++        d.x = coords.x;
++
++        float e1 = SMAASampleLevelZero(edgesTex, coords.xy).r;
++
++        coords.z = SMAASearchXRight(SMAATexturePass2D(edgesTex), SMAATexturePass2D(searchTex), offset[0].zw, offset[2].y);
++        d.y = coords.z;
++
++        d = abs(round(mad(SMAA_RT_METRICS.zz, d, -pixcoord.xx)));
++
++        float2 sqrt_d = sqrt(d);
++
++        float e2 = SMAASampleLevelZeroOffset(edgesTex, coords.zy, int2(1, 0)).r;
++
++        weights.rg = SMAAArea(SMAATexturePass2D(areaTex), sqrt_d, e1, e2, subsampleIndices.y);
++
++        coords.y = texcoord.y;
++        SMAADetectHorizontalCornerPattern(SMAATexturePass2D(edgesTex), weights.rg, coords.xyzy, d);
++
++        } else
++            e.r = 0.0;
++    }
++
++    SMAA_BRANCH
++    if (e.r > 0.0) {
++        float2 d;
++
++        float3 coords;
++        coords.y = SMAASearchYUp(SMAATexturePass2D(edgesTex), SMAATexturePass2D(searchTex), offset[1].xy, offset[2].z);
++        coords.x = offset[0].x;
++        d.x = coords.y;
++
++        float e1 = SMAASampleLevelZero(edgesTex, coords.xy).g;
++
++        coords.z = SMAASearchYDown(SMAATexturePass2D(edgesTex), SMAATexturePass2D(searchTex), offset[1].zw, offset[2].w);
++        d.y = coords.z;
++
++        d = abs(round(mad(SMAA_RT_METRICS.ww, d, -pixcoord.yy)));
++
++        float2 sqrt_d = sqrt(d);
++
++        float e2 = SMAASampleLevelZeroOffset(edgesTex, coords.xz, int2(0, 1)).g;
++
++        weights.ba = SMAAArea(SMAATexturePass2D(areaTex), sqrt_d, e1, e2, subsampleIndices.x);
++
++        coords.x = texcoord.x;
++        SMAADetectVerticalCornerPattern(SMAATexturePass2D(edgesTex), weights.ba, coords.xyxz, d);
++    }
++
++    return weights;
++}
++
++float4 SMAANeighborhoodBlendingPS(float2 texcoord,
++                                  float4 offset,
++                                  SMAATexture2D(colorTex),
++                                  SMAATexture2D(blendTex)
++                                  ) {
++
++    float4 a;
++    a.x = SMAASample(blendTex, offset.xy).a;
++    a.y = SMAASample(blendTex, offset.zw).g;
++    a.wz = SMAASample(blendTex, texcoord).xz;
++
++    SMAA_BRANCH
++    if (dot(a, float4(1.0, 1.0, 1.0, 1.0)) < 1e-5) {
++        float4 color = SMAASampleLevelZero(colorTex, texcoord);
++
++        return color;
++    } else {
++        bool h = max(a.x, a.z) > max(a.y, a.w);
++
++        float4 blendingOffset = float4(0.0, a.y, 0.0, a.w);
++        float2 blendingWeight = a.yw;
++        SMAAMovc(bool4(h, h, h, h), blendingOffset, float4(a.x, 0.0, a.z, 0.0));
++        SMAAMovc(bool2(h, h), blendingWeight, a.xz);
++        blendingWeight /= dot(blendingWeight, float2(1.0, 1.0));
++
++        float4 blendingCoord = mad(blendingOffset, float4(SMAA_RT_METRICS.xy, -SMAA_RT_METRICS.xy), texcoord.xyxy);
++
++        float4 color = blendingWeight.x * SMAASampleLevelZero(colorTex, blendingCoord.xy);
++        color += blendingWeight.y * SMAASampleLevelZero(colorTex, blendingCoord.zw);
++
++        return color;
++    }
++}
++)smaa";
++
++inline constexpr unsigned kAreaWidth = 160, kAreaHeight = 80;     // two channels
++inline constexpr unsigned kSearchWidth = 64, kSearchHeight = 16;  // one channel
++
++// clang-format off
++inline constexpr unsigned char kArea[25600] = {
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 31, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    31, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    64, 61, 65, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66, 61, 66, 61,
++    66, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66, 61, 66, 61, 68, 123, 65, 93, 66, 84, 65, 79,
++    66, 75, 66, 73, 66, 72, 65, 71, 66, 70, 66, 69, 66, 69, 66, 68, 66, 68, 66, 68, 66, 67, 65, 67,
++    66, 67, 66, 67, 66, 67, 66, 67, 4, 127, 34, 61, 43, 61, 48, 61, 51, 61, 53, 61, 55, 61, 56, 61,
++    57, 61, 57, 61, 58, 61, 58, 61, 59, 61, 59, 61, 59, 61, 60, 61, 60, 61, 60, 61, 60, 61, 60, 61,
++    64, 127, 65, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66, 61, 66, 61,
++    66, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66, 61, 66, 61, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 63, 0, 10, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 63, 0, 10, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 65, 61, 65, 61, 66, 61, 65,
++    61, 66, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 65,
++    61, 66, 61, 66, 61, 66, 61, 66, 61, 98, 32, 77, 42, 72, 48, 68, 51, 68, 53, 68, 54, 67, 55, 66,
++    56, 67, 57, 66, 57, 66, 58, 66, 58, 66, 59, 66, 59, 66, 59, 65, 59, 66, 60, 66, 60, 66, 60, 66,
++    60, 0, 93, 12, 73, 22, 67, 29, 65, 34, 64, 38, 63, 41, 63, 44, 63, 46, 62, 47, 62, 49, 62, 50,
++    62, 51, 62, 51, 62, 52, 62, 53, 62, 53, 62, 54, 62, 55, 62, 55, 62, 65, 61, 65, 61, 66, 61, 65,
++    61, 66, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 65,
++    61, 66, 61, 66, 61, 66, 61, 66, 61, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 102, 0, 63, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 102, 0, 63, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 65, 61, 65, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66,
++    61, 65, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66,
++    61, 66, 61, 109, 11, 87, 22, 79, 29, 74, 34, 72, 38, 71, 41, 70, 43, 68, 45, 68, 47, 68, 48, 68,
++    49, 68, 50, 67, 51, 67, 52, 67, 52, 66, 53, 67, 54, 66, 54, 66, 55, 66, 55, 0, 104, 6, 84, 13,
++    75, 20, 71, 25, 68, 29, 67, 32, 65, 35, 65, 38, 64, 39, 64, 41, 63, 43, 63, 44, 63, 45, 63, 46,
++    63, 47, 63, 48, 63, 48, 62, 49, 62, 50, 62, 65, 61, 65, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66,
++    61, 65, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66,
++    61, 66, 61, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 114, 0, 92, 0, 45, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 114, 0, 92, 0, 45, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 66, 61, 65, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66,
++    61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66, 61, 66, 61, 114, 6, 95,
++    13, 86, 20, 79, 25, 77, 29, 74, 32, 73, 35, 71, 37, 70, 39, 70, 41, 69, 42, 69, 44, 68, 45, 68,
++    46, 68, 47, 67, 48, 68, 48, 68, 49, 67, 50, 67, 51, 0, 109, 4, 91, 9, 81, 14, 76, 19, 72, 23,
++    70, 26, 68, 29, 67, 31, 66, 34, 66, 36, 65, 37, 65, 39, 64, 40, 64, 41, 64, 42, 63, 43, 63, 44,
++    63, 45, 63, 46, 63, 66, 61, 65, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66,
++    61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66, 61, 66, 61, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 120, 0,
++    106, 0, 72, 0, 34, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 120,
++    0, 106, 0, 72, 0, 34, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    65, 61, 65, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66, 61, 66, 61,
++    66, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66, 61, 66, 61, 117, 3, 100, 9, 90, 14, 84, 19,
++    81, 23, 78, 26, 76, 29, 73, 31, 73, 34, 72, 35, 71, 37, 70, 38, 70, 40, 69, 41, 69, 42, 68, 43,
++    68, 44, 68, 45, 68, 46, 68, 46, 0, 112, 2, 96, 7, 86, 11, 80, 15, 76, 18, 73, 22, 71, 24, 70,
++    27, 69, 29, 68, 31, 67, 33, 66, 34, 66, 36, 65, 37, 65, 38, 64, 39, 64, 40, 64, 41, 64, 42, 63,
++    65, 61, 65, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66, 61, 66, 61,
++    66, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66, 61, 66, 61, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 122, 0, 113, 0, 89, 0, 58, 0,
++    27, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 122, 0, 113, 0, 89, 0, 58,
++    0, 27, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 65, 61, 65, 61, 66,
++    61, 65, 61, 66, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66,
++    61, 65, 61, 66, 61, 66, 61, 66, 61, 66, 61, 119, 2, 104, 6, 95, 11, 88, 15, 84, 18, 81, 21, 79,
++    24, 76, 27, 75, 29, 74, 31, 73, 33, 72, 34, 72, 35, 71, 37, 70, 38, 69, 39, 69, 40, 69, 41, 69,
++    42, 68, 43, 0, 114, 2, 100, 5, 91, 8, 84, 12, 80, 15, 77, 18, 74, 20, 72, 23, 71, 25, 70, 27,
++    69, 29, 68, 31, 68, 32, 66, 33, 66, 34, 66, 36, 65, 37, 65, 38, 65, 39, 64, 65, 61, 65, 61, 66,
++    61, 65, 61, 66, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66,
++    61, 65, 61, 66, 61, 66, 61, 66, 61, 66, 61, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 124, 0, 117, 0, 99, 0, 74, 0, 48, 0, 22, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 124, 0, 117, 0, 99, 0, 74, 0, 48, 0, 22,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 65, 61, 65, 61, 66, 61, 65, 61,
++    66, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 65, 61,
++    66, 61, 66, 61, 66, 61, 66, 61, 120, 2, 107, 5, 98, 8, 91, 12, 87, 15, 84, 18, 81, 20, 78, 23,
++    77, 25, 76, 27, 75, 29, 74, 30, 73, 32, 72, 33, 72, 34, 70, 36, 70, 37, 70, 38, 70, 39, 69, 39,
++    0, 116, 1, 102, 4, 94, 7, 87, 10, 83, 13, 79, 16, 77, 18, 75, 20, 73, 22, 72, 24, 70, 26, 69,
++    27, 69, 29, 68, 30, 68, 32, 67, 33, 66, 34, 66, 35, 66, 36, 65, 65, 61, 65, 61, 66, 61, 65, 61,
++    66, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 65, 61,
++    66, 61, 66, 61, 66, 61, 66, 61, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 124, 0, 120, 0, 106, 0, 86, 0, 63, 0, 40, 0, 19, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 124, 0, 120, 0, 106, 0, 86, 0, 63, 0, 40, 0, 19, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 65, 61, 65, 61, 66, 61, 65, 61, 66, 61, 66,
++    61, 66, 61, 65, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66,
++    61, 66, 61, 66, 61, 121, 1, 109, 4, 101, 7, 94, 10, 90, 13, 86, 15, 84, 18, 81, 20, 79, 22, 78,
++    24, 76, 26, 75, 27, 75, 29, 74, 30, 73, 31, 72, 33, 72, 34, 72, 35, 71, 35, 70, 37, 0, 117, 1,
++    105, 3, 97, 6, 90, 8, 86, 11, 82, 13, 79, 16, 77, 18, 75, 20, 74, 22, 72, 23, 71, 25, 70, 26,
++    69, 28, 69, 29, 68, 30, 68, 31, 68, 32, 67, 33, 66, 65, 61, 65, 61, 66, 61, 65, 61, 66, 61, 66,
++    61, 66, 61, 65, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66,
++    61, 66, 61, 66, 61, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 125, 0, 121, 0, 110, 0, 94, 0, 75, 0, 55, 0, 35, 0, 16, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 125, 0, 121, 0, 110, 0, 94, 0, 75, 0, 55, 0, 35, 0, 16, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 65, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66,
++    61, 65, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66,
++    61, 66, 61, 122, 1, 111, 3, 103, 6, 96, 8, 93, 11, 89, 13, 86, 16, 83, 17, 81, 20, 80, 21, 78,
++    23, 77, 25, 76, 26, 75, 27, 75, 29, 72, 30, 73, 31, 73, 32, 72, 33, 72, 34, 0, 118, 1, 107, 3,
++    99, 5, 93, 7, 88, 9, 84, 12, 82, 14, 79, 16, 77, 17, 76, 19, 74, 21, 73, 23, 72, 24, 71, 25, 70,
++    27, 69, 28, 69, 29, 68, 30, 68, 31, 68, 65, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66, 61,
++    65, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66, 61,
++    66, 61, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 125, 0, 122, 0, 114, 0, 100, 0, 84, 0, 66, 0, 48, 0, 31, 0, 14, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 125, 0, 122, 0, 114, 0, 100, 0, 84, 0, 66, 0, 48, 0, 31, 0, 14, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 65, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66, 61, 65, 61,
++    66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66, 61, 66, 61,
++    123, 1, 113, 2, 105, 5, 99, 7, 95, 9, 91, 12, 88, 14, 85, 16, 83, 17, 82, 19, 80, 21, 78, 22,
++    78, 24, 76, 25, 76, 26, 74, 28, 75, 29, 73, 30, 73, 31, 73, 32, 0, 119, 0, 108, 2, 101, 4, 95,
++    6, 90, 8, 87, 10, 84, 12, 81, 14, 79, 16, 77, 17, 76, 19, 74, 21, 73, 22, 72, 24, 72, 24, 70,
++    26, 70, 27, 69, 28, 69, 29, 69, 65, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66, 61, 65, 61,
++    66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66, 61, 66, 61,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 126, 0, 123, 0, 116, 0, 105, 0, 91, 0, 75, 0, 59, 0, 43, 0, 27, 0, 13, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 126, 0, 123, 0, 116, 0, 105, 0, 91, 0, 75, 0, 59, 0, 43, 0, 27, 0, 13, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 65, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66, 61, 65, 61,
++    66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66, 61, 66, 61,
++    123, 0, 114, 2, 107, 4, 100, 6, 97, 8, 93, 10, 90, 12, 86, 14, 85, 16, 83, 17, 82, 19, 80, 21,
++    79, 22, 78, 23, 77, 24, 75, 26, 75, 26, 75, 28, 75, 29, 73, 29, 0, 119, 0, 110, 2, 102, 4, 97,
++    5, 92, 7, 89, 9, 86, 11, 83, 13, 81, 15, 79, 16, 78, 17, 76, 19, 75, 20, 74, 21, 72, 23, 72, 24,
++    71, 25, 70, 27, 70, 27, 69, 65, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66, 61, 65, 61, 66,
++    61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66, 61, 66, 61, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    126, 0, 124, 0, 118, 0, 109, 0, 97, 0, 83, 0, 68, 0, 53, 0, 39, 0, 25, 0, 12, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 126, 0, 124, 0, 118, 0, 109, 0, 97, 0, 83, 0, 68, 0, 53, 0, 39, 0, 25, 0, 12, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 65, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66, 61, 65, 61, 66,
++    61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66, 61, 66, 61, 124,
++    0, 115, 2, 108, 3, 102, 5, 99, 7, 94, 9, 92, 11, 88, 12, 87, 14, 85, 16, 83, 17, 82, 19, 80, 20,
++    79, 21, 78, 23, 76, 24, 76, 25, 76, 26, 75, 26, 75, 28, 0, 119, 0, 111, 2, 104, 3, 99, 5, 94, 6,
++    90, 8, 87, 10, 85, 11, 83, 13, 80, 15, 79, 16, 78, 17, 76, 19, 75, 20, 74, 21, 73, 22, 72, 24,
++    72, 24, 70, 25, 70, 65, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66,
++    61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66, 61, 66, 61, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 126, 0,
++    124, 0, 119, 0, 111, 0, 101, 0, 89, 0, 76, 0, 62, 0, 48, 0, 35, 0, 22, 0, 11, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 126, 0, 124, 0, 119, 0, 111, 0, 101, 0, 89, 0, 76, 0, 62, 0, 48, 0, 35, 0, 22, 0, 11, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 65, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66, 61, 65, 61, 66, 61,
++    66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66, 61, 66, 61, 124, 0,
++    116, 2, 110, 3, 104, 5, 100, 6, 96, 8, 93, 10, 90, 11, 88, 13, 86, 14, 85, 16, 83, 17, 82, 19,
++    80, 20, 80, 21, 77, 22, 78, 24, 76, 24, 76, 25, 76, 26, 0, 120, 0, 112, 1, 105, 3, 100, 4, 96,
++    6, 92, 7, 89, 9, 86, 11, 84, 12, 82, 13, 80, 15, 79, 16, 78, 17, 76, 19, 75, 19, 74, 21, 74, 21,
++    72, 23, 72, 24, 71, 65, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66,
++    61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66, 61, 66, 61, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 126, 0,
++    125, 0, 120, 0, 113, 0, 104, 0, 94, 0, 82, 0, 69, 0, 57, 0, 44, 0, 32, 0, 21, 0, 10, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 126, 0, 125, 0, 120, 0, 113, 0, 104, 0, 94, 0, 82, 0, 69, 0, 57, 0, 44, 0, 32, 0, 21, 0,
++    10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 65, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66, 61, 65, 61, 66, 61,
++    66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66, 61, 66, 61, 125, 0,
++    117, 1, 111, 2, 105, 4, 101, 6, 98, 7, 95, 9, 91, 11, 90, 12, 88, 13, 86, 14, 85, 16, 83, 17,
++    82, 19, 80, 19, 79, 21, 78, 21, 78, 23, 77, 24, 76, 24, 0, 120, 0, 113, 1, 106, 3, 102, 4, 97,
++    5, 93, 6, 90, 8, 88, 9, 85, 11, 83, 13, 82, 14, 80, 15, 78, 16, 78, 17, 76, 19, 76, 19, 74, 21,
++    74, 21, 73, 22, 72, 65, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66,
++    61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66, 61, 66, 61, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 126, 0,
++    125, 0, 121, 0, 115, 0, 107, 0, 98, 0, 87, 0, 76, 0, 64, 0, 52, 0, 41, 0, 30, 0, 19, 0, 9, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 126, 0, 125, 0, 121, 0, 115, 0, 107, 0, 98, 0, 87, 0, 76, 0, 64, 0, 52, 0, 41, 0, 30, 0,
++    19, 0, 9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 65, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66, 61, 65, 61, 66, 61,
++    66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66, 61, 66, 61, 125, 0,
++    118, 1, 112, 2, 106, 3, 103, 5, 99, 6, 96, 8, 93, 9, 91, 11, 89, 12, 87, 13, 85, 14, 85, 16, 83,
++    17, 82, 19, 79, 19, 80, 21, 79, 21, 78, 22, 78, 24, 0, 121, 0, 113, 1, 108, 2, 102, 4, 98, 5,
++    95, 6, 92, 7, 89, 9, 87, 10, 85, 11, 83, 13, 81, 14, 80, 15, 78, 17, 78, 17, 76, 19, 76, 19, 75,
++    20, 74, 21, 74, 65, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66, 61,
++    66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66, 61, 66, 61, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 126, 0, 125,
++    0, 122, 0, 117, 0, 110, 0, 101, 0, 91, 0, 81, 0, 70, 0, 59, 0, 48, 0, 38, 0, 27, 0, 18, 0, 8, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 126, 0, 125, 0, 122, 0, 117, 0, 110, 0, 101, 0, 91, 0, 81, 0, 70, 0, 59, 0, 48, 0, 38, 0, 27,
++    0, 18, 0, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 65, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66,
++    61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66, 61, 66, 61, 125, 0, 118,
++    1, 113, 2, 108, 3, 104, 5, 100, 6, 97, 7, 94, 9, 92, 10, 90, 11, 89, 12, 87, 14, 85, 14, 85, 17,
++    82, 17, 81, 18, 81, 19, 80, 20, 79, 21, 78, 21, 0, 121, 0, 114, 1, 109, 2, 104, 3, 99, 4, 96, 6,
++    93, 7, 91, 8, 88, 9, 86, 11, 84, 12, 83, 13, 81, 14, 80, 15, 78, 17, 78, 17, 76, 18, 76, 19, 75,
++    20, 74, 65, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66, 61,
++    66, 61, 66, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66, 61, 66, 61, 0, 31, 0, 63, 0, 102, 0,
++    114, 0, 120, 0, 122, 0, 124, 0, 124, 0, 125, 0, 125, 0, 126, 0, 126, 0, 126, 0, 126, 0, 126, 0,
++    126, 0, 125, 0, 88, 0, 112, 0, 119, 0, 121, 0, 123, 0, 124, 0, 124, 0, 125, 0, 125, 0, 126, 0,
++    126, 0, 126, 0, 126, 0, 126, 0, 126, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 31, 31, 0, 63, 0, 102, 0, 114, 0, 120, 0, 122, 0, 124, 0,
++    124, 0, 125, 0, 125, 0, 126, 0, 126, 0, 126, 0, 126, 0, 126, 0, 126, 31, 31, 0, 63, 0, 102, 0,
++    114, 0, 120, 0, 122, 0, 124, 0, 124, 0, 125, 0, 125, 0, 126, 0, 126, 0, 126, 0, 126, 0, 126, 0,
++    126, 65, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66, 61, 66,
++    61, 66, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66, 61, 66, 61, 125, 0, 119, 1, 114, 2, 109,
++    3, 105, 4, 102, 6, 99, 7, 95, 8, 94, 9, 92, 11, 90, 12, 88, 12, 87, 14, 85, 15, 84, 17, 81, 17,
++    82, 18, 81, 19, 80, 20, 80, 21, 0, 121, 0, 115, 1, 109, 2, 105, 3, 101, 4, 97, 5, 94, 6, 92, 7,
++    89, 9, 87, 10, 85, 11, 84, 13, 83, 13, 81, 15, 80, 15, 78, 17, 78, 17, 76, 18, 76, 19, 75, 65,
++    61, 66, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66,
++    61, 66, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66, 61, 66, 61, 0, 0, 0, 10, 0, 63, 0, 92, 0, 106,
++    0, 113, 0, 117, 0, 120, 0, 121, 0, 122, 0, 123, 0, 124, 0, 124, 0, 125, 0, 125, 0, 125, 0, 88,
++    0, 68, 0, 85, 0, 103, 0, 110, 0, 114, 0, 117, 0, 120, 0, 121, 0, 122, 0, 123, 0, 124, 0, 124, 0,
++    125, 0, 125, 0, 125, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 63, 0, 10, 10, 0, 63, 0, 92, 0, 106, 0, 113, 0, 117, 0, 120, 0, 121, 0,
++    122, 0, 123, 0, 124, 0, 124, 0, 125, 0, 125, 0, 125, 63, 0, 10, 10, 0, 63, 0, 92, 0, 106, 0,
++    113, 0, 117, 0, 120, 0, 121, 0, 122, 0, 123, 0, 124, 0, 124, 0, 125, 0, 125, 0, 125, 65, 61, 66,
++    61, 66, 61, 65, 61, 66, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66,
++    61, 66, 61, 65, 61, 66, 61, 66, 61, 66, 61, 66, 61, 125, 0, 120, 1, 114, 2, 110, 2, 106, 3, 103,
++    5, 100, 6, 96, 7, 95, 9, 92, 10, 91, 11, 90, 12, 87, 12, 86, 14, 85, 15, 83, 17, 82, 17, 82, 18,
++    81, 19, 80, 19, 0, 121, 0, 115, 1, 110, 2, 105, 3, 102, 4, 98, 5, 95, 6, 93, 7, 91, 8, 88, 9,
++    86, 11, 85, 11, 83, 13, 82, 13, 80, 15, 80, 15, 78, 17, 78, 17, 77, 18, 76, 65, 61, 66, 61, 66,
++    61, 65, 61, 66, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66,
++    61, 65, 61, 66, 61, 66, 61, 66, 61, 66, 61, 0, 0, 0, 0, 0, 3, 0, 45, 0, 72, 0, 89, 0, 99, 0,
++    106, 0, 110, 0, 114, 0, 116, 0, 118, 0, 119, 0, 120, 0, 121, 0, 122, 0, 112, 0, 85, 0, 32, 0,
++    62, 0, 80, 0, 90, 0, 99, 0, 106, 0, 110, 0, 114, 0, 116, 0, 118, 0, 119, 0, 120, 0, 121, 0, 122,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    102, 0, 63, 0, 3, 3, 0, 45, 0, 72, 0, 89, 0, 99, 0, 106, 0, 110, 0, 114, 0, 116, 0, 118, 0, 119,
++    0, 120, 0, 121, 0, 122, 102, 0, 63, 0, 3, 3, 0, 45, 0, 72, 0, 89, 0, 99, 0, 106, 0, 110, 0, 114,
++    0, 116, 0, 118, 0, 119, 0, 120, 0, 121, 0, 122, 65, 61, 65, 61, 66, 61, 65, 61, 66, 61, 66, 61,
++    66, 61, 65, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66, 61,
++    66, 61, 66, 61, 126, 0, 120, 1, 115, 2, 110, 2, 107, 3, 104, 5, 101, 6, 97, 7, 95, 7, 94, 9, 92,
++    11, 90, 11, 89, 12, 87, 13, 86, 14, 84, 15, 84, 17, 82, 17, 82, 18, 81, 19, 0, 121, 0, 116, 0,
++    111, 2, 106, 3, 102, 4, 99, 5, 96, 5, 94, 6, 91, 7, 89, 9, 88, 9, 85, 11, 85, 12, 83, 13, 82,
++    13, 80, 15, 80, 15, 78, 17, 78, 17, 77, 65, 61, 65, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66, 61,
++    65, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66, 61,
++    66, 61, 0, 0, 0, 0, 0, 0, 0, 1, 0, 34, 0, 58, 0, 74, 0, 86, 0, 94, 0, 100, 0, 105, 0, 109, 0,
++    111, 0, 113, 0, 115, 0, 117, 0, 119, 0, 103, 0, 62, 0, 13, 0, 40, 0, 58, 0, 74, 0, 86, 0, 94, 0,
++    100, 0, 105, 0, 109, 0, 111, 0, 113, 0, 115, 0, 117, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 114, 0, 92, 0, 45, 0, 1, 1, 0, 34, 0, 58,
++    0, 74, 0, 86, 0, 94, 0, 100, 0, 105, 0, 109, 0, 111, 0, 113, 0, 115, 0, 117, 114, 0, 92, 0, 45,
++    0, 1, 1, 0, 34, 0, 58, 0, 74, 0, 86, 0, 94, 0, 100, 0, 105, 0, 109, 0, 111, 0, 113, 0, 115, 0,
++    117, 65, 61, 65, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66, 61, 66,
++    61, 66, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66, 61, 66, 61, 126, 0, 120, 0, 116, 1, 111,
++    2, 108, 3, 104, 4, 101, 5, 98, 6, 97, 7, 95, 9, 92, 9, 91, 11, 90, 11, 88, 12, 87, 13, 85, 14,
++    85, 15, 84, 17, 82, 17, 82, 18, 0, 121, 0, 116, 0, 112, 1, 107, 2, 103, 3, 100, 4, 97, 5, 95, 6,
++    93, 7, 91, 8, 88, 9, 87, 10, 85, 11, 84, 12, 83, 13, 81, 14, 80, 15, 80, 15, 78, 17, 78, 65, 61,
++    65, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61,
++    66, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66, 61, 66, 61, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 27, 0,
++    48, 0, 63, 0, 75, 0, 84, 0, 91, 0, 97, 0, 101, 0, 104, 0, 107, 0, 110, 0, 121, 0, 110, 0, 80, 0,
++    40, 0, 1, 0, 27, 0, 48, 0, 63, 0, 75, 0, 84, 0, 91, 0, 97, 0, 101, 0, 104, 0, 107, 0, 110, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 120,
++    0, 106, 0, 72, 0, 34, 0, 0, 0, 0, 27, 0, 48, 0, 63, 0, 75, 0, 84, 0, 91, 0, 97, 0, 101, 0, 104,
++    0, 107, 0, 110, 120, 0, 106, 0, 72, 0, 34, 0, 0, 0, 0, 27, 0, 48, 0, 63, 0, 75, 0, 84, 0, 91, 0,
++    97, 0, 101, 0, 104, 0, 107, 0, 110, 33, 93, 12, 104, 6, 109, 4, 113, 2, 114, 2, 116, 1, 117, 1,
++    118, 1, 119, 0, 119, 0, 119, 0, 120, 0, 120, 0, 121, 0, 121, 0, 121, 0, 121, 0, 121, 0, 121, 0,
++    122, 66, 64, 23, 85, 12, 96, 8, 102, 5, 106, 4, 109, 3, 111, 2, 113, 2, 115, 1, 115, 1, 116, 1,
++    117, 1, 118, 1, 119, 0, 119, 0, 119, 0, 120, 0, 120, 0, 120, 0, 120, 0, 123, 0, 123, 0, 123, 0,
++    123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0,
++    123, 0, 123, 0, 123, 0, 123, 0, 123, 33, 93, 12, 104, 6, 109, 4, 113, 2, 114, 2, 116, 1, 117, 1,
++    118, 1, 119, 0, 119, 0, 119, 0, 120, 0, 120, 0, 121, 0, 121, 0, 121, 0, 121, 0, 121, 0, 121, 0,
++    122, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 22, 0, 40, 0, 55, 0, 66, 0, 75, 0, 83, 0, 89, 0, 94,
++    0, 98, 0, 101, 0, 123, 0, 114, 0, 90, 0, 58, 0, 27, 0, 1, 0, 22, 0, 40, 0, 55, 0, 66, 0, 75, 0,
++    83, 0, 89, 0, 94, 0, 98, 0, 101, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 122, 0, 113, 0, 89, 0, 58, 0, 27, 0, 0, 0, 0, 22, 0, 40, 0, 55,
++    0, 66, 0, 75, 0, 83, 0, 89, 0, 94, 0, 98, 0, 101, 122, 0, 113, 0, 89, 0, 58, 0, 27, 0, 0, 0, 0,
++    22, 0, 40, 0, 55, 0, 66, 0, 75, 0, 83, 0, 89, 0, 94, 0, 98, 0, 101, 43, 73, 22, 83, 13, 91, 9,
++    96, 7, 100, 5, 103, 4, 105, 3, 107, 3, 108, 2, 110, 2, 111, 2, 112, 1, 113, 1, 113, 1, 114, 1,
++    115, 1, 115, 1, 116, 0, 116, 0, 117, 87, 22, 45, 44, 27, 59, 18, 69, 13, 77, 11, 83, 8, 87, 7,
++    91, 5, 94, 5, 97, 4, 99, 4, 101, 3, 103, 2, 104, 2, 105, 2, 107, 2, 108, 1, 109, 1, 110, 1, 111,
++    0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123,
++    0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 43, 73, 22, 83, 13, 91, 9, 96,
++    7, 100, 5, 103, 4, 105, 3, 107, 3, 108, 2, 110, 2, 111, 2, 112, 1, 113, 1, 113, 1, 114, 1, 115,
++    1, 115, 1, 116, 0, 116, 0, 117, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 19, 0, 35, 0, 48,
++    0, 59, 0, 68, 0, 76, 0, 82, 0, 87, 0, 91, 0, 124, 0, 117, 0, 99, 0, 74, 0, 48, 0, 22, 0, 0, 0,
++    19, 0, 35, 0, 48, 0, 59, 0, 68, 0, 76, 0, 82, 0, 87, 0, 91, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 124, 0, 117, 0, 99, 0, 74, 0, 48, 0,
++    22, 0, 0, 0, 0, 19, 0, 35, 0, 48, 0, 59, 0, 68, 0, 76, 0, 82, 0, 87, 0, 91, 124, 0, 117, 0, 99,
++    0, 74, 0, 48, 0, 22, 0, 0, 0, 0, 19, 0, 35, 0, 48, 0, 59, 0, 68, 0, 76, 0, 82, 0, 87, 0, 91, 49,
++    67, 29, 75, 20, 81, 14, 86, 11, 91, 8, 94, 7, 97, 6, 99, 5, 101, 4, 103, 4, 104, 3, 105, 3, 106,
++    3, 108, 2, 109, 2, 109, 2, 110, 2, 111, 2, 112, 1, 112, 97, 12, 59, 27, 40, 40, 29, 50, 22, 58,
++    17, 65, 14, 71, 12, 75, 10, 79, 9, 83, 7, 85, 6, 88, 5, 90, 5, 92, 5, 94, 4, 96, 4, 97, 4, 99,
++    3, 100, 2, 102, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123,
++    0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 49, 67, 29, 75,
++    20, 81, 14, 86, 11, 91, 8, 94, 7, 97, 6, 99, 5, 101, 4, 103, 4, 104, 3, 105, 3, 106, 3, 108, 2,
++    109, 2, 109, 2, 110, 2, 111, 2, 112, 1, 112, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    16, 0, 31, 0, 43, 0, 53, 0, 62, 0, 69, 0, 76, 0, 81, 0, 124, 0, 120, 0, 106, 0, 86, 0, 63, 0,
++    40, 0, 19, 0, 0, 0, 16, 0, 31, 0, 43, 0, 53, 0, 62, 0, 69, 0, 76, 0, 81, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 124, 0, 120, 0, 106, 0,
++    86, 0, 63, 0, 40, 0, 19, 0, 0, 0, 0, 16, 0, 31, 0, 43, 0, 53, 0, 62, 0, 69, 0, 76, 0, 81, 124,
++    0, 120, 0, 106, 0, 86, 0, 63, 0, 40, 0, 19, 0, 0, 0, 0, 16, 0, 31, 0, 43, 0, 53, 0, 62, 0, 69,
++    0, 76, 0, 81, 51, 65, 34, 70, 25, 76, 19, 80, 15, 84, 12, 87, 10, 90, 8, 93, 7, 95, 6, 97, 5,
++    99, 5, 100, 4, 102, 4, 102, 4, 104, 3, 105, 3, 105, 3, 106, 3, 107, 2, 108, 103, 7, 69, 18, 50,
++    29, 38, 38, 30, 46, 24, 52, 20, 58, 17, 63, 15, 68, 12, 71, 11, 75, 10, 77, 9, 81, 7, 82, 7, 85,
++    6, 87, 5, 88, 5, 90, 5, 92, 4, 93, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0,
++    123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0,
++    123, 51, 65, 34, 70, 25, 76, 19, 80, 15, 84, 12, 87, 10, 90, 8, 93, 7, 95, 6, 97, 5, 99, 5, 100,
++    4, 102, 4, 102, 4, 104, 3, 105, 3, 105, 3, 106, 3, 107, 2, 108, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 14, 0, 27, 0, 39, 0, 48, 0, 57, 0, 64, 0, 70, 0, 125, 0, 121, 0, 110, 0,
++    94, 0, 75, 0, 55, 0, 35, 0, 16, 0, 0, 0, 14, 0, 27, 0, 39, 0, 48, 0, 57, 0, 64, 0, 70, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 125, 0,
++    121, 0, 110, 0, 94, 0, 75, 0, 55, 0, 35, 0, 16, 0, 0, 0, 0, 14, 0, 27, 0, 39, 0, 48, 0, 57, 0,
++    64, 0, 70, 125, 0, 121, 0, 110, 0, 94, 0, 75, 0, 55, 0, 35, 0, 16, 0, 0, 0, 0, 14, 0, 27, 0, 39,
++    0, 48, 0, 57, 0, 64, 0, 70, 53, 64, 39, 68, 29, 72, 23, 76, 18, 80, 15, 83, 13, 86, 11, 88, 9,
++    90, 8, 92, 7, 94, 6, 96, 6, 97, 5, 98, 5, 99, 4, 101, 4, 102, 4, 102, 4, 103, 3, 104, 107, 5,
++    77, 13, 59, 22, 46, 30, 37, 37, 31, 43, 26, 49, 22, 54, 19, 58, 16, 62, 15, 66, 13, 69, 12, 71,
++    10, 74, 10, 76, 9, 79, 7, 81, 7, 82, 7, 84, 6, 86, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0,
++    123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0,
++    123, 0, 123, 0, 123, 53, 64, 39, 68, 29, 72, 23, 76, 18, 80, 15, 83, 13, 86, 11, 88, 9, 90, 8,
++    92, 7, 94, 6, 96, 6, 97, 5, 98, 5, 99, 4, 101, 4, 102, 4, 102, 4, 103, 3, 104, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 13, 0, 25, 0, 35, 0, 44, 0, 52, 0, 59, 0, 125, 0,
++    122, 0, 114, 0, 100, 0, 84, 0, 66, 0, 48, 0, 31, 0, 14, 0, 0, 0, 13, 0, 25, 0, 35, 0, 44, 0, 52,
++    0, 59, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 125, 0, 122, 0, 114, 0, 100, 0, 84, 0, 66, 0, 48, 0, 31, 0, 14, 0, 0, 0, 0, 13, 0, 25, 0,
++    35, 0, 44, 0, 52, 0, 59, 125, 0, 122, 0, 114, 0, 100, 0, 84, 0, 66, 0, 48, 0, 31, 0, 14, 0, 0,
++    0, 0, 13, 0, 25, 0, 35, 0, 44, 0, 52, 0, 59, 55, 63, 41, 67, 33, 70, 26, 73, 22, 77, 18, 80, 16,
++    82, 13, 84, 12, 87, 10, 89, 9, 90, 8, 92, 7, 93, 6, 95, 6, 96, 6, 97, 5, 98, 5, 99, 4, 100, 4,
++    101, 110, 4, 83, 10, 65, 17, 52, 24, 43, 31, 36, 36, 31, 41, 27, 46, 23, 51, 21, 55, 18, 58, 16,
++    61, 15, 64, 13, 67, 12, 69, 12, 72, 10, 74, 10, 76, 9, 78, 7, 79, 0, 123, 0, 123, 0, 123, 0,
++    123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0,
++    123, 0, 123, 0, 123, 0, 123, 0, 123, 55, 63, 41, 67, 33, 70, 26, 73, 22, 77, 18, 80, 16, 82, 13,
++    84, 12, 87, 10, 89, 9, 90, 8, 92, 7, 93, 6, 95, 6, 96, 6, 97, 5, 98, 5, 99, 4, 100, 4, 101, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 12, 0, 22, 0, 32, 0, 41, 0,
++    48, 0, 126, 0, 123, 0, 116, 0, 105, 0, 91, 0, 75, 0, 59, 0, 43, 0, 27, 0, 13, 0, 0, 0, 12, 0,
++    22, 0, 32, 0, 41, 0, 48, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 126, 0, 123, 0, 116, 0, 105, 0, 91, 0, 75, 0, 59, 0, 43, 0, 27, 0, 13,
++    0, 0, 0, 0, 12, 0, 22, 0, 32, 0, 41, 0, 48, 126, 0, 123, 0, 116, 0, 105, 0, 91, 0, 75, 0, 59, 0,
++    43, 0, 27, 0, 13, 0, 0, 0, 0, 12, 0, 22, 0, 32, 0, 41, 0, 48, 56, 63, 44, 65, 35, 68, 29, 71,
++    25, 74, 20, 77, 18, 79, 16, 82, 14, 84, 12, 86, 11, 87, 10, 89, 9, 90, 8, 92, 7, 93, 7, 94, 6,
++    95, 6, 97, 5, 97, 5, 98, 112, 3, 88, 8, 71, 14, 58, 20, 49, 26, 41, 31, 36, 36, 32, 40, 28, 45,
++    25, 49, 22, 52, 20, 55, 18, 58, 16, 61, 15, 63, 14, 66, 12, 68, 12, 70, 11, 71, 10, 74, 0, 123,
++    0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123,
++    0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 56, 63, 44, 65, 35, 68, 29, 71, 25, 74,
++    20, 77, 18, 79, 16, 82, 14, 84, 12, 86, 11, 87, 10, 89, 9, 90, 8, 92, 7, 93, 7, 94, 6, 95, 6,
++    97, 5, 97, 5, 98, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 11,
++    0, 21, 0, 30, 0, 38, 0, 126, 0, 124, 0, 118, 0, 109, 0, 97, 0, 83, 0, 68, 0, 53, 0, 39, 0, 25,
++    0, 12, 0, 0, 0, 11, 0, 21, 0, 30, 0, 38, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 126, 0, 124, 0, 118, 0, 109, 0, 97, 0, 83, 0, 68, 0,
++    53, 0, 39, 0, 25, 0, 12, 0, 0, 0, 0, 11, 0, 21, 0, 30, 0, 38, 126, 0, 124, 0, 118, 0, 109, 0,
++    97, 0, 83, 0, 68, 0, 53, 0, 39, 0, 25, 0, 12, 0, 0, 0, 0, 11, 0, 21, 0, 30, 0, 38, 57, 63, 46,
++    65, 38, 67, 32, 70, 27, 72, 23, 75, 20, 77, 18, 79, 16, 81, 14, 83, 13, 85, 11, 86, 11, 88, 9,
++    89, 9, 91, 8, 91, 7, 93, 7, 94, 6, 95, 6, 96, 113, 2, 91, 7, 76, 12, 63, 17, 54, 22, 46, 27, 41,
++    32, 36, 35, 32, 40, 29, 43, 25, 47, 23, 50, 22, 53, 18, 55, 18, 58, 16, 60, 15, 63, 14, 65, 12,
++    66, 12, 69, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0,
++    123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 57, 63, 46, 65, 38,
++    67, 32, 70, 27, 72, 23, 75, 20, 77, 18, 79, 16, 81, 14, 83, 13, 85, 11, 86, 11, 88, 9, 89, 9,
++    91, 8, 91, 7, 93, 7, 94, 6, 95, 6, 96, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 10, 0, 19, 0, 27, 0, 126, 0, 124, 0, 119, 0, 111, 0, 101, 0, 89, 0, 76,
++    0, 62, 0, 48, 0, 35, 0, 22, 0, 11, 0, 0, 0, 10, 0, 19, 0, 27, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 126, 0, 124, 0, 119, 0, 111, 0,
++    101, 0, 89, 0, 76, 0, 62, 0, 48, 0, 35, 0, 22, 0, 11, 0, 0, 0, 0, 10, 0, 19, 0, 27, 126, 0, 124,
++    0, 119, 0, 111, 0, 101, 0, 89, 0, 76, 0, 62, 0, 48, 0, 35, 0, 22, 0, 11, 0, 0, 0, 0, 10, 0, 19,
++    0, 27, 57, 62, 47, 64, 40, 66, 34, 69, 29, 71, 25, 73, 22, 75, 20, 77, 17, 79, 16, 81, 15, 83,
++    13, 84, 12, 85, 11, 87, 10, 88, 9, 89, 9, 91, 8, 91, 7, 92, 7, 94, 115, 2, 94, 5, 79, 10, 68,
++    15, 58, 19, 51, 24, 45, 28, 39, 32, 35, 35, 32, 39, 29, 42, 26, 45, 24, 48, 22, 51, 20, 53, 18,
++    56, 18, 58, 16, 60, 15, 62, 15, 65, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0,
++    123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0,
++    123, 57, 62, 47, 64, 40, 66, 34, 69, 29, 71, 25, 73, 22, 75, 20, 77, 17, 79, 16, 81, 15, 83, 13,
++    84, 12, 85, 11, 87, 10, 88, 9, 89, 9, 91, 8, 91, 7, 92, 7, 94, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 9, 0, 18, 0, 126, 0, 125, 0, 120, 0, 113,
++    0, 104, 0, 94, 0, 82, 0, 69, 0, 57, 0, 44, 0, 32, 0, 21, 0, 10, 0, 0, 0, 9, 0, 18, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 126, 0, 125,
++    0, 120, 0, 113, 0, 104, 0, 94, 0, 82, 0, 69, 0, 57, 0, 44, 0, 32, 0, 21, 0, 10, 0, 0, 0, 0, 9,
++    0, 18, 126, 0, 125, 0, 120, 0, 113, 0, 104, 0, 94, 0, 82, 0, 69, 0, 57, 0, 44, 0, 32, 0, 21, 0,
++    10, 0, 0, 0, 0, 9, 0, 18, 58, 62, 49, 64, 41, 66, 35, 68, 31, 70, 27, 72, 24, 74, 21, 76, 19,
++    77, 17, 79, 16, 80, 15, 82, 13, 83, 13, 85, 11, 86, 11, 87, 10, 88, 9, 89, 9, 91, 8, 91, 116, 1,
++    98, 5, 83, 8, 71, 12, 62, 17, 55, 21, 49, 25, 43, 29, 39, 32, 35, 35, 32, 38, 29, 42, 27, 44,
++    25, 47, 22, 49, 22, 52, 19, 53, 18, 56, 18, 59, 15, 59, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123,
++    0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123,
++    0, 123, 0, 123, 0, 123, 58, 62, 49, 64, 41, 66, 35, 68, 31, 70, 27, 72, 24, 74, 21, 76, 19, 77,
++    17, 79, 16, 80, 15, 82, 13, 83, 13, 85, 11, 86, 11, 87, 10, 88, 9, 89, 9, 91, 8, 91, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 8, 0, 126, 0,
++    125, 0, 121, 0, 115, 0, 107, 0, 98, 0, 87, 0, 76, 0, 64, 0, 52, 0, 41, 0, 30, 0, 19, 0, 9, 0, 0,
++    0, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 126, 0, 125, 0, 121, 0, 115, 0, 107, 0, 98, 0, 87, 0, 76, 0, 64, 0, 52, 0, 41, 0, 30, 0,
++    19, 0, 9, 0, 0, 0, 0, 8, 126, 0, 125, 0, 121, 0, 115, 0, 107, 0, 98, 0, 87, 0, 76, 0, 64, 0, 52,
++    0, 41, 0, 30, 0, 19, 0, 9, 0, 0, 0, 0, 8, 58, 62, 50, 63, 43, 65, 37, 67, 33, 69, 29, 70, 26,
++    72, 23, 74, 21, 76, 19, 78, 17, 79, 16, 80, 15, 82, 14, 83, 13, 84, 12, 85, 11, 86, 11, 88, 9,
++    88, 9, 89, 117, 1, 100, 4, 86, 7, 75, 11, 66, 15, 58, 18, 52, 22, 47, 25, 42, 29, 38, 32, 35,
++    35, 33, 38, 29, 41, 27, 43, 25, 46, 24, 48, 22, 50, 21, 53, 18, 53, 18, 56, 0, 123, 0, 123, 0,
++    123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0,
++    123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 58, 62, 50, 63, 43, 65, 37, 67, 33, 69, 29, 70, 26,
++    72, 23, 74, 21, 76, 19, 78, 17, 79, 16, 80, 15, 82, 14, 83, 13, 84, 12, 85, 11, 86, 11, 88, 9,
++    88, 9, 89, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 126, 0, 125, 0, 122, 0, 117, 0, 110, 0, 101, 0, 91, 0, 81, 0, 70, 0, 59, 0, 48,
++    0, 38, 0, 27, 0, 18, 0, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 126, 0, 125, 0, 122, 0, 117, 0, 110, 0, 101, 0, 91, 0, 81, 0,
++    70, 0, 59, 0, 48, 0, 38, 0, 27, 0, 18, 0, 8, 0, 0, 0, 126, 0, 125, 0, 122, 0, 117, 0, 110, 0,
++    101, 0, 91, 0, 81, 0, 70, 0, 59, 0, 48, 0, 38, 0, 27, 0, 18, 0, 8, 0, 0, 0, 59, 62, 51, 63, 44,
++    65, 39, 66, 34, 68, 31, 69, 28, 71, 25, 73, 23, 74, 21, 76, 19, 78, 17, 79, 16, 80, 15, 81, 14,
++    83, 13, 84, 12, 85, 11, 85, 11, 87, 10, 88, 118, 1, 102, 4, 88, 6, 77, 10, 69, 13, 62, 16, 55,
++    20, 50, 23, 45, 26, 42, 29, 38, 33, 34, 34, 33, 38, 29, 40, 28, 43, 25, 44, 25, 48, 22, 48, 22,
++    51, 20, 53, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0,
++    123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 59, 62, 51, 63, 44,
++    65, 39, 66, 34, 68, 31, 69, 28, 71, 25, 73, 23, 74, 21, 76, 19, 78, 17, 79, 16, 80, 15, 81, 14,
++    83, 13, 84, 12, 85, 11, 85, 11, 87, 10, 88, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 59, 62, 51, 63, 45, 64, 40, 66, 36, 68, 32, 69, 29,
++    70, 26, 72, 24, 73, 22, 75, 20, 76, 19, 78, 17, 78, 16, 80, 15, 81, 15, 83, 13, 83, 13, 85, 11,
++    85, 11, 86, 119, 1, 103, 3, 90, 5, 81, 9, 72, 12, 64, 15, 58, 18, 53, 22, 48, 24, 44, 27, 41,
++    29, 38, 33, 34, 34, 33, 38, 29, 39, 29, 43, 26, 43, 25, 46, 23, 48, 22, 49, 0, 123, 0, 123, 0,
++    123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0,
++    123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 59, 62, 51, 63, 45, 64, 40, 66, 36, 68, 32, 69, 29,
++    70, 26, 72, 24, 73, 22, 75, 20, 76, 19, 78, 17, 78, 16, 80, 15, 81, 15, 83, 13, 83, 13, 85, 11,
++    85, 11, 86, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 59, 62, 52, 63, 46, 64, 41, 65, 37, 67, 33, 68, 30, 69, 28, 71, 25, 72, 24, 74, 21,
++    75, 20, 76, 19, 78, 17, 78, 17, 80, 15, 80, 15, 82, 13, 83, 13, 84, 12, 85, 119, 1, 104, 2, 93,
++    5, 82, 7, 74, 10, 67, 13, 61, 16, 56, 18, 51, 22, 47, 25, 43, 27, 40, 29, 38, 33, 34, 34, 33,
++    38, 30, 38, 29, 42, 26, 43, 25, 45, 24, 48, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0,
++    123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0,
++    123, 0, 123, 59, 62, 52, 63, 46, 64, 41, 65, 37, 67, 33, 68, 30, 69, 28, 71, 25, 72, 24, 74, 21,
++    75, 20, 76, 19, 78, 17, 78, 17, 80, 15, 80, 15, 82, 13, 83, 13, 84, 12, 85, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 60, 62, 53, 63, 47,
++    64, 42, 65, 38, 66, 34, 68, 32, 69, 29, 70, 27, 72, 24, 72, 23, 74, 21, 75, 19, 76, 19, 78, 17,
++    78, 17, 80, 15, 80, 15, 82, 13, 83, 13, 83, 119, 0, 106, 2, 94, 4, 85, 7, 76, 10, 69, 12, 64,
++    15, 58, 18, 53, 20, 49, 22, 46, 25, 43, 28, 39, 29, 38, 34, 33, 34, 33, 37, 30, 38, 29, 41, 27,
++    43, 25, 43, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0,
++    123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 60, 62, 53, 63, 47,
++    64, 42, 65, 38, 66, 34, 68, 32, 69, 29, 70, 27, 72, 24, 72, 23, 74, 21, 75, 19, 76, 19, 78, 17,
++    78, 17, 80, 15, 80, 15, 82, 13, 83, 13, 83, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 60, 62, 53, 63, 48, 63, 43, 64, 39, 66, 36, 67, 33,
++    68, 30, 69, 28, 70, 26, 72, 24, 73, 22, 74, 21, 76, 19, 76, 19, 78, 17, 78, 17, 80, 15, 80, 15,
++    81, 14, 83, 120, 0, 107, 2, 96, 4, 87, 6, 79, 9, 72, 12, 66, 14, 60, 16, 56, 18, 52, 22, 48, 24,
++    45, 25, 43, 29, 38, 30, 37, 34, 33, 34, 33, 37, 30, 38, 29, 40, 28, 43, 0, 123, 0, 123, 0, 123,
++    0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123,
++    0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 60, 62, 53, 63, 48, 63, 43, 64, 39, 66, 36, 67, 33, 68,
++    30, 69, 28, 70, 26, 72, 24, 73, 22, 74, 21, 76, 19, 76, 19, 78, 17, 78, 17, 80, 15, 80, 15, 81,
++    14, 83, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 60, 62, 54, 63, 48, 63, 44, 64, 40, 65, 37, 66, 34, 68, 31, 69, 29, 70, 27, 71, 25, 72,
++    24, 74, 21, 74, 21, 76, 19, 76, 19, 78, 17, 78, 17, 80, 15, 80, 15, 81, 120, 0, 109, 2, 97, 4,
++    88, 5, 81, 7, 74, 10, 68, 12, 63, 15, 58, 18, 53, 20, 50, 22, 48, 25, 43, 25, 42, 29, 38, 30,
++    37, 34, 33, 34, 33, 37, 30, 38, 29, 39, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123,
++    0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123,
++    0, 123, 60, 62, 54, 63, 48, 63, 44, 64, 40, 65, 37, 66, 34, 68, 31, 69, 29, 70, 27, 71, 25, 72,
++    24, 74, 21, 74, 21, 76, 19, 76, 19, 78, 17, 78, 17, 80, 15, 80, 15, 81, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 60, 62, 55, 62, 49, 63,
++    45, 64, 41, 65, 38, 66, 35, 68, 32, 69, 30, 69, 28, 70, 26, 72, 24, 72, 23, 74, 21, 74, 20, 76,
++    19, 76, 18, 78, 17, 78, 17, 80, 15, 80, 120, 0, 109, 2, 99, 4, 90, 5, 83, 7, 76, 10, 70, 12, 65,
++    15, 60, 15, 56, 18, 53, 22, 48, 22, 46, 25, 43, 26, 41, 29, 38, 30, 37, 34, 33, 34, 33, 37, 31,
++    38, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0,
++    123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 60, 62, 55, 62, 49, 63, 45,
++    64, 41, 65, 38, 66, 35, 68, 32, 69, 30, 69, 28, 70, 26, 72, 24, 72, 23, 74, 21, 74, 20, 76, 19,
++    76, 18, 78, 17, 78, 17, 80, 15, 80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 60, 62, 55, 62, 50, 63, 46, 64, 42, 65, 39, 66, 36, 67, 33,
++    68, 31, 69, 29, 70, 27, 71, 26, 72, 24, 73, 22, 74, 21, 75, 20, 76, 19, 77, 18, 78, 17, 78, 17,
++    80, 120, 0, 110, 1, 101, 3, 92, 5, 84, 7, 78, 9, 72, 11, 67, 12, 62, 15, 59, 18, 54, 18, 51, 22,
++    48, 23, 45, 25, 43, 27, 40, 29, 38, 30, 37, 34, 33, 34, 33, 36, 0, 123, 0, 123, 0, 123, 0, 123,
++    0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123,
++    0, 123, 0, 123, 0, 123, 0, 123, 60, 62, 55, 62, 50, 63, 46, 64, 42, 65, 39, 66, 36, 67, 33, 68,
++    31, 69, 29, 70, 27, 71, 26, 72, 24, 73, 22, 74, 21, 75, 20, 76, 19, 77, 18, 78, 17, 78, 17, 80,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    60, 62, 55, 62, 51, 63, 46, 63, 43, 64, 40, 65, 37, 66, 34, 68, 32, 69, 30, 69, 28, 70, 27, 72,
++    25, 72, 24, 74, 22, 74, 21, 75, 19, 76, 19, 77, 18, 78, 17, 78, 121, 0, 111, 1, 102, 2, 93, 4,
++    86, 6, 79, 7, 74, 10, 69, 12, 65, 15, 59, 15, 56, 18, 53, 20, 49, 22, 48, 24, 43, 25, 43, 28,
++    39, 29, 38, 31, 36, 34, 33, 34, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123,
++    0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123, 0, 123,
++    60, 62, 55, 62, 51, 63, 46, 63, 43, 64, 40, 65, 37, 66, 34, 68, 32, 69, 30, 69, 28, 70, 27, 72,
++    25, 72, 24, 74, 22, 74, 21, 75, 19, 76, 19, 77, 18, 78, 17, 78, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 98, 0, 108, 0, 114, 0, 116, 0,
++    119, 0, 121, 0, 121, 0, 122, 0, 123, 0, 123, 0, 124, 0, 124, 0, 125, 0, 125, 0, 125, 0, 124, 0,
++    126, 0, 126, 0, 126, 0, 126, 0, 129, 0, 130, 0, 131, 0, 129, 0, 131, 0, 131, 0, 131, 0, 130, 0,
++    131, 0, 131, 0, 131, 0, 131, 0, 131, 0, 131, 0, 131, 0, 129, 0, 131, 0, 131, 0, 131, 0, 131, 0,
++    8, 0, 68, 0, 86, 0, 97, 0, 103, 0, 107, 0, 110, 0, 112, 0, 113, 0, 115, 0, 116, 0, 117, 0, 118,
++    0, 118, 0, 119, 0, 119, 0, 119, 0, 120, 0, 120, 0, 120, 0, 68, 0, 99, 0, 108, 0, 113, 0, 117, 0,
++    119, 0, 121, 0, 121, 0, 122, 0, 123, 0, 123, 0, 124, 0, 124, 0, 125, 0, 125, 0, 124, 0, 125, 0,
++    126, 0, 126, 0, 126, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 76, 11, 87, 6, 95, 3, 99, 2, 104, 2, 107, 1, 109, 1, 110, 1, 113, 0,
++    114, 0, 115, 0, 116, 0, 117, 0, 118, 0, 118, 0, 118, 0, 120, 0, 120, 0, 120, 0, 121, 0, 130, 0,
++    130, 0, 131, 0, 129, 0, 131, 0, 131, 0, 131, 0, 130, 0, 131, 0, 131, 0, 131, 0, 131, 0, 131, 0,
++    131, 0, 131, 0, 129, 0, 131, 0, 131, 0, 131, 0, 131, 0, 0, 64, 23, 23, 44, 12, 59, 7, 69, 5, 77,
++    4, 83, 3, 87, 2, 92, 2, 94, 1, 97, 1, 99, 1, 102, 1, 103, 1, 104, 0, 105, 0, 107, 0, 108, 0,
++    109, 0, 110, 0, 65, 32, 77, 11, 88, 6, 94, 3, 100, 2, 104, 2, 107, 1, 108, 1, 111, 1, 113, 0,
++    114, 0, 115, 0, 116, 0, 117, 0, 118, 0, 117, 0, 119, 0, 120, 0, 120, 0, 120, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 71, 21, 79, 13,
++    86, 9, 89, 6, 95, 5, 98, 4, 101, 3, 103, 2, 105, 2, 107, 2, 108, 2, 110, 1, 111, 1, 112, 1, 113,
++    1, 112, 1, 114, 0, 115, 0, 116, 0, 116, 0, 131, 0, 130, 0, 131, 0, 129, 0, 131, 0, 131, 0, 131,
++    0, 130, 0, 131, 0, 131, 0, 131, 0, 131, 0, 131, 0, 131, 0, 131, 0, 129, 0, 131, 0, 131, 0, 131,
++    0, 131, 0, 0, 85, 12, 44, 27, 27, 39, 18, 50, 13, 58, 11, 65, 8, 71, 7, 76, 5, 79, 5, 83, 4, 86,
++    4, 88, 3, 90, 2, 93, 2, 94, 2, 96, 2, 97, 1, 99, 1, 100, 1, 65, 42, 71, 22, 79, 13, 84, 9, 91,
++    6, 95, 5, 98, 4, 100, 3, 103, 2, 105, 2, 107, 2, 108, 2, 110, 1, 111, 1, 112, 1, 112, 1, 113, 1,
++    114, 0, 115, 0, 116, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 69, 29, 74, 20, 80, 14, 84, 11, 89, 8, 92, 7, 95, 6, 96, 5, 100, 4, 101,
++    3, 103, 3, 104, 2, 106, 2, 107, 2, 108, 2, 108, 2, 110, 2, 111, 1, 112, 1, 112, 1, 131, 0, 130,
++    0, 131, 0, 129, 0, 131, 0, 131, 0, 131, 0, 130, 0, 131, 0, 131, 0, 131, 0, 131, 0, 131, 0, 131,
++    0, 131, 0, 129, 0, 131, 0, 131, 0, 131, 0, 131, 0, 0, 96, 8, 59, 18, 40, 29, 29, 38, 22, 46, 17,
++    52, 14, 58, 12, 63, 10, 68, 8, 71, 7, 75, 6, 77, 5, 81, 5, 82, 4, 85, 4, 87, 4, 88, 4, 90, 3,
++    92, 2, 66, 48, 69, 29, 75, 20, 79, 14, 85, 11, 89, 8, 92, 7, 94, 6, 97, 5, 100, 4, 101, 3, 103,
++    3, 104, 2, 106, 2, 107, 2, 107, 2, 109, 2, 110, 2, 111, 1, 112, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 68, 34, 72, 25, 77, 19, 80,
++    15, 84, 12, 87, 10, 90, 8, 92, 7, 95, 6, 97, 5, 99, 5, 100, 4, 101, 3, 103, 3, 104, 3, 104, 2,
++    106, 2, 107, 2, 108, 2, 109, 2, 131, 0, 130, 0, 131, 0, 129, 0, 131, 0, 131, 0, 131, 0, 130, 0,
++    131, 0, 131, 0, 131, 0, 131, 0, 131, 0, 131, 0, 131, 0, 129, 0, 131, 0, 131, 0, 131, 0, 131, 0,
++    0, 102, 5, 69, 13, 50, 22, 38, 30, 30, 37, 24, 43, 20, 49, 17, 54, 15, 58, 12, 62, 11, 66, 10,
++    69, 9, 71, 7, 74, 7, 76, 6, 79, 5, 81, 5, 82, 5, 84, 4, 65, 51, 68, 34, 72, 25, 76, 19, 81, 15,
++    84, 12, 87, 10, 89, 8, 93, 7, 95, 6, 97, 5, 99, 5, 100, 4, 101, 3, 103, 3, 103, 3, 105, 2, 106,
++    2, 107, 2, 108, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 67, 38, 71, 29, 74, 23, 77, 18, 81, 15, 84, 13, 86, 11, 88, 9, 91, 8, 93, 7,
++    95, 6, 96, 6, 98, 5, 99, 5, 100, 4, 101, 3, 103, 3, 103, 3, 104, 3, 105, 2, 131, 0, 131, 0, 131,
++    0, 129, 0, 131, 0, 131, 0, 131, 0, 130, 0, 131, 0, 131, 0, 131, 0, 131, 0, 131, 0, 131, 0, 131,
++    0, 129, 0, 131, 0, 131, 0, 131, 0, 131, 0, 0, 106, 4, 77, 11, 58, 17, 46, 24, 37, 31, 31, 36,
++    26, 41, 22, 46, 19, 51, 17, 55, 15, 58, 13, 61, 12, 64, 10, 67, 10, 69, 9, 72, 7, 74, 7, 76, 7,
++    78, 6, 65, 53, 67, 38, 71, 29, 73, 23, 78, 18, 81, 15, 84, 13, 85, 11, 89, 9, 91, 8, 93, 7, 95,
++    6, 96, 6, 98, 5, 99, 5, 99, 4, 101, 3, 103, 3, 103, 3, 104, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 67, 41, 69, 32, 73, 26, 75, 21,
++    79, 18, 81, 15, 84, 13, 85, 11, 88, 10, 90, 9, 91, 8, 93, 7, 95, 6, 96, 6, 97, 5, 98, 5, 100, 5,
++    101, 4, 101, 3, 102, 3, 131, 0, 131, 0, 131, 0, 129, 0, 131, 0, 131, 0, 131, 0, 130, 0, 131, 0,
++    131, 0, 131, 0, 131, 0, 131, 0, 131, 0, 131, 0, 129, 0, 131, 0, 131, 0, 131, 0, 131, 0, 0, 109,
++    3, 82, 8, 65, 14, 52, 20, 43, 26, 36, 31, 31, 36, 27, 40, 23, 45, 21, 49, 18, 52, 16, 55, 15,
++    58, 13, 61, 12, 64, 11, 66, 10, 68, 10, 70, 9, 71, 7, 65, 54, 67, 41, 70, 32, 72, 26, 76, 21,
++    79, 18, 81, 15, 83, 13, 86, 11, 88, 10, 90, 9, 91, 8, 93, 7, 95, 6, 96, 6, 96, 5, 98, 5, 100, 5,
++    101, 4, 101, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 67, 43, 69, 35, 72, 29, 73, 24, 77, 20, 79, 18, 81, 16, 83, 14, 85, 12, 87, 11,
++    89, 10, 90, 9, 92, 8, 93, 7, 95, 7, 95, 6, 97, 6, 98, 5, 99, 5, 100, 5, 131, 0, 131, 0, 131, 0,
++    129, 0, 131, 0, 131, 0, 131, 0, 130, 0, 131, 0, 131, 0, 131, 0, 131, 0, 131, 0, 131, 0, 131, 0,
++    129, 0, 131, 0, 131, 0, 131, 0, 131, 0, 0, 111, 2, 87, 7, 71, 12, 58, 17, 49, 22, 41, 27, 36,
++    32, 32, 35, 28, 40, 25, 43, 22, 47, 20, 50, 18, 53, 16, 56, 15, 58, 14, 60, 12, 63, 12, 65, 11,
++    66, 10, 65, 55, 67, 43, 69, 35, 71, 29, 74, 24, 77, 20, 79, 18, 81, 16, 83, 14, 85, 12, 87, 11,
++    89, 10, 90, 9, 92, 8, 93, 7, 94, 7, 96, 6, 97, 6, 98, 5, 99, 5, 31, 0, 63, 0, 102, 0, 114, 0,
++    120, 0, 122, 0, 124, 0, 124, 0, 125, 0, 125, 0, 126, 0, 126, 0, 126, 0, 126, 0, 126, 0, 126, 0,
++    31, 31, 63, 0, 102, 0, 114, 0, 120, 0, 122, 0, 124, 0, 124, 0, 125, 0, 125, 0, 126, 0, 126, 0,
++    126, 0, 126, 0, 126, 0, 126, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 125, 0, 88, 0, 112, 0, 119, 0, 121, 0, 123, 0, 124, 0, 124, 0,
++    125, 0, 125, 0, 126, 0, 126, 0, 126, 0, 126, 0, 126, 0, 126, 0, 31, 31, 63, 0, 102, 0, 114, 0,
++    120, 0, 122, 0, 124, 0, 124, 0, 125, 0, 125, 0, 126, 0, 126, 0, 126, 0, 126, 0, 126, 0, 126, 0,
++    67, 45, 68, 37, 70, 31, 72, 27, 75, 23, 77, 20, 80, 18, 81, 16, 83, 14, 85, 12, 87, 11, 88, 11,
++    90, 9, 91, 9, 92, 8, 92, 7, 95, 7, 96, 6, 97, 6, 98, 6, 131, 0, 131, 0, 131, 0, 129, 0, 131, 0,
++    131, 0, 131, 0, 130, 0, 131, 0, 131, 0, 131, 0, 131, 0, 131, 0, 131, 0, 131, 0, 129, 0, 131, 0,
++    131, 0, 131, 0, 131, 0, 0, 113, 2, 91, 5, 75, 10, 63, 15, 54, 19, 46, 24, 41, 28, 35, 32, 32,
++    35, 29, 39, 25, 42, 23, 45, 22, 48, 18, 51, 18, 53, 16, 56, 15, 59, 14, 60, 12, 62, 12, 65, 56,
++    67, 45, 68, 37, 69, 31, 73, 27, 75, 23, 77, 20, 79, 17, 81, 16, 83, 14, 85, 12, 87, 11, 88, 11,
++    90, 9, 91, 9, 91, 8, 94, 7, 95, 7, 96, 6, 97, 6, 0, 0, 10, 0, 63, 0, 92, 0, 106, 0, 113, 0, 117,
++    0, 120, 0, 121, 0, 122, 0, 123, 0, 124, 0, 124, 0, 125, 0, 125, 0, 125, 0, 0, 63, 10, 10, 63, 0,
++    92, 0, 106, 0, 113, 0, 117, 0, 120, 0, 121, 0, 122, 0, 123, 0, 124, 0, 124, 0, 125, 0, 125, 0,
++    125, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 88, 0, 68, 0, 85, 0, 103, 0, 110, 0, 114, 0, 117, 0, 120, 0, 121, 0, 122, 0, 123, 0,
++    124, 0, 124, 0, 125, 0, 125, 0, 125, 0, 0, 63, 10, 10, 63, 0, 92, 0, 106, 0, 113, 0, 117, 0,
++    120, 0, 121, 0, 122, 0, 123, 0, 124, 0, 124, 0, 125, 0, 125, 0, 125, 0, 66, 47, 68, 39, 70, 34,
++    71, 29, 74, 25, 76, 22, 78, 19, 79, 17, 82, 16, 83, 14, 85, 13, 86, 12, 88, 11, 89, 10, 90, 9,
++    91, 9, 92, 7, 94, 7, 95, 7, 95, 6, 131, 0, 131, 0, 131, 0, 130, 0, 131, 0, 131, 0, 131, 0, 130,
++    0, 131, 0, 131, 0, 131, 0, 131, 0, 131, 0, 131, 0, 131, 0, 129, 0, 131, 0, 131, 0, 131, 0, 131,
++    0, 0, 115, 1, 94, 5, 79, 8, 68, 12, 58, 16, 51, 21, 45, 25, 40, 29, 35, 32, 32, 35, 29, 38, 26,
++    42, 24, 44, 22, 47, 20, 49, 18, 52, 18, 53, 15, 56, 15, 59, 15, 65, 57, 66, 47, 68, 39, 69, 34,
++    72, 29, 74, 25, 76, 22, 77, 20, 80, 17, 82, 16, 83, 14, 85, 13, 86, 12, 88, 11, 89, 10, 89, 9,
++    92, 9, 92, 7, 94, 7, 95, 7, 0, 0, 0, 0, 3, 0, 45, 0, 72, 0, 89, 0, 99, 0, 106, 0, 110, 0, 114,
++    0, 116, 0, 118, 0, 119, 0, 120, 0, 121, 0, 122, 0, 0, 102, 0, 63, 3, 3, 45, 0, 72, 0, 89, 0, 99,
++    0, 106, 0, 110, 0, 114, 0, 116, 0, 118, 0, 119, 0, 120, 0, 121, 0, 122, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 112, 0, 85, 0, 32, 0,
++    62, 0, 80, 0, 90, 0, 99, 0, 106, 0, 110, 0, 114, 0, 116, 0, 118, 0, 119, 0, 120, 0, 121, 0, 122,
++    0, 0, 102, 0, 63, 3, 3, 45, 0, 72, 0, 89, 0, 99, 0, 106, 0, 110, 0, 114, 0, 116, 0, 118, 0, 119,
++    0, 120, 0, 121, 0, 122, 0, 66, 48, 68, 41, 69, 35, 70, 31, 73, 27, 75, 24, 76, 21, 77, 19, 80,
++    17, 82, 16, 83, 14, 85, 13, 86, 12, 87, 11, 89, 11, 89, 9, 91, 9, 92, 9, 92, 7, 94, 7, 131, 0,
++    131, 0, 131, 0, 130, 0, 131, 0, 131, 0, 131, 0, 130, 0, 131, 0, 131, 0, 131, 0, 131, 0, 131, 0,
++    131, 0, 131, 0, 129, 0, 131, 0, 131, 0, 131, 0, 131, 0, 0, 115, 1, 97, 4, 82, 7, 71, 11, 62, 15,
++    55, 18, 49, 22, 43, 25, 39, 29, 35, 32, 32, 35, 29, 38, 27, 41, 25, 43, 22, 46, 22, 48, 19, 50,
++    18, 53, 18, 54, 15, 65, 57, 66, 48, 68, 41, 68, 35, 71, 31, 73, 27, 75, 24, 76, 21, 78, 19, 80,
++    17, 82, 16, 83, 14, 85, 13, 86, 12, 87, 11, 87, 11, 90, 9, 91, 9, 92, 9, 92, 7, 0, 0, 0, 0, 0,
++    0, 1, 0, 34, 0, 58, 0, 74, 0, 86, 0, 94, 0, 100, 0, 105, 0, 109, 0, 111, 0, 113, 0, 115, 0, 117,
++    0, 0, 114, 0, 92, 0, 45, 1, 1, 34, 0, 58, 0, 74, 0, 86, 0, 94, 0, 100, 0, 105, 0, 109, 0, 111,
++    0, 113, 0, 115, 0, 117, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 119, 0, 103, 0, 62, 0, 13, 0, 40, 0, 58, 0, 74, 0, 86, 0, 94, 0, 100,
++    0, 105, 0, 109, 0, 111, 0, 113, 0, 115, 0, 117, 0, 0, 114, 0, 92, 0, 45, 1, 1, 34, 0, 58, 0, 74,
++    0, 86, 0, 94, 0, 100, 0, 105, 0, 109, 0, 111, 0, 113, 0, 115, 0, 117, 0, 66, 50, 68, 42, 69, 37,
++    70, 33, 72, 29, 74, 26, 75, 23, 76, 21, 78, 19, 80, 17, 82, 16, 83, 14, 85, 13, 85, 12, 87, 12,
++    87, 11, 90, 10, 90, 9, 91, 9, 92, 9, 131, 0, 131, 0, 131, 0, 130, 0, 131, 0, 131, 0, 131, 0,
++    130, 0, 131, 0, 131, 0, 131, 0, 131, 0, 131, 0, 131, 0, 131, 0, 129, 0, 131, 0, 131, 0, 131, 0,
++    131, 0, 0, 116, 1, 100, 4, 85, 6, 74, 10, 66, 13, 58, 16, 52, 20, 47, 23, 42, 26, 38, 29, 35,
++    33, 33, 34, 29, 38, 27, 40, 25, 43, 24, 44, 22, 48, 21, 48, 18, 51, 18, 65, 58, 66, 50, 68, 42,
++    68, 37, 70, 33, 72, 29, 74, 26, 75, 23, 77, 21, 78, 19, 80, 17, 82, 16, 83, 14, 85, 13, 85, 12,
++    86, 12, 88, 11, 90, 10, 90, 9, 91, 9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 27, 0, 48, 0, 63, 0, 75, 0,
++    84, 0, 91, 0, 97, 0, 101, 0, 104, 0, 107, 0, 110, 0, 0, 120, 0, 106, 0, 72, 0, 34, 0, 0, 27, 0,
++    48, 0, 63, 0, 75, 0, 84, 0, 91, 0, 97, 0, 101, 0, 104, 0, 107, 0, 110, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 121, 0, 110, 0, 80,
++    0, 40, 0, 1, 0, 27, 0, 48, 0, 63, 0, 75, 0, 84, 0, 91, 0, 97, 0, 101, 0, 104, 0, 107, 0, 110, 0,
++    0, 120, 0, 106, 0, 72, 0, 34, 0, 0, 27, 0, 48, 0, 63, 0, 75, 0, 84, 0, 91, 0, 97, 0, 101, 0,
++    104, 0, 107, 0, 110, 0, 66, 50, 67, 44, 68, 38, 69, 34, 72, 31, 73, 27, 75, 25, 76, 22, 78, 21,
++    79, 19, 80, 17, 82, 16, 83, 14, 85, 14, 85, 12, 86, 12, 87, 11, 89, 11, 90, 10, 90, 9, 131, 0,
++    131, 0, 131, 0, 130, 0, 131, 0, 131, 0, 131, 0, 130, 0, 131, 0, 131, 0, 131, 0, 131, 0, 131, 0,
++    131, 0, 131, 0, 129, 0, 131, 0, 131, 0, 131, 0, 131, 0, 0, 117, 1, 101, 3, 88, 5, 77, 9, 69, 12,
++    62, 15, 55, 18, 50, 22, 45, 24, 42, 27, 38, 29, 34, 33, 33, 34, 29, 38, 28, 39, 25, 43, 25, 43,
++    22, 46, 22, 48, 20, 65, 58, 66, 50, 67, 44, 68, 38, 70, 34, 72, 31, 73, 27, 74, 25, 76, 22, 78,
++    21, 79, 19, 80, 17, 82, 16, 83, 14, 85, 14, 84, 12, 87, 12, 87, 11, 89, 11, 90, 10, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 22, 0, 40, 0, 55, 0, 66, 0, 75, 0, 83, 0, 89, 0, 94, 0, 98, 0, 101, 0,
++    0, 122, 0, 113, 0, 89, 0, 58, 0, 27, 0, 0, 22, 0, 40, 0, 55, 0, 66, 0, 75, 0, 83, 0, 89, 0, 94,
++    0, 98, 0, 101, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 123, 0, 114, 0, 90, 0, 58, 0, 27, 0, 1, 0, 22, 0, 40, 0, 55, 0, 66, 0, 75, 0,
++    83, 0, 89, 0, 94, 0, 98, 0, 101, 0, 0, 122, 0, 113, 0, 89, 0, 58, 0, 27, 0, 0, 22, 0, 40, 0, 55,
++    0, 66, 0, 75, 0, 83, 0, 89, 0, 94, 0, 98, 0, 101, 0, 66, 51, 67, 45, 68, 40, 69, 35, 71, 32, 72,
++    29, 74, 26, 74, 24, 76, 22, 78, 20, 79, 19, 80, 17, 82, 16, 83, 14, 85, 14, 84, 13, 87, 12, 87,
++    11, 88, 11, 90, 11, 131, 0, 131, 0, 131, 0, 130, 0, 131, 0, 131, 0, 131, 0, 130, 0, 131, 0, 131,
++    0, 131, 0, 131, 0, 131, 0, 131, 0, 131, 0, 129, 0, 131, 0, 131, 0, 131, 0, 131, 0, 0, 118, 1,
++    103, 2, 90, 5, 80, 7, 71, 10, 64, 13, 58, 16, 53, 18, 48, 22, 44, 25, 41, 27, 38, 29, 34, 33,
++    33, 34, 29, 38, 29, 38, 26, 42, 25, 43, 23, 45, 22, 65, 59, 66, 51, 67, 45, 68, 40, 69, 35, 71,
++    32, 72, 29, 73, 26, 75, 24, 76, 22, 78, 20, 79, 19, 80, 17, 82, 16, 83, 14, 84, 14, 85, 13, 87,
++    12, 87, 11, 88, 11, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 19, 0, 35, 0, 48, 0, 59, 0, 68, 0,
++    76, 0, 82, 0, 87, 0, 91, 0, 0, 124, 0, 117, 0, 99, 0, 74, 0, 48, 0, 22, 0, 0, 19, 0, 35, 0, 48,
++    0, 59, 0, 68, 0, 76, 0, 82, 0, 87, 0, 91, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 124, 0, 117, 0, 99, 0, 74, 0, 48, 0, 22, 0, 0, 0,
++    19, 0, 35, 0, 48, 0, 59, 0, 68, 0, 76, 0, 82, 0, 87, 0, 91, 0, 0, 124, 0, 117, 0, 99, 0, 74, 0,
++    48, 0, 22, 0, 0, 19, 0, 35, 0, 48, 0, 59, 0, 68, 0, 76, 0, 82, 0, 87, 0, 91, 0, 66, 52, 67, 46,
++    68, 41, 69, 37, 70, 33, 72, 30, 73, 27, 74, 25, 76, 23, 77, 21, 78, 20, 80, 19, 80, 17, 82, 17,
++    82, 15, 83, 14, 85, 13, 86, 12, 87, 12, 87, 11, 131, 0, 131, 0, 131, 0, 130, 0, 131, 0, 131, 0,
++    131, 0, 130, 0, 131, 0, 131, 0, 131, 0, 131, 0, 131, 0, 131, 0, 131, 0, 129, 0, 131, 0, 131, 0,
++    131, 0, 131, 0, 0, 119, 0, 104, 2, 92, 5, 82, 7, 74, 10, 67, 12, 61, 15, 55, 18, 51, 20, 47, 22,
++    43, 25, 40, 28, 38, 29, 34, 33, 34, 33, 30, 37, 29, 38, 26, 41, 25, 43, 24, 65, 59, 66, 52, 67,
++    46, 68, 41, 69, 37, 70, 33, 72, 30, 72, 27, 75, 25, 76, 23, 77, 21, 78, 20, 80, 19, 80, 17, 82,
++    17, 81, 15, 84, 14, 85, 13, 86, 12, 87, 12, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 16,
++    0, 31, 0, 43, 0, 53, 0, 62, 0, 69, 0, 76, 0, 81, 0, 0, 124, 0, 120, 0, 106, 0, 86, 0, 63, 0, 40,
++    0, 19, 0, 0, 16, 0, 31, 0, 43, 0, 53, 0, 62, 0, 69, 0, 76, 0, 81, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 124, 0, 120, 0, 106, 0, 86,
++    0, 63, 0, 40, 0, 19, 0, 0, 0, 16, 0, 31, 0, 43, 0, 53, 0, 62, 0, 69, 0, 76, 0, 81, 0, 0, 124, 0,
++    120, 0, 106, 0, 86, 0, 63, 0, 40, 0, 19, 0, 0, 16, 0, 31, 0, 43, 0, 53, 0, 62, 0, 69, 0, 76, 0,
++    81, 0, 66, 52, 67, 47, 68, 42, 68, 38, 70, 34, 71, 31, 72, 29, 73, 26, 75, 24, 76, 23, 78, 21,
++    78, 19, 80, 19, 80, 17, 82, 17, 81, 15, 84, 14, 85, 13, 86, 12, 87, 12, 131, 0, 131, 0, 131, 0,
++    130, 0, 131, 0, 131, 0, 131, 0, 130, 0, 131, 0, 131, 0, 131, 0, 131, 0, 131, 0, 131, 0, 131, 0,
++    129, 0, 131, 0, 131, 0, 131, 0, 131, 0, 0, 119, 0, 105, 2, 94, 4, 85, 6, 76, 9, 69, 12, 63, 14,
++    58, 16, 53, 18, 49, 22, 46, 24, 43, 25, 39, 29, 38, 30, 34, 33, 34, 33, 30, 37, 29, 38, 27, 40,
++    25, 65, 59, 66, 52, 67, 47, 67, 42, 69, 38, 70, 34, 71, 31, 72, 29, 74, 26, 75, 24, 76, 23, 78,
++    21, 78, 19, 80, 19, 80, 17, 81, 17, 82, 15, 84, 14, 85, 13, 86, 12, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 14, 0, 27, 0, 39, 0, 48, 0, 57, 0, 64, 0, 70, 0, 0, 125, 0, 121, 0,
++    110, 0, 94, 0, 75, 0, 55, 0, 35, 0, 16, 0, 0, 14, 0, 27, 0, 39, 0, 48, 0, 57, 0, 64, 0, 70, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    125, 0, 121, 0, 110, 0, 94, 0, 75, 0, 55, 0, 35, 0, 16, 0, 0, 0, 14, 0, 27, 0, 39, 0, 48, 0, 57,
++    0, 64, 0, 70, 0, 0, 125, 0, 121, 0, 110, 0, 94, 0, 75, 0, 55, 0, 35, 0, 16, 0, 0, 14, 0, 27, 0,
++    39, 0, 48, 0, 57, 0, 64, 0, 70, 0, 66, 53, 67, 48, 68, 43, 68, 39, 69, 36, 70, 33, 72, 30, 72,
++    28, 75, 26, 75, 24, 76, 22, 78, 21, 78, 19, 80, 18, 80, 17, 81, 17, 82, 15, 84, 14, 85, 14, 85,
++    12, 131, 0, 131, 0, 131, 0, 131, 0, 131, 0, 131, 0, 131, 0, 130, 0, 131, 0, 131, 0, 131, 0, 131,
++    0, 131, 0, 131, 0, 131, 0, 129, 0, 131, 0, 131, 0, 131, 0, 131, 0, 0, 119, 0, 107, 2, 96, 4, 87,
++    5, 79, 7, 72, 10, 66, 12, 60, 15, 56, 18, 52, 20, 48, 22, 44, 25, 43, 25, 38, 29, 37, 30, 34,
++    33, 34, 33, 30, 37, 29, 38, 28, 65, 59, 66, 53, 67, 48, 67, 43, 68, 39, 69, 36, 70, 33, 71, 30,
++    73, 28, 75, 26, 75, 24, 76, 22, 78, 21, 78, 19, 80, 18, 80, 17, 82, 17, 82, 15, 84, 14, 85, 14,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 13, 0, 25, 0, 35, 0, 44, 0, 52, 0,
++    59, 0, 0, 125, 0, 122, 0, 114, 0, 100, 0, 84, 0, 66, 0, 48, 0, 31, 0, 14, 0, 0, 13, 0, 25, 0,
++    35, 0, 44, 0, 52, 0, 59, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 125, 0, 122, 0, 114, 0, 100, 0, 84, 0, 66, 0, 48, 0, 31, 0, 14, 0, 0,
++    0, 13, 0, 25, 0, 35, 0, 44, 0, 52, 0, 59, 0, 0, 125, 0, 122, 0, 114, 0, 100, 0, 84, 0, 66, 0,
++    48, 0, 31, 0, 14, 0, 0, 13, 0, 25, 0, 35, 0, 44, 0, 52, 0, 59, 0, 66, 54, 67, 48, 68, 44, 68,
++    40, 69, 37, 70, 34, 72, 31, 72, 29, 73, 26, 75, 25, 76, 24, 77, 21, 78, 21, 79, 19, 80, 18, 80,
++    17, 82, 17, 82, 15, 84, 14, 85, 14, 131, 0, 131, 0, 131, 0, 131, 0, 131, 0, 131, 0, 131, 0, 130,
++    0, 131, 0, 131, 0, 131, 0, 131, 0, 131, 0, 131, 0, 131, 0, 129, 0, 131, 0, 131, 0, 131, 0, 131,
++    0, 0, 119, 0, 108, 2, 97, 4, 88, 5, 81, 7, 74, 10, 68, 12, 63, 15, 58, 16, 53, 18, 50, 22, 48,
++    22, 43, 25, 42, 26, 38, 29, 37, 30, 34, 33, 34, 33, 30, 37, 29, 65, 59, 66, 54, 67, 48, 67, 44,
++    68, 40, 69, 37, 70, 34, 71, 31, 73, 29, 73, 26, 75, 25, 76, 24, 77, 21, 78, 21, 79, 19, 79, 18,
++    81, 17, 82, 17, 82, 15, 84, 14, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 12, 0, 22, 0, 32, 0, 41, 0, 48, 0, 0, 126, 0, 123, 0, 116, 0, 105, 0, 91, 0, 75, 0, 59, 0,
++    43, 0, 27, 0, 13, 0, 0, 12, 0, 22, 0, 32, 0, 41, 0, 48, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 126, 0, 123, 0, 116, 0, 105, 0, 91,
++    0, 75, 0, 59, 0, 43, 0, 27, 0, 13, 0, 0, 0, 12, 0, 22, 0, 32, 0, 41, 0, 48, 0, 0, 126, 0, 123,
++    0, 116, 0, 105, 0, 91, 0, 75, 0, 59, 0, 43, 0, 27, 0, 13, 0, 0, 12, 0, 22, 0, 32, 0, 41, 0, 48,
++    0, 66, 54, 66, 49, 67, 45, 68, 41, 69, 38, 70, 35, 71, 32, 71, 30, 73, 28, 75, 26, 75, 24, 76,
++    23, 77, 21, 78, 20, 79, 19, 79, 18, 81, 17, 82, 17, 82, 15, 84, 14, 131, 0, 131, 0, 131, 0, 130,
++    0, 131, 0, 131, 0, 131, 0, 130, 0, 131, 0, 131, 0, 131, 0, 131, 0, 131, 0, 131, 0, 131, 0, 129,
++    0, 131, 0, 131, 0, 131, 0, 131, 0, 0, 120, 0, 109, 1, 98, 3, 90, 5, 82, 7, 76, 9, 70, 11, 65,
++    12, 60, 15, 56, 18, 53, 18, 48, 22, 46, 23, 43, 25, 41, 27, 38, 29, 37, 30, 34, 33, 34, 33, 31,
++    65, 60, 66, 54, 66, 49, 67, 45, 68, 41, 69, 38, 70, 35, 70, 32, 72, 30, 73, 28, 75, 26, 75, 24,
++    76, 23, 77, 21, 78, 20, 78, 19, 80, 18, 81, 17, 82, 17, 82, 15, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 11, 0, 21, 0, 30, 0, 38, 0, 0, 126, 0, 124, 0, 118, 0,
++    109, 0, 97, 0, 83, 0, 68, 0, 53, 0, 39, 0, 25, 0, 12, 0, 0, 11, 0, 21, 0, 30, 0, 38, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 126, 0,
++    124, 0, 118, 0, 109, 0, 97, 0, 83, 0, 68, 0, 53, 0, 39, 0, 25, 0, 12, 0, 0, 0, 11, 0, 21, 0, 30,
++    0, 38, 0, 0, 126, 0, 124, 0, 118, 0, 109, 0, 97, 0, 83, 0, 68, 0, 53, 0, 39, 0, 25, 0, 12, 0, 0,
++    11, 0, 21, 0, 30, 0, 38, 0, 66, 55, 66, 50, 67, 45, 68, 42, 69, 39, 69, 35, 70, 33, 71, 31, 73,
++    29, 73, 26, 75, 25, 76, 24, 76, 22, 78, 21, 78, 20, 79, 19, 80, 18, 81, 17, 82, 17, 82, 15, 131,
++    0, 131, 0, 131, 0, 131, 0, 131, 0, 131, 0, 131, 0, 130, 0, 131, 0, 131, 0, 131, 0, 131, 0, 131,
++    0, 131, 0, 131, 0, 129, 0, 131, 0, 131, 0, 131, 0, 131, 0, 0, 120, 0, 110, 1, 100, 2, 91, 4, 84,
++    6, 78, 7, 71, 10, 66, 12, 62, 15, 59, 15, 53, 18, 51, 20, 48, 22, 45, 25, 43, 25, 40, 28, 38,
++    29, 37, 31, 34, 33, 34, 65, 60, 66, 55, 66, 50, 67, 45, 68, 42, 69, 39, 69, 35, 70, 33, 72, 31,
++    73, 29, 73, 26, 75, 25, 76, 24, 76, 22, 78, 21, 77, 20, 80, 19, 80, 18, 81, 17, 82, 17, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 10, 0, 19, 0, 27, 0, 0,
++    126, 0, 124, 0, 119, 0, 111, 0, 101, 0, 89, 0, 76, 0, 62, 0, 48, 0, 35, 0, 22, 0, 11, 0, 0, 10,
++    0, 19, 0, 27, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 126, 0, 124, 0, 119, 0, 111, 0, 101, 0, 89, 0, 76, 0, 62, 0, 48, 0, 35, 0, 22,
++    0, 11, 0, 0, 0, 10, 0, 19, 0, 27, 0, 0, 126, 0, 124, 0, 119, 0, 111, 0, 101, 0, 89, 0, 76, 0,
++    62, 0, 48, 0, 35, 0, 22, 0, 11, 0, 0, 10, 0, 19, 0, 27, 0, 64, 61, 65, 61, 66, 61, 65, 61, 66,
++    61, 66, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 65, 61, 66,
++    61, 66, 61, 66, 61, 66, 61, 97, 32, 77, 42, 72, 48, 68, 51, 68, 53, 68, 54, 67, 55, 66, 56, 67,
++    57, 66, 57, 66, 58, 66, 58, 66, 59, 66, 59, 66, 59, 65, 59, 66, 60, 66, 60, 66, 60, 66, 60, 4,
++    61, 34, 61, 43, 61, 48, 61, 51, 61, 53, 61, 55, 61, 56, 61, 57, 61, 57, 61, 58, 61, 58, 61, 59,
++    61, 59, 61, 59, 61, 60, 61, 60, 61, 60, 61, 60, 61, 60, 61, 64, 61, 65, 61, 66, 61, 65, 61, 66,
++    61, 66, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 65, 61, 66,
++    61, 66, 61, 66, 61, 66, 61, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 9, 0, 18, 0, 0, 126, 0, 125, 0, 120, 0, 113, 0, 104, 0, 94, 0, 82, 0, 69, 0, 57,
++    0, 44, 0, 32, 0, 21, 0, 10, 0, 0, 9, 0, 18, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 126, 0, 125, 0, 120, 0, 113, 0, 104, 0, 94, 0,
++    82, 0, 69, 0, 57, 0, 44, 0, 32, 0, 21, 0, 10, 0, 0, 0, 9, 0, 18, 0, 0, 126, 0, 125, 0, 120, 0,
++    113, 0, 104, 0, 94, 0, 82, 0, 69, 0, 57, 0, 44, 0, 32, 0, 21, 0, 10, 0, 0, 9, 0, 18, 0, 65, 61,
++    65, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61,
++    66, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66, 61, 66, 61, 108, 11, 87, 22, 79, 29, 74, 34, 72, 38,
++    71, 41, 70, 43, 68, 45, 68, 47, 68, 48, 68, 49, 68, 50, 67, 51, 67, 52, 67, 52, 66, 53, 67, 54,
++    66, 54, 66, 55, 66, 55, 0, 93, 12, 73, 22, 67, 29, 65, 34, 64, 38, 63, 41, 63, 44, 63, 46, 62,
++    47, 62, 49, 62, 50, 62, 51, 62, 51, 62, 52, 62, 53, 62, 53, 62, 54, 62, 55, 62, 55, 62, 65, 61,
++    65, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61,
++    66, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66, 61, 66, 61, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 8, 0, 0, 126, 0, 125, 0, 121, 0, 115, 0, 107,
++    0, 98, 0, 87, 0, 76, 0, 64, 0, 52, 0, 41, 0, 30, 0, 19, 0, 9, 0, 0, 8, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 126, 0, 125, 0, 121,
++    0, 115, 0, 107, 0, 98, 0, 87, 0, 76, 0, 64, 0, 52, 0, 41, 0, 30, 0, 19, 0, 9, 0, 0, 0, 8, 0, 0,
++    126, 0, 125, 0, 121, 0, 115, 0, 107, 0, 98, 0, 87, 0, 76, 0, 64, 0, 52, 0, 41, 0, 30, 0, 19, 0,
++    9, 0, 0, 8, 0, 65, 61, 65, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66, 61,
++    66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66, 61, 66, 61, 114, 6, 95, 13,
++    86, 20, 79, 25, 77, 29, 74, 32, 73, 35, 71, 37, 70, 39, 70, 41, 69, 42, 69, 44, 68, 45, 68, 46,
++    68, 47, 67, 48, 68, 48, 68, 49, 67, 50, 67, 51, 0, 104, 6, 84, 13, 75, 20, 71, 25, 68, 29, 67,
++    32, 65, 35, 65, 38, 64, 39, 64, 41, 63, 43, 63, 44, 63, 45, 63, 46, 63, 47, 63, 48, 63, 48, 62,
++    49, 62, 50, 62, 65, 61, 65, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66, 61,
++    66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66, 61, 66, 61, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 126, 0, 125,
++    0, 122, 0, 117, 0, 110, 0, 101, 0, 91, 0, 81, 0, 70, 0, 59, 0, 48, 0, 38, 0, 27, 0, 18, 0, 8, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 126, 0, 125, 0, 122, 0, 117, 0, 110, 0, 101, 0, 91, 0, 81, 0, 70, 0, 59, 0, 48, 0, 38, 0, 27,
++    0, 18, 0, 8, 0, 0, 0, 0, 126, 0, 125, 0, 122, 0, 117, 0, 110, 0, 101, 0, 91, 0, 81, 0, 70, 0,
++    59, 0, 48, 0, 38, 0, 27, 0, 18, 0, 8, 0, 0, 66, 61, 65, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66,
++    61, 65, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66,
++    61, 66, 61, 117, 3, 100, 9, 90, 14, 84, 19, 81, 23, 78, 26, 76, 29, 73, 31, 73, 34, 72, 35, 71,
++    37, 70, 38, 70, 40, 69, 41, 69, 42, 68, 43, 68, 44, 68, 45, 68, 46, 68, 46, 0, 109, 4, 91, 9,
++    81, 14, 76, 19, 72, 23, 70, 26, 68, 29, 67, 31, 66, 34, 66, 36, 65, 37, 65, 39, 64, 40, 64, 41,
++    64, 42, 63, 43, 63, 44, 63, 45, 63, 46, 63, 66, 61, 65, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66,
++    61, 65, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66,
++    61, 66, 61, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 31, 31, 63, 0, 102, 0, 114, 0, 120, 0, 122, 0, 124, 0, 124, 0, 125, 0, 125, 0, 126,
++    0, 126, 0, 126, 0, 126, 0, 126, 0, 126, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 31, 31, 0, 63, 0, 102, 0, 114, 0, 120, 0, 122, 0, 124,
++    0, 124, 0, 125, 0, 125, 0, 126, 0, 126, 0, 126, 0, 126, 0, 126, 0, 126, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 65, 61, 65, 61, 66, 61,
++    65, 61, 66, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61,
++    65, 61, 66, 61, 66, 61, 66, 61, 66, 61, 119, 2, 104, 6, 95, 11, 88, 15, 84, 18, 81, 21, 79, 24,
++    76, 27, 75, 29, 74, 31, 73, 33, 72, 34, 72, 35, 71, 37, 70, 38, 69, 39, 69, 40, 69, 41, 69, 42,
++    68, 43, 0, 112, 2, 96, 7, 86, 11, 80, 15, 76, 18, 73, 22, 71, 24, 70, 27, 69, 29, 68, 31, 67,
++    33, 66, 34, 66, 36, 65, 37, 65, 38, 64, 39, 64, 40, 64, 41, 64, 42, 63, 65, 61, 65, 61, 66, 61,
++    65, 61, 66, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61,
++    65, 61, 66, 61, 66, 61, 66, 61, 66, 61, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 63, 10, 10, 63, 0, 92, 0, 106, 0, 113, 0, 117, 0, 120,
++    0, 121, 0, 122, 0, 123, 0, 124, 0, 124, 0, 125, 0, 125, 0, 125, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 63, 0, 10, 10, 0, 63, 0, 92,
++    0, 106, 0, 113, 0, 117, 0, 120, 0, 121, 0, 122, 0, 123, 0, 124, 0, 124, 0, 125, 0, 125, 0, 125,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    65, 61, 65, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66, 61, 66, 61,
++    66, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66, 61, 66, 61, 120, 2, 107, 5, 98, 8, 91, 12,
++    87, 15, 84, 18, 81, 20, 78, 23, 77, 25, 76, 27, 75, 29, 74, 30, 73, 32, 72, 33, 72, 34, 70, 36,
++    70, 37, 70, 38, 70, 39, 69, 39, 0, 114, 2, 100, 5, 91, 8, 84, 12, 80, 15, 77, 18, 74, 20, 72,
++    23, 71, 25, 70, 27, 69, 29, 68, 31, 68, 32, 66, 33, 66, 34, 66, 36, 65, 37, 65, 38, 65, 39, 64,
++    65, 61, 65, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66, 61, 66, 61,
++    66, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66, 61, 66, 61, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 102, 0, 63, 3, 3, 45, 0, 72,
++    0, 89, 0, 99, 0, 106, 0, 110, 0, 114, 0, 116, 0, 118, 0, 119, 0, 120, 0, 121, 0, 122, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 102,
++    0, 63, 0, 3, 3, 0, 45, 0, 72, 0, 89, 0, 99, 0, 106, 0, 110, 0, 114, 0, 116, 0, 118, 0, 119, 0,
++    120, 0, 121, 0, 122, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 65, 61, 65, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66,
++    61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66, 61, 66, 61, 121, 1, 109,
++    4, 101, 7, 94, 10, 90, 13, 86, 15, 84, 18, 81, 20, 79, 22, 78, 24, 76, 26, 75, 27, 75, 29, 74,
++    30, 73, 31, 72, 33, 72, 34, 72, 35, 71, 35, 70, 37, 0, 116, 1, 102, 4, 94, 7, 87, 10, 83, 13,
++    79, 16, 77, 18, 75, 20, 73, 22, 72, 24, 70, 26, 69, 27, 69, 29, 68, 30, 68, 32, 67, 33, 66, 34,
++    66, 35, 66, 36, 65, 65, 61, 65, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66,
++    61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66, 61, 66, 61, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 114, 0,
++    92, 0, 45, 1, 1, 34, 0, 58, 0, 74, 0, 86, 0, 94, 0, 100, 0, 105, 0, 109, 0, 111, 0, 113, 0, 115,
++    0, 117, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 114, 0, 92, 0, 45, 0, 1, 1, 0, 34, 0, 58, 0, 74, 0, 86, 0, 94, 0, 100, 0, 105, 0,
++    109, 0, 111, 0, 113, 0, 115, 0, 117, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 65, 61, 65, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66, 61, 65,
++    61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66, 61, 66,
++    61, 122, 1, 111, 3, 103, 6, 96, 8, 93, 11, 89, 13, 86, 16, 83, 17, 81, 20, 80, 21, 78, 23, 77,
++    25, 76, 26, 75, 27, 75, 29, 72, 30, 73, 31, 73, 32, 72, 33, 72, 34, 0, 117, 1, 105, 3, 97, 6,
++    90, 8, 86, 11, 82, 13, 79, 16, 77, 18, 75, 20, 74, 22, 72, 23, 71, 25, 70, 26, 69, 28, 69, 29,
++    68, 30, 68, 31, 68, 32, 67, 33, 66, 65, 61, 65, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66, 61, 65,
++    61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66, 61, 66,
++    61, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 120, 0, 106, 0, 72, 0, 34, 0, 0, 27, 0, 48, 0, 63, 0, 75, 0, 84, 0, 91, 0, 97, 0, 101, 0,
++    104, 0, 107, 0, 110, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 120, 0, 106, 0, 72, 0, 34, 0, 0, 0, 0, 27, 0, 48, 0, 63, 0, 75, 0, 84,
++    0, 91, 0, 97, 0, 101, 0, 104, 0, 107, 0, 110, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 65, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66,
++    61, 65, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66,
++    61, 66, 61, 123, 1, 113, 2, 105, 5, 98, 7, 95, 9, 91, 12, 88, 14, 85, 16, 83, 17, 82, 19, 80,
++    21, 78, 22, 78, 24, 76, 25, 76, 26, 74, 28, 75, 29, 73, 30, 73, 31, 73, 32, 0, 118, 1, 107, 3,
++    99, 5, 93, 7, 88, 9, 84, 12, 82, 14, 79, 16, 77, 17, 76, 19, 74, 21, 73, 23, 72, 24, 71, 25, 70,
++    27, 69, 28, 69, 29, 68, 30, 68, 31, 68, 65, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66, 61,
++    65, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66, 61,
++    66, 61, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 122, 0, 113, 0, 89, 0, 58, 0, 27, 0, 0, 22, 0, 40, 0, 55, 0, 66, 0, 75, 0, 83, 0,
++    89, 0, 94, 0, 98, 0, 101, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 122, 0, 113, 0, 89, 0, 58, 0, 27, 0, 0, 0, 0, 22, 0, 40, 0, 55, 0,
++    66, 0, 75, 0, 83, 0, 89, 0, 94, 0, 98, 0, 101, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 65, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66, 61,
++    66, 61, 65, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66, 61,
++    66, 61, 66, 61, 123, 0, 114, 2, 107, 4, 100, 6, 97, 8, 93, 10, 90, 12, 86, 14, 85, 16, 83, 17,
++    82, 19, 80, 21, 79, 22, 78, 23, 77, 24, 75, 26, 75, 26, 75, 28, 75, 29, 73, 29, 0, 119, 0, 108,
++    2, 101, 4, 95, 6, 90, 8, 87, 10, 84, 12, 81, 14, 79, 16, 77, 17, 76, 19, 74, 21, 73, 22, 72, 24,
++    72, 24, 70, 26, 70, 27, 69, 28, 69, 29, 69, 65, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66,
++    61, 65, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66,
++    61, 66, 61, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 124, 0, 117, 0, 99, 0, 74, 0, 48, 0, 22, 0, 0, 19, 0, 35, 0, 48, 0, 59, 0, 68, 0,
++    76, 0, 82, 0, 87, 0, 91, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 124, 0, 117, 0, 99, 0, 74, 0, 48, 0, 22, 0, 0, 0, 0, 19, 0, 35, 0,
++    48, 0, 59, 0, 68, 0, 76, 0, 82, 0, 87, 0, 91, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 65, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66,
++    61, 65, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66,
++    61, 66, 61, 124, 0, 115, 2, 108, 3, 102, 5, 99, 7, 94, 9, 92, 11, 88, 12, 87, 14, 85, 16, 83,
++    17, 82, 19, 80, 20, 79, 21, 78, 23, 76, 24, 76, 25, 76, 26, 75, 26, 75, 28, 0, 119, 0, 110, 2,
++    102, 4, 97, 5, 92, 7, 89, 9, 86, 11, 83, 13, 81, 15, 79, 16, 78, 17, 76, 19, 75, 20, 74, 21, 72,
++    23, 72, 24, 71, 25, 70, 27, 70, 27, 69, 65, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66, 61,
++    65, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66, 61,
++    66, 61, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 124, 0, 120, 0, 106, 0, 86, 0, 63, 0, 40, 0, 19, 0, 0, 16, 0, 31, 0, 43, 0, 53, 0,
++    62, 0, 69, 0, 76, 0, 81, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 124, 0, 120, 0, 106, 0, 86, 0, 63, 0, 40, 0, 19, 0, 0, 0, 0, 16, 0,
++    31, 0, 43, 0, 53, 0, 62, 0, 69, 0, 76, 0, 81, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 65, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66,
++    61, 65, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66,
++    61, 66, 61, 124, 0, 116, 2, 110, 3, 104, 5, 100, 6, 96, 8, 93, 10, 90, 11, 88, 13, 86, 14, 85,
++    16, 83, 17, 82, 19, 80, 20, 80, 21, 77, 22, 78, 24, 76, 24, 76, 25, 76, 26, 0, 119, 0, 111, 2,
++    104, 3, 99, 5, 94, 6, 90, 8, 87, 10, 85, 11, 83, 13, 80, 15, 79, 16, 78, 17, 76, 19, 75, 20, 74,
++    21, 73, 22, 72, 24, 72, 24, 70, 25, 70, 65, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66, 61,
++    65, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66, 61,
++    66, 61, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 125, 0, 121, 0, 110, 0, 94, 0, 75, 0, 55, 0, 35, 0, 16, 0, 0, 14, 0, 27, 0, 39, 0,
++    48, 0, 57, 0, 64, 0, 70, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 125, 0, 121, 0, 110, 0, 94, 0, 75, 0, 55, 0, 35, 0, 16, 0, 0, 0, 0,
++    14, 0, 27, 0, 39, 0, 48, 0, 57, 0, 64, 0, 70, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 65, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66,
++    61, 65, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66,
++    61, 66, 61, 125, 0, 117, 1, 111, 2, 105, 4, 101, 6, 98, 7, 95, 9, 91, 11, 90, 12, 88, 13, 86,
++    14, 85, 16, 83, 17, 82, 19, 80, 19, 79, 21, 78, 21, 78, 23, 77, 24, 76, 24, 0, 120, 0, 112, 1,
++    105, 3, 100, 4, 96, 6, 92, 7, 89, 9, 86, 11, 84, 12, 82, 13, 80, 15, 79, 16, 78, 17, 76, 19, 75,
++    19, 74, 21, 74, 21, 72, 23, 72, 24, 71, 65, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66, 61,
++    65, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66, 61,
++    66, 61, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 125, 0, 122, 0, 114, 0, 100, 0, 84, 0, 66, 0, 48, 0, 31, 0, 14, 0, 0, 13, 0, 25, 0,
++    35, 0, 44, 0, 52, 0, 59, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 125, 0, 122, 0, 114, 0, 100, 0, 84, 0, 66, 0, 48, 0, 31, 0, 14, 0, 0,
++    0, 0, 13, 0, 25, 0, 35, 0, 44, 0, 52, 0, 59, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 65, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66,
++    61, 65, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66,
++    61, 66, 61, 125, 0, 118, 1, 112, 2, 106, 3, 103, 5, 99, 6, 96, 8, 93, 9, 91, 11, 89, 12, 87, 13,
++    85, 14, 85, 16, 83, 17, 82, 19, 79, 19, 80, 21, 79, 21, 78, 22, 78, 24, 0, 120, 0, 113, 1, 106,
++    3, 102, 4, 97, 5, 93, 6, 90, 8, 88, 9, 85, 11, 83, 13, 82, 14, 80, 15, 78, 16, 78, 17, 76, 19,
++    76, 19, 74, 21, 74, 21, 73, 22, 72, 65, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66, 61, 65,
++    61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66, 61, 66,
++    61, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 126, 0, 123, 0, 116, 0, 105, 0, 91, 0, 75, 0, 59, 0, 43, 0, 27, 0, 13, 0, 0, 12, 0, 22, 0,
++    32, 0, 41, 0, 48, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 126, 0, 123, 0, 116, 0, 105, 0, 91, 0, 75, 0, 59, 0, 43, 0, 27, 0, 13, 0,
++    0, 0, 0, 12, 0, 22, 0, 32, 0, 41, 0, 48, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 65, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66,
++    61, 65, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66,
++    61, 66, 61, 125, 0, 118, 1, 113, 2, 108, 3, 104, 5, 100, 6, 97, 7, 94, 9, 92, 10, 90, 11, 89,
++    12, 87, 14, 85, 14, 85, 17, 82, 17, 81, 18, 81, 19, 80, 20, 79, 21, 78, 21, 0, 121, 0, 113, 1,
++    108, 2, 102, 4, 98, 5, 95, 6, 92, 7, 89, 9, 87, 10, 85, 11, 83, 13, 81, 14, 80, 15, 78, 17, 78,
++    17, 76, 19, 76, 19, 75, 20, 74, 21, 74, 65, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66, 61,
++    65, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66, 61,
++    66, 61, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 126, 0, 124, 0, 118, 0, 109, 0, 97, 0, 83, 0, 68, 0, 53, 0, 39, 0, 25, 0, 12, 0, 0,
++    11, 0, 21, 0, 30, 0, 38, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 126, 0, 124, 0, 118, 0, 109, 0, 97, 0, 83, 0, 68, 0, 53, 0, 39, 0,
++    25, 0, 12, 0, 0, 0, 0, 11, 0, 21, 0, 30, 0, 38, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 65, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66, 61,
++    66, 61, 65, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66, 61,
++    66, 61, 66, 61, 125, 0, 119, 1, 114, 2, 109, 3, 105, 4, 102, 6, 99, 7, 95, 8, 94, 9, 92, 11, 90,
++    12, 88, 12, 87, 14, 85, 15, 84, 17, 81, 17, 82, 18, 81, 19, 80, 20, 80, 21, 0, 121, 0, 114, 1,
++    109, 2, 104, 3, 99, 4, 96, 6, 93, 7, 91, 8, 88, 9, 86, 11, 84, 12, 83, 13, 81, 14, 80, 15, 78,
++    17, 78, 17, 76, 18, 76, 19, 75, 20, 74, 65, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66, 61,
++    65, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66, 61,
++    66, 61, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 126, 0, 124, 0, 119, 0, 111, 0, 101, 0, 89, 0, 76, 0, 62, 0, 48, 0, 35, 0, 22, 0,
++    11, 0, 0, 10, 0, 19, 0, 27, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 126, 0, 124, 0, 119, 0, 111, 0, 101, 0, 89, 0, 76, 0, 62, 0, 48,
++    0, 35, 0, 22, 0, 11, 0, 0, 0, 0, 10, 0, 19, 0, 27, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 65, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66,
++    61, 66, 61, 65, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66,
++    61, 66, 61, 66, 61, 125, 0, 120, 1, 114, 2, 110, 2, 106, 3, 103, 5, 100, 6, 96, 7, 95, 9, 92,
++    10, 91, 11, 90, 12, 87, 12, 86, 14, 85, 15, 83, 17, 82, 17, 82, 18, 81, 19, 80, 19, 0, 121, 0,
++    115, 1, 109, 2, 105, 3, 101, 4, 97, 5, 94, 6, 92, 7, 89, 9, 87, 10, 85, 11, 84, 13, 83, 13, 81,
++    15, 80, 15, 78, 17, 78, 17, 76, 18, 76, 19, 75, 65, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66, 61,
++    66, 61, 65, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66, 61,
++    66, 61, 66, 61, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 126, 0, 125, 0, 120, 0, 113, 0, 104, 0, 94, 0, 82, 0, 69, 0, 57, 0, 44, 0, 32,
++    0, 21, 0, 10, 0, 0, 9, 0, 18, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 126, 0, 125, 0, 120, 0, 113, 0, 104, 0, 94, 0, 82, 0, 69, 0,
++    57, 0, 44, 0, 32, 0, 21, 0, 10, 0, 0, 0, 0, 9, 0, 18, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 65, 61, 66, 61, 66, 61, 65, 61, 66, 61,
++    66, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 65, 61, 66, 61,
++    66, 61, 66, 61, 66, 61, 126, 0, 120, 1, 115, 2, 110, 2, 107, 3, 104, 5, 101, 6, 98, 7, 95, 7,
++    94, 9, 92, 11, 90, 11, 89, 12, 87, 13, 86, 14, 84, 15, 84, 17, 82, 17, 82, 18, 81, 19, 0, 121,
++    0, 115, 1, 110, 2, 105, 3, 102, 4, 98, 5, 95, 6, 93, 7, 91, 8, 88, 9, 86, 11, 85, 11, 83, 13,
++    82, 13, 80, 15, 80, 15, 78, 17, 78, 17, 77, 18, 76, 65, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66,
++    61, 66, 61, 65, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66,
++    61, 66, 61, 66, 61, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 126, 0, 125, 0, 121, 0, 115, 0, 107, 0, 98, 0, 87, 0, 76, 0, 64, 0, 52,
++    0, 41, 0, 30, 0, 19, 0, 9, 0, 0, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 126, 0, 125, 0, 121, 0, 115, 0, 107, 0, 98, 0, 87, 0, 76,
++    0, 64, 0, 52, 0, 41, 0, 30, 0, 19, 0, 9, 0, 0, 0, 0, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 65, 61, 65, 61, 66, 61, 65, 61, 66, 61,
++    66, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 65, 61, 66, 61,
++    66, 61, 66, 61, 66, 61, 126, 0, 120, 0, 116, 1, 111, 2, 108, 3, 104, 4, 101, 5, 98, 6, 97, 7,
++    95, 9, 92, 9, 91, 11, 90, 11, 88, 12, 87, 13, 85, 14, 85, 15, 84, 17, 82, 17, 82, 18, 0, 121, 0,
++    116, 0, 111, 2, 106, 3, 102, 4, 99, 5, 96, 5, 94, 6, 91, 7, 89, 9, 88, 9, 85, 11, 85, 12, 83,
++    13, 82, 13, 80, 15, 80, 15, 78, 17, 78, 17, 77, 65, 61, 65, 61, 66, 61, 65, 61, 66, 61, 66, 61,
++    66, 61, 65, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66, 61,
++    66, 61, 66, 61, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 126, 0, 125, 0, 122, 0, 117, 0, 110, 0, 101, 0, 91, 0, 81, 0, 70, 0, 59, 0,
++    48, 0, 38, 0, 27, 0, 18, 0, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 126, 0, 125, 0, 122, 0, 117, 0, 110, 0, 101, 0, 91, 0, 81,
++    0, 70, 0, 59, 0, 48, 0, 38, 0, 27, 0, 18, 0, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 65, 61, 65, 61, 66, 61, 65, 61, 66, 61,
++    66, 61, 66, 61, 65, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 65, 61, 66, 61,
++    66, 61, 66, 61, 66, 61, 126, 0, 121, 0, 116, 1, 112, 2, 108, 3, 105, 3, 102, 5, 99, 6, 98, 7,
++    95, 7, 94, 9, 92, 10, 90, 11, 90, 12, 87, 12, 86, 14, 85, 14, 85, 15, 84, 17, 82, 17, 0, 121, 0,
++    116, 0, 112, 1, 107, 2, 103, 3, 100, 4, 97, 5, 95, 6, 93, 7, 91, 8, 88, 9, 87, 10, 85, 11, 84,
++    12, 83, 13, 81, 14, 80, 15, 80, 15, 78, 17, 78, 65, 61, 65, 61, 66, 61, 65, 61, 66, 61, 66, 61,
++    66, 61, 65, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 66, 61, 65, 61, 66, 61, 66, 61,
++    66, 61, 66, 61,
++};
++
++inline constexpr unsigned char kSearch[1024] = {
++    254, 254, 0, 127, 127, 0, 0, 254, 254, 0, 127, 127, 0, 0, 0, 0, 0, 0, 0, 0, 0, 127, 127, 0, 127,
++    127, 0, 0, 127, 127, 0, 127, 127, 254, 127, 0, 0, 0, 0, 0, 127, 127, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 254, 254, 0, 127, 127, 0, 0, 254, 254, 0, 127, 127, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 127, 127, 0, 127, 127, 0, 0, 127, 127, 0, 127, 127, 254, 127, 0, 0, 0, 0,
++    0, 127, 127, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 254, 254, 0, 127,
++    127, 0, 0, 254, 254, 0, 127, 127, 0, 0, 0, 0, 0, 0, 0, 0, 0, 127, 127, 0, 127, 127, 0, 0, 127,
++    127, 0, 127, 127, 254, 127, 0, 0, 0, 0, 0, 127, 127, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 254, 254, 0, 127, 127, 0, 0, 254, 254, 0, 127, 127, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 127, 127, 0, 127, 127, 0, 0, 127, 127, 0, 127, 127, 254, 127, 0, 0, 0, 0, 0, 127, 127, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 127, 127, 0, 127, 127, 0, 0, 127,
++    127, 0, 127, 127, 0, 0, 0, 0, 0, 0, 0, 0, 0, 127, 127, 0, 127, 127, 0, 0, 127, 127, 0, 127, 127,
++    127, 127, 0, 0, 0, 0, 0, 127, 127, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 127, 127, 0, 127, 127, 0, 0, 127, 127, 0, 127, 127, 0, 0, 0, 0, 0, 0, 0, 0, 0, 127, 127,
++    0, 127, 127, 0, 0, 127, 127, 0, 127, 127, 127, 127, 0, 0, 0, 0, 0, 127, 127, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 127, 127, 0, 127, 127, 0, 0, 127, 127, 0, 127,
++    127, 0, 0, 0, 0, 0, 0, 0, 0, 0, 127, 127, 0, 127, 127, 0, 0, 127, 127, 0, 127, 127, 127, 127, 0,
++    0, 0, 0, 0, 127, 127, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 127,
++    127, 0, 127, 127, 0, 0, 127, 127, 0, 127, 127, 0, 0, 0, 0, 0, 0, 0, 0, 0, 127, 127, 0, 127, 127,
++    0, 0, 127, 127, 0, 127, 127, 127, 127, 0, 0, 0, 0, 0, 127, 127, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++};
++// clang-format on
++
++}  // namespace rex::graphics::vulkan::smaa
 diff --git a/src/graphics/vulkan/temporal.cpp b/src/graphics/vulkan/temporal.cpp
 new file mode 100644
-index 00000000..6c9f32ee
+index 00000000..5488116e
 --- /dev/null
 +++ b/src/graphics/vulkan/temporal.cpp
-@@ -0,0 +1,1330 @@
+@@ -0,0 +1,1351 @@
 +#include <rex/graphics/vulkan/temporal.h>
 +
 +#include <algorithm>
@@ -3513,6 +5617,7 @@ index 00000000..6c9f32ee
 +#include <functional>
 +#include <string_view>
 +
++#include <rex/cvar.h>
 +#include <rex/graphics/vulkan/command_processor.h>
 +#include <rex/graphics/vulkan/deferred_command_buffer.h>
 +#include <rex/graphics/vulkan/frame_log.h>
@@ -3526,6 +5631,10 @@ index 00000000..6c9f32ee
 +#include <ffx_api/ffx_upscale.h>
 +#include <ffx_api/vk/ffx_api_vk.h>
 +#endif
++
++REXCVAR_DEFINE_DOUBLE(scene_mip_bias, 0.0, "GPU",
++                      "Mip bias of the main scene's textures; negative is sharper")
++    .range(-3.0, 3.0);
 +
 +namespace rex::graphics::vulkan {
 +
@@ -3830,6 +5939,7 @@ index 00000000..6c9f32ee
 +  if (const char* v = Env("NHL_TAA_UPSCALE_TEST")) {
 +    output_scale_ = uint32_t(std::clamp(std::atoi(v), 1, 3));
 +  }
++  mip_bias_ = float(REXCVAR_GET(scene_mip_bias));
 +  if (const char* v = Env("NHL_TAA_MIP_BIAS")) mip_bias_ = float(std::atof(v));
 +  if (const char* v = Env("NHL_TAA_DUMP")) dump_folder_ = v;
 +#if defined(REX_HAS_FIDELITYFX_RUNTIME) && REX_HAS_FIDELITYFX_RUNTIME
@@ -3904,7 +6014,7 @@ index 00000000..6c9f32ee
 +}
 +
 +void TemporalPass::AdjustViewport(const RegisterFile& regs, draw_util::ViewportInfo& viewport) {
-+  if (!active() || !IsMainSceneDraw(regs)) return;
++  if (!(active() || follow_scene_) || !IsMainSceneDraw(regs)) return;
 +  if (!scene_seen_) {
 +    scene_seen_ = true;
 +    scene_pitch_ = regs.Get<reg::RB_SURFACE_INFO>().surface_pitch;
@@ -3934,8 +6044,23 @@ index 00000000..6c9f32ee
 +  }
 +}
 +
++bool TemporalPass::IsGameFilterDraw(const RegisterFile& regs, uint32_t used_texture_mask) const {
++  if (!reads_seen_ || used_texture_mask != 0b111) return false;
++  for (uint32_t i = 0; i < 3; ++i) {
++    const auto fetch = regs.GetTextureFetch(i);
++    if ((uint32_t(fetch.base_address) << 12) != color_base_ ||
++        uint32_t(fetch.size_2d.width) + 1 != kSceneWidth ||
++        uint32_t(fetch.size_2d.height) + 1 != kSceneHeight) {
++      return false;
++    }
++  }
++  // Its sample distances lie on both sides of the pixel.
++  auto c = [&](uint32_t i) { return regs.Get<float>(XE_GPU_REG_SHADER_CONSTANT_256_X + i); };
++  return c(0) != 0.0f && c(0) == -c(2) && c(1) == -c(3);
++}
++
 +void TemporalPass::OnSwap() {
-+  if (!active()) return;
++  if (!active() && !follow_scene_) return;
 +  if (!ran_) previous_captures_.clear();
 +  captures_.clear();
 +  capture_ordinals_.clear();
@@ -4831,7 +6956,7 @@ index 00000000..6c9f32ee
 +
 +}  // namespace rex::graphics::vulkan
 diff --git a/src/graphics/vulkan/texture_cache.cpp b/src/graphics/vulkan/texture_cache.cpp
-index 7d05cd3b..97507c08 100644
+index 910c2cd4..b600179e 100644
 --- a/src/graphics/vulkan/texture_cache.cpp
 +++ b/src/graphics/vulkan/texture_cache.cpp
 @@ -798,6 +798,7 @@ VulkanTextureCache::SamplerParameters VulkanTextureCache::GetSamplerParameters(
@@ -4921,7 +7046,55 @@ index 7d05cd3b..97507c08 100644
    VulkanCommandProcessor::ScratchBufferAcquisition scratch_buffer_acquisition(
        command_processor_.AcquireScratchGpuBuffer(
            host_buffer_size, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT));
-@@ -2390,59 +2449,123 @@ VulkanTextureCache::VulkanTextureCache(const RegisterFile& register_file,
+@@ -1727,45 +1786,8 @@ bool VulkanTextureCache::LoadTextureDataFromResidentMemoryImpl(Texture& texture,
+                                           sizeof(load_constants.host_offset),
+                                           &load_constants.host_offset);
+       }
+-      // [VP6-FIX] rexglue's rebuilt texture-load compute shader corrupts
+-      // non-tiled textures whose guest row pitch exceeds the packed host pitch
+-      // (row padding) -> green. This hits the VP6 movie chroma planes (e.g. 640
+-      // wide, 768 guest pitch); the luma plane (pitch==width, no padding) and
+-      // every tiled texture are unaffected. For the pure-copy k_8 case, bypass
+-      // the shader with a GPU-side multi-region buffer copy that repacks the
+-      // guest 768-stride rows into the scratch's packed host stride. Guest RAM
+-      // is NOT modified (VP6 inter-frame references depend on it).
+-      bool vp6_repack = !texture_key.tiled &&
+-                        guest_format == xenos::TextureFormat::k_8 &&
+-                        !texture_key.scaled_resolve && level_first == 0 &&
+-                        level_last == 0 && array_size == 1 && !is_3d &&
+-                        level_guest_layout.row_pitch_bytes != load_constants.host_pitch;
+-      if (vp6_repack) {
+-        command_processor_.PushBufferMemoryBarrier(
+-            scratch_buffer, 0, VK_WHOLE_SIZE,
+-            scratch_buffer_acquisition.SetStageMask(VK_PIPELINE_STAGE_TRANSFER_BIT),
+-            VK_PIPELINE_STAGE_TRANSFER_BIT,
+-            scratch_buffer_acquisition.SetAccessMask(VK_ACCESS_TRANSFER_WRITE_BIT),
+-            VK_ACCESS_TRANSFER_WRITE_BIT);
+-        command_processor_.SubmitBarriers(true);
+-        const uint64_t src_base = uint64_t(texture_key.base_page) << 12;
+-        const uint32_t guest_pitch = level_guest_layout.row_pitch_bytes;
+-        const uint32_t host_pitch = load_constants.host_pitch;
+-        const uint32_t row_bytes = level_width * bytes_per_block;
+-        std::vector<VkBufferCopy> regions(level_height);
+-        for (uint32_t row = 0; row < level_height; ++row) {
+-          regions[row].srcOffset = src_base + uint64_t(row) * guest_pitch;
+-          regions[row].dstOffset =
+-              uint64_t(load_constants.host_offset) + uint64_t(row) * host_pitch;
+-          regions[row].size = row_bytes;
+-        }
+-        command_buffer.CmdVkCopyBuffer(vulkan_shared_memory.buffer(), scratch_buffer,
+-                                       uint32_t(regions.size()), regions.data());
+-      } else {
+-        command_processor_.SubmitBarriers(true);
+-        command_buffer.CmdVkDispatch(group_count_x, group_count_y,
+-                                     load_constants.size_blocks[2]);
+-      }
++      command_processor_.SubmitBarriers(true);
++      command_buffer.CmdVkDispatch(group_count_x, group_count_y, load_constants.size_blocks[2]);
+       load_constants.guest_offset += level_array_slice_stride_bytes_scaled;
+       load_constants.host_offset += uint32_t(level_host_layout.slice_size_bytes);
+     }
+@@ -2390,59 +2412,123 @@ VulkanTextureCache::VulkanTextureCache(const RegisterFile& register_file,
        command_processor_(command_processor),
        guest_shader_pipeline_stages_(guest_shader_pipeline_stages) {}
  
@@ -5083,7 +7256,7 @@ index 7d05cd3b..97507c08 100644
      if (!ui::vulkan::util::CreateDedicatedAllocationBuffer(
              vulkan_device, scaled_resolve_buffer_size_, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
              ui::vulkan::util::MemoryPurpose::kDeviceLocal, scaled_resolve_buffer_,
-@@ -2458,6 +2581,16 @@ bool VulkanTextureCache::InitializeScaledResolveBuffer() {
+@@ -2458,6 +2544,16 @@ bool VulkanTextureCache::InitializeScaledResolveBuffer() {
      scaled_resolve_sparse_allocated_.clear();
    }
  
@@ -5100,7 +7273,7 @@ index 7d05cd3b..97507c08 100644
    scaled_resolve_last_usage_write_ = false;
    scaled_resolve_last_written_range_ = std::make_pair(uint64_t(0), uint64_t(0));
    return true;
-@@ -2474,6 +2607,7 @@ void VulkanTextureCache::ShutdownScaledResolveBuffer() {
+@@ -2474,6 +2570,7 @@ void VulkanTextureCache::ShutdownScaledResolveBuffer() {
    }
    scaled_resolve_buffer_memory_.clear();
    scaled_resolve_sparse_allocated_.clear();
@@ -5108,7 +7281,7 @@ index 7d05cd3b..97507c08 100644
    scaled_resolve_buffer_size_ = 0;
    scaled_resolve_buffer_sparse_ = false;
    scaled_resolve_buffer_memory_type_ = UINT32_MAX;
-@@ -2506,8 +2640,22 @@ bool VulkanTextureCache::GetScaledResolveRange(uint32_t start_unscaled, uint32_t
+@@ -2506,8 +2603,22 @@ bool VulkanTextureCache::GetScaledResolveRange(uint32_t start_unscaled, uint32_t
    uint64_t alignment = uint64_t(1) << length_scaled_alignment_log2;
    length_scaled = rex::align(length_scaled, alignment);
  
@@ -5132,7 +7305,7 @@ index 7d05cd3b..97507c08 100644
      return false;
    }
  
-@@ -2565,6 +2713,15 @@ bool VulkanTextureCache::EnsureScaledResolveBufferAllocated(uint64_t start_scale
+@@ -2565,6 +2676,15 @@ bool VulkanTextureCache::EnsureScaledResolveBufferAllocated(uint64_t start_scale
  
      rex::bit::SetRange(scaled_resolve_sparse_allocated_.data(), allocation_range.first,
                         allocation_range.second);
@@ -5149,7 +7322,7 @@ index 7d05cd3b..97507c08 100644
    }
    return true;
 diff --git a/src/ui/presenter.cpp b/src/ui/presenter.cpp
-index a92c4a5f..062e60f6 100644
+index 549d60bd..28c40067 100644
 --- a/src/ui/presenter.cpp
 +++ b/src/ui/presenter.cpp
 @@ -12,6 +12,8 @@
@@ -5711,7 +7884,7 @@ index a92c4a5f..062e60f6 100644
  }
  #endif  // XE_PLATFORM
 diff --git a/src/ui/vulkan/vulkan_device.cpp b/src/ui/vulkan/vulkan_device.cpp
-index 1d072219..819d8200 100644
+index a2da5cf7..d0d5de74 100644
 --- a/src/ui/vulkan/vulkan_device.cpp
 +++ b/src/ui/vulkan/vulkan_device.cpp
 @@ -246,6 +246,10 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
@@ -5790,7 +7963,7 @@ index 1d072219..819d8200 100644
      if (with_gpu_emulation) {
        XE_UI_VULKAN_FEATURE_2(features_EXT_robustness2, nullDescriptor)
 diff --git a/src/ui/vulkan/vulkan_presenter.cpp b/src/ui/vulkan/vulkan_presenter.cpp
-index aaedc57a..7a391618 100644
+index a670cdbe..ee37af26 100644
 --- a/src/ui/vulkan/vulkan_presenter.cpp
 +++ b/src/ui/vulkan/vulkan_presenter.cpp
 @@ -17,6 +17,7 @@
@@ -5855,12 +8028,18 @@ index aaedc57a..7a391618 100644
  }  // namespace
  
  void SetFullscreenExclusive(bool want) {
-@@ -1471,8 +1512,19 @@ VkSwapchainKHR VulkanPresenter::PaintContext::CreateSwapchainForVulkanSurface(
-   const bool mailbox_available =
-       std::find(present_modes.cbegin(), present_modes.cend(), VK_PRESENT_MODE_MAILBOX_KHR) !=
-       present_modes.cend();
+@@ -1468,11 +1509,22 @@ VkSwapchainKHR VulkanPresenter::PaintContext::CreateSwapchainForVulkanSurface(
+   // interfering with GPU command processing, and also to allow tearing so
+   // variable refresh rate may be used where it's available.
+   // Note: If the priorities here are changes, update the cvar descriptions.
+-  const bool mailbox_available =
+-      std::find(present_modes.cbegin(), present_modes.cend(), VK_PRESENT_MODE_MAILBOX_KHR) !=
+-      present_modes.cend();
 -  if (REXCVAR_GET(vulkan_prefer_present_mode_mailbox) &&
 -      REXCVAR_GET(vulkan_allow_present_mode_mailbox) && mailbox_available) {
++  const bool mailbox_available =
++      std::find(present_modes.cbegin(), present_modes.cend(), VK_PRESENT_MODE_MAILBOX_KHR) !=
++      present_modes.cend();
 +  const int32_t present_sync = REXCVAR_GET(vulkan_present_sync);
 +  // A title that doesn't want to wait for the display gets immediate where the
 +  // window fills the monitor: only that lets a variable refresh rate display

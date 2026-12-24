@@ -159,7 +159,8 @@ REXCVAR_DECLARE(double, present_grade_tonemap);
 // NHL: bilinear filtering for guest depth/shadow maps (SDK texture cache).
 REXCVAR_DECLARE(bool, shadow_filter_linear);
 REXCVAR_DECLARE(int32_t, anisotropic_override);
-REXCVAR_DECLARE(std::string, swap_post_effect);
+REXCVAR_DECLARE(std::string, scene_anti_aliasing);
+REXCVAR_DECLARE(double, scene_mip_bias);
 // NHL: extra depth-domain blur passes for guest depth/shadow maps (0..4).
 REXCVAR_DECLARE(int32_t, shadow_softness);
 
@@ -499,8 +500,20 @@ class NhllegacyApp : public rex::ReXApp {
 
       // Anisotropic filtering (nhl_settings.h): 16x unless chosen otherwise.
       REXCVAR_SET(anisotropic_override, nhl::LoadAnisotropic(/*fallback=*/5));
-      if (nhl::LoadFxaa(/*fallback=*/false)) {
-        REXCVAR_SET(swap_post_effect, std::string("fxaa"));
+      // Anti-aliasing of the 3D scene, behind its post effect and before the HUD: SMAA, or
+      // the game's own filter with its distances in real pixels (at 720p that is the
+      // original). NHL_SCENE_AA: original, game, off, fxaa, fxaa_extreme, smaa.
+      {
+        const char* aa = std::getenv("NHL_SCENE_AA");
+        REXCVAR_SET(scene_anti_aliasing,
+                    std::string(aa && *aa                          ? aa
+                                : nhl::LoadFxaa(/*fallback=*/false) ? "smaa"
+                                                                    : "game"));
+        // The scene's textures half a mip sharper: measured in motion against a 4x picture it
+        // is closer and flickers less at every scale (at 2x and 3x the mip already follows
+        // the real pixels). NHL_SCENE_MIP_BIAS overrides.
+        const char* bias = std::getenv("NHL_SCENE_MIP_BIAS");
+        REXCVAR_SET(scene_mip_bias, bias && *bias ? std::atof(bias) : -0.5);
       }
 
       // Soften shadows: restore bilinear filtering on the guest's depth/shadow

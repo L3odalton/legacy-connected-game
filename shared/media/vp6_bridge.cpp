@@ -394,6 +394,12 @@ void Publish(uint32_t guest, const Planes& to) {
                 Name(decoder->stream), decoder->number, guest, decoder->movie, w, h, to.layout, to.y_pitch,
                 to.u_pitch, to.v_pitch, decoder->context ? "yes" : "no", decoder->wipe ? " (RinkSide wipe)" : "");
   }
+  if (decoder->published < 8 && !DumpFolder().empty()) {
+    // The guest's memory starts at a multiple of 4 GB: the low half is the guest address.
+    const auto guest_address = [](const uint8_t* p) { return uint32_t(reinterpret_cast<uintptr_t>(p)); };
+    REXLOG_INFO("[vp6] {} #{} picture {} goes to {:08X}/{:08X}/{:08X}", Name(decoder->stream), decoder->number,
+                decoder->published, guest_address(to.y), guest_address(to.u), guest_address(to.v));
+  }
   if (to.y) {
     const Wipe* wipe = decoder->wipe;
     if (wipe && w == wipe->width && h == wipe->height && to.u && to.v && to.y_pitch >= w && to.u_pitch >= w / 2 &&
