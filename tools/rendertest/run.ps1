@@ -41,8 +41,18 @@ if ($Perf) {
 }
 if ($Env) { $vars += $Env -split "," }
 $bench.Env = $vars -join ","
-& (Join-Path $repo "tools\e2e\bench_playnow.ps1") @bench *> (Join-Path $out "run.txt")
-$code = $LASTEXITCODE
+# bench_playnow.ps1 puts the variables into this process: put the caller's back afterwards, or this run's
+# switches would still be on in the next run from the same shell.
+$saved = @{}
+$ours = { $_.Name -match "^(NHL|REX)_" }
+Get-ChildItem Env: | Where-Object $ours | ForEach-Object { $saved[$_.Name] = $_.Value }
+try {
+    & (Join-Path $repo "tools\e2e\bench_playnow.ps1") @bench *> (Join-Path $out "run.txt")
+    $code = $LASTEXITCODE
+} finally {
+    Get-ChildItem Env: | Where-Object $ours | ForEach-Object { Remove-Item "Env:$($_.Name)" }
+    foreach ($k in $saved.Keys) { Set-Item "Env:$k" $saved[$k] }
+}
 $from = Join-Path $repo "out\bench\rt_$Tag"
 Copy-Item (Join-Path $from "bench.log") $out -Force -ErrorAction SilentlyContinue
 if (-not $Perf) { Get-ChildItem $from -Filter *.png | Copy-Item -Destination $out -Force }
