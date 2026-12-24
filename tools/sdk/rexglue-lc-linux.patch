@@ -1,0 +1,195 @@
+--- a/src/core/system_posix.cpp
++++ b/src/core/system_posix.cpp
+@@ -7,9 +7,37 @@
+  */
+ 
+ #include <cstdio>
++#include <cstdlib>
++#include <cstring>
+ 
++#include <rex/platform.h>
+ #include <rex/system.h>
+ 
++#if REX_PLATFORM_LINUX && REX_ARCH_AMD64
++#include <unistd.h>
++
++namespace {
++
++// This library is built for x86-64-v3: on an older CPU one of its first instructions would
++// end the process with SIGILL. Runs before the other initializers and uses plain x86-64
++// only. REX_TEST_UNSUPPORTED=cpu shows the message anywhere.
++__attribute__((constructor(101), target("arch=x86-64"))) void CheckProcessor() {
++  __builtin_cpu_init();
++  const char* test = getenv("REX_TEST_UNSUPPORTED");
++  const bool forced = test && !strcmp(test, "cpu");
++  if (__builtin_cpu_supports("x86-64-v3") && !forced) {
++    return;
++  }
++  static const char kMessage[] =
++      "This processor cannot run the game: it has no AVX2.\n"
++      "Needed: a processor with AVX2 (Intel Core from 2013 on, AMD Ryzen).\n";
++  [[maybe_unused]] const ssize_t written = write(STDERR_FILENO, kMessage, sizeof(kMessage) - 1);
++  _exit(1);
++}
++
++}  // namespace
++#endif
++
+ namespace rex {
+ 
+ // TODO(tomc): add linux support for showing a native message box
+--- a/src/core/threading_posix.cpp
++++ b/src/core/threading_posix.cpp
+@@ -37,6 +37,10 @@
+ 
+ #include <sched.h>
+ 
++#if REX_ARCH_AMD64
++#include <xmmintrin.h>
++#endif
++
+ #if REX_PLATFORM_ANDROID
+ #include <dlfcn.h>
+ 
+@@ -1297,6 +1301,12 @@
+   }
+ #endif
+   set_current_thread_name("");
++#if REX_ARCH_AMD64
++  // A new Linux thread inherits its creator's MXCSR, so a guest thread created from
++  // vector code would start in flush-to-zero mode. Windows starts every thread with the
++  // default; guest arithmetic has to give the same bits on both.
++  _mm_setcsr(0x1F80);
++#endif
+ 
+   auto start_data = static_cast<ThreadStartData*>(parameter);
+   assert_not_null(start_data);
+--- a/src/core/timer_queue.cpp
++++ b/src/core/timer_queue.cpp
+@@ -37,6 +37,12 @@
+ #define NOMINMAX
+ #endif
+ #include <windows.h>
++#elif REX_PLATFORM_LINUX
++#include <cerrno>
++#include <ctime>
++#include <type_traits>
++
++#include <sys/prctl.h>
+ #endif
+ 
+ namespace dp = disruptorplus;
+@@ -108,6 +114,21 @@
+         WaitForSingleObject(tail_timer_, INFINITE);
+       }
+     }
++#elif REX_PLATFORM_LINUX
++    // The same with an absolute sleep. steady_clock is CLOCK_MONOTONIC; the slack is per
++    // thread and only the timer thread waits here.
++    if constexpr (std::is_same_v<Clock, std::chrono::steady_clock>) {
++      static thread_local const int slack = prctl(PR_SET_TIMERSLACK, 1UL, 0UL, 0UL, 0UL);
++      (void)slack;
++      const auto due = std::chrono::duration_cast<std::chrono::nanoseconds>(
++                           timeout_time.time_since_epoch())
++                           .count();
++      timespec until;
++      until.tv_sec = due / 1000000000;
++      until.tv_nsec = due % 1000000000;
++      while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &until, nullptr) == EINTR) {
++      }
++    }
+ #endif
+     while (Clock::now() < timeout_time) {
+       if (published()) {
+--- a/src/graphics/graphics_system.cpp
++++ b/src/graphics/graphics_system.cpp
+@@ -14,6 +14,7 @@
+ #include <algorithm>
+ #include <cctype>
+ #include <chrono>
++#include <condition_variable>
+ #include <cstdint>
+ #include <functional>
+ #include <memory>
+@@ -42,6 +43,8 @@
+ #define NOMINMAX
+ #endif
+ #include <windows.h>
++#elif REX_PLATFORM_LINUX
++#include <sys/prctl.h>
+ #endif
+ 
+ REXCVAR_DEFINE_STRING(trace_gpu_prefix, "", "GPU", "GPU trace file prefix");
+@@ -74,6 +77,9 @@
+   static const HANDLE event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+   return event;
+ }
++#elif REX_PLATFORM_LINUX
++std::mutex early_vblank_mutex;
++std::condition_variable early_vblank_cv;
+ #endif
+ 
+ // Sleeps for a sub-millisecond duration on the guest vblank thread. On Windows
+@@ -86,6 +92,9 @@
+ #if REX_PLATFORM_WIN32
+     timer_ = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                                     TIMER_ALL_ACCESS);
++#elif REX_PLATFORM_LINUX
++    // The kernel rounds a thread's sleeps up by its timer slack, 50 us by default.
++    prctl(PR_SET_TIMERSLACK, 1UL, 0UL, 0UL, 0UL);
+ #endif
+   }
+   ~PreciseSleeper() {
+@@ -96,7 +105,11 @@
+   PreciseSleeper(const PreciseSleeper&) = delete;
+   PreciseSleeper& operator=(const PreciseSleeper&) = delete;
+ 
++#if REX_PLATFORM_LINUX
++  bool high_resolution() const { return true; }
++#else
+   bool high_resolution() const { return timer_ != nullptr; }
++#endif
+ 
+   void SleepFor(std::chrono::nanoseconds duration) {
+ #if REX_PLATFORM_WIN32
+@@ -111,6 +124,14 @@
+         return;
+       }
+     }
++#elif REX_PLATFORM_LINUX
++    if (duration.count() <= 0) return;
++    // Also wakes early for RequestEarlyGuestVblank.
++    std::unique_lock<std::mutex> lock(early_vblank_mutex);
++    early_vblank_cv.wait_until(lock, std::chrono::steady_clock::now() + duration, [] {
++      return early_vblank_requested.load(std::memory_order_acquire);
++    });
++    return;
+ #endif
+     (void)duration;
+     rex::thread::Sleep(std::chrono::milliseconds(1));
+@@ -157,6 +178,10 @@
+   if (HANDLE event = EarlyVblankEvent()) {
+     SetEvent(event);
+   }
++#elif REX_PLATFORM_LINUX
++  // Under the lock, so the vblank thread can't miss it between its check and its wait.
++  std::lock_guard<std::mutex> lock(early_vblank_mutex);
++  early_vblank_cv.notify_all();
+ #endif
+ }
+ 
+--- a/src/system/CMakeLists.txt
++++ b/src/system/CMakeLists.txt
+@@ -87,6 +87,12 @@
+     target_compile_definitions(rexruntime PUBLIC NOMINMAX WIN32_LEAN_AND_MEAN)
+ endif()
+ 
++# On Windows a game that defines a kernel import of its own (__imp__Xam...) changes only its
++# own calls. ELF would also redirect the library's calls to it: bind those to the library.
++if(UNIX AND NOT APPLE)
++    target_link_options(rexruntime PRIVATE -Wl,-Bsymbolic-functions)
++endif()
++
+ if(REXGLUE_USE_D3D12)
+     target_link_libraries(rexruntime PUBLIC dxgi dxguid dxc-headers)
+     target_compile_definitions(rexruntime PUBLIC REX_HAS_D3D12=1)
