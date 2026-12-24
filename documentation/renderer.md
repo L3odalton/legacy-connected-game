@@ -293,6 +293,16 @@ The SDK only had integer draw resolution scales (1x = 720p, 2x = 1440p). 1080p i
 * Known: thin texture detail (board scratches) shimmers more than at 720p or 1440p, since 1080p is shown 1:1.
   Memory: the scaled resolve buffer is 2 GB of address space (as at 2x).
 
+### 3.1.1 Text at the render resolution (`shared/frontend/hires_text.{h,cpp}`)
+
+The game turns the outlines of its TrueType fonts (`fe/ion/fonts`) into coverage bitmaps at 720p size (RenderWare
+`rw::graphics::font`, Bitstream FontFusion) and packs them into linear `k_8` pages, 512x256 first and 256x256 when that
+is full. Menus and score bug draw quads from these pages. Above 1x the port makes each page N times as large and lets
+FontFusion draw every glyph a second time with an N times larger matrix into the same cell. The page object still answers
+its 720p size, so packing, eviction, metrics, layout and texture coordinates are the game's own. N is the render scale, 2 at
+1.5x; at 1x the hooks call the originals. The labels on the ice use their own 128x128 ARGB pages and are left alone.
+`NHL_TEXT_SCALE` overrides N, `NHL_TEXT_DUMP=<folder>` writes the pages as PGM; the log lines start with `[hires-text]`.
+
 ### 3.2 Performance mode: hidden cosmetic items (`src/perf_mode.{h,cpp}`)
 
 * Keys: `crowd` (0 full, 1 empty seats, 2 off) and `perf_hide` (bits `nhl::perf::kHide*`: 1 post FX, 2 ice reflections,

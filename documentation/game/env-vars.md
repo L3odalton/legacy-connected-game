@@ -139,6 +139,8 @@ set it before launching. Context for the probes is in [probes-and-diagnostics.md
 | `NHL_VK_MONITOR` | Monitor index | `app.h` |
 | `NHL_VK_SS` | Internal-resolution supersampling scale (overrides the saved setting; cap 2); `1.5` = 1080p render (1.5x) | `app.h` |
 | `NHL_SCENE_AA` | Anti-aliasing of the 3D scene, overrides the saved setting: `smaa`, `game` (the game's filter, distances in host pixels), `original` (the game's filter untouched), `off`, `fxaa`, `fxaa_extreme` | `app.h` |
+| `NHL_TEXT_SCALE` | How many times finer than 720p glyphs are drawn, `1`..`4`; default the render scale (2 at 1.5x), `1` = the game's own text | `hires_text.cpp` |
+| `NHL_TEXT_DUMP` | Folder for the glyph pages as PGM pictures, rewritten with every glyph (slow) | `hires_text.cpp` |
 | `NHL_SCENE_MIP_BIAS` | Mip bias of the 3D scene's textures, default `-0.5` at every render scale; `0` = as the game asks | `app.h` |
 | `NHL_VK_SS_ALLOW_UNSAFE` | Any: lift the 2x supersampling cap to 4 (developers only; >4 GB buffer fault) | `app.h` |
 | `NHL_VK_SHADOW_FILTER` | `1`/`t`/`T` on: bilinear shadow filtering (overrides saved setting) | `app.h` |

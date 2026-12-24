@@ -63,6 +63,7 @@ set(NHLLEGACY_SOURCES
     shared/diagnostics/diag_hooks.cpp
     shared/media/vp6_hooks.cpp
     shared/frontend/apt_trace.cpp
+    shared/frontend/hires_text.cpp
     shared/frontend/service_guard.cpp
     online/client/match/component_guards.cpp
     offline/franchise/career_init_guard.cpp
