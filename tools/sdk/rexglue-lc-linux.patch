@@ -193,3 +193,17 @@
  if(REXGLUE_USE_D3D12)
      target_link_libraries(rexruntime PUBLIC dxgi dxguid dxc-headers)
      target_compile_definitions(rexruntime PUBLIC REX_HAS_D3D12=1)
+--- a/src/core/exception_handler_posix.cpp
++++ b/src/core/exception_handler_posix.cpp
+@@ -205,6 +205,11 @@ static void ExceptionHandlerCallback(int signal_number, siginfo_t* signal_info,
+       return;
+     }
+   }
++
++  // Nobody took it. Returning would run into the same fault for ever: put the previous handler
++  // back, which the fault then reaches.
++  sigaction(signal_number,
++            signal_number == SIGILL ? &original_sigill_handler_ : &original_sigsegv_handler_, nullptr);
+ }
+ 
+ void ExceptionHandler::Install(Handler fn, void* data) {
