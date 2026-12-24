@@ -310,6 +310,24 @@ index 4c33337a21e9c95c8f401cc24a3482a98ff23881..be99a7f5cf94e04671b67e64c0ec2ac1
      if (descriptor_set_mask_tzcnt >= 32) {
        break;
      }
+diff --git a/src/graphics/vulkan/pipeline_cache.cpp b/src/graphics/vulkan/pipeline_cache.cpp
+index 661d66d40b31953cf87d5fd1997b4ae528fd5be2..a4192a604afe0989934050e8898467ed0f1f2328 100644
+--- a/src/graphics/vulkan/pipeline_cache.cpp
++++ b/src/graphics/vulkan/pipeline_cache.cpp
+@@ -421,7 +421,12 @@ bool VulkanPipelineCache::Initialize() {
+   if (REXCVAR_GET(vulkan_pipeline_creation_threads) != 0) {
+     size_t creation_thread_count;
+     if (REXCVAR_GET(vulkan_pipeline_creation_threads) < 0) {
+-      creation_thread_count = std::max(logical_processor_count * 3 / 4, uint32_t(1));
++      // These run beside the game, whose simulation, render and GPU threads all want a
++      // processor at once: on a small CPU leave it half of them. The start-up replay
++      // (InitializeShaderStorage) has the CPU to itself and still uses 3/4.
++      creation_thread_count = logical_processor_count <= 8
++                                  ? std::max(logical_processor_count / 2, uint32_t(1))
++                                  : logical_processor_count * 3 / 4;
+     } else {
+       creation_thread_count = std::min(uint32_t(REXCVAR_GET(vulkan_pipeline_creation_threads)),
+                                        logical_processor_count);
 diff --git a/src/graphics/vulkan/texture_cache.cpp b/src/graphics/vulkan/texture_cache.cpp
 index 10b4b53e6117558ee384c7d9ade582624fe50fc0..b871860c366b5a458fb022fd6003d8d3aa3366d0 100644
 --- a/src/graphics/vulkan/texture_cache.cpp
