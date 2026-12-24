@@ -95,6 +95,9 @@ REXCVAR_DECLARE(bool, protect_zero);
 REXCVAR_DECLARE(bool, scribble_heap);
 REXCVAR_DECLARE(bool, vsync);
 REXCVAR_DECLARE(bool, vulkan_prefer_present_mode_mailbox);
+REXCVAR_DECLARE(int32_t, scene_resolution_percent);
+REXCVAR_DECLARE(bool, skip_unread_resolves);
+REXCVAR_DECLARE(bool, skip_guest_fxaa);
 REXCVAR_DECLARE(bool, execute_unclipped_draw_vs_on_cpu);
 REXCVAR_DECLARE(bool, clear_memory_page_state);
 REXCVAR_DECLARE(bool, gpu_allow_invalid_fetch_constants);
@@ -499,6 +502,11 @@ class NhllegacyApp : public rex::ReXApp {
 
       // Anisotropic filtering (nhl_settings.h): 16x unless chosen otherwise.
       REXCVAR_SET(anisotropic_override, nhl::LoadAnisotropic(/*fallback=*/5));
+      if (const int scene = nhl::LoadSceneResolution(/*fallback=*/100); scene < 100) {
+        REXCVAR_SET(scene_resolution_percent, scene);
+        REXCVAR_SET(skip_unread_resolves, true);
+      }
+      if (!nhl::LoadGameFxaa(/*fallback=*/true)) REXCVAR_SET(skip_guest_fxaa, true);
       if (nhl::LoadFxaa(/*fallback=*/false)) {
         REXCVAR_SET(swap_post_effect, std::string("fxaa"));
       }

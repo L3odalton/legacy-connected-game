@@ -217,6 +217,8 @@ Used from: `NhllegacyApp::OnPreSetup` (reads at launch), the overlay (writes on 
 | `anisotropic` | 0..5 (0 off, 1..5 = 1x..16x), default 5 | live (`anisotropic_override`) | Texture filtering | Anisotropic filtering. |
 | `fxaa` | bool | restart (`swap_post_effect=fxaa`) | Anti-aliasing | FXAA on the swap. |
 | `crowd` | 0 full (default), 1 empty seats, 2 off | live (`nhl::perf::SetCrowdMode`) | Performance > Crowd | Hides crowd draws (section 3.2). `NHL_CROWD` overrides. |
+| `scene_resolution` | 50 to 100, default 100 | live | Graphics > 3D scene resolution | Size of the 3D scene at the 720p render (section 3.5). |
+| `game_fxaa` | 0/1, default 1 | live | Graphics > Game FXAA | The game's own FXAA pass (section 3.5). |
 | `perf_hide` | bits, default 0 | live (`nhl::perf::SetHidden`); Coaches marked Restart (cached lists) | Performance > item toggles | Hidden cosmetic items (section 3.2). `NHL_PERF_HIDE` overrides. The officials bit (128) is ignored here. |
 | `four_officials` | bool, default off | live (`nhl::perf::SetHidden`) | Performance > Four officials | Two referees and two linesmen. `NHL_FOUR_OFFICIALS` and `NHL_PERF_HIDE` override. |
 | `window_width`, `window_height` | 640..7680, 360..4320; default 1920x1080 | live via `set_window_size`; at launch | Render resolution; launcher | Windowed size. The guest renders at 1280x720, 1920x1080 (`render_1080p`) or 2560x1440 (`supersampling=2`) and is scaled to it. `NHL_VK_WINDOW` overrides. |
@@ -368,12 +370,16 @@ left out on purpose: on an RTX 2050 (2026-12-22, focused, 4 interleaved runs a s
   1, one stencil value, whole tile rows) and clears the new target with `vkCmdClearAttachments`. Any other
   depth or stencil write to those tiles forgets the value. If only the stencil is known, only the stencil
   passes are replaced.
+* **Constant colour** (same cvar): the same for an 8888 target that a rectangle with the game's clear shader
+  (`A4A965C189287B99`, one vertex colour) or a resolve clear has just filled.
 * **Rectangle rows** (cvar `claim_only_rectangle_rows`): a 640x360 target's last tile row has a clear
   rectangle of its own. It used to move the whole target to 1x MSAA and back; now rows of tiles more than two
   pixels above the rectangle stay where they are.
 * **Direct resolve** (cvar `direct_host_resolve`): a resolve was image -> EDRAM buffer -> shared memory. When
   one render target with the resolve's pitch and MSAA (1x or 2x) covers the whole range, and it is 8888 or
-  D24S8 at 1x draw scale, one compute pass does both. Anything else, including 1080p and higher scales, takes
+  D24S8 at 1x draw scale, one compute pass does both. Also the 4x MSAA shadow maps (depth, first sample): there the
+  old path reads the third sample instead of the first in 4 of every 40 columns, so close-ups differ from it at
+  some shadow edges. `NHL_VK_DIRECT_RESOLVE_CHECK` leaves those out. Anything else, including 1080p and higher scales, takes
   the old path.
 
 At 1080p (1.5x) and other scales the constant depth and rectangle row parts still apply; only the direct resolve
@@ -384,6 +390,40 @@ logged every 500 operations as `[nhl-direct-resolve]` and `[nhl-depth-forward]`,
 `different 0`): `NHL_VK_DIRECT_RESOLVE_CHECK=1` runs the old resolve too and compares,
 `NHL_VK_DEPTH_FORWARD_CHECK=1` reads the depth buffer a clear stands in for.
 `NHL_VK_GPU_PROFILE=1` lists these passes by name (resolve dump, depth transfer, texture load, ...).
+`NHL_VK_GPU_PROFILE=<file.csv>` writes one line per pass, shader and target instead, averaged over 300 frames, and the
+order of one frame's passes next to it (`<file.csv>.seq`). It adds a barrier at every change, so the sum is a little
+above the real frame.
+
+With the cheaper passes on, pixel shaders are also translated for the signs of the textures they are used with
+(`SpirvShaderTranslator::Modification::pixel.texture_signs_static`) when each texture is all unsigned or all signed and
+has no exponent bias, which is nearly every draw. Otherwise a shader looks that up for every component of every fetch.
+`NHL_VK_STATIC_TEXTURE_SIGNS=0` / `1` forces it.
+
+A resolve of one known colour to an address that already holds it is skipped, for at most 30 frames in a row: the game
+still clears and copies its reflections while performance mode hides them.
+
+### 3.5 Scene resolution
+
+Setting "3D scene resolution" (`scene_resolution` in the ini, SDK cvar `scene_resolution_percent`, live, 50 to 100): only
+the main 3D scene is drawn smaller; post effects, HUD and text stay at 1280x720. Only at the 720p render, on the host
+render target path and without temporal anti-aliasing. The Low preset uses 75.
+
+* The scene's draws are the only ones with a 1280x720 viewport in a 640 wide 2x MSAA surface
+  (`VulkanCommandProcessor::IsSceneDraw`). Their viewport and scissor are scaled inside the render target the game set up,
+  so nothing about EDRAM or guest textures changes.
+* The scene is two tiles side by side. The smaller tile leaves room in its render target for 4 pixels of its neighbour
+  (`kSceneReductionMargin`), so the seam is filtered like any other place.
+* The direct resolve brings it to full size (`resolve_direct.xesli`, `XE_RESOLVE_DIRECT_UPSCALE`): colour with a
+  slightly steepened bilinear filter over the averaged samples, depth from the nearest pixel.
+* Textures get half of the mip bias that would restore the full size's mips.
+* If such a tile cannot be resolved that way, the log says so and the scene is drawn at full size from then on.
+
+Below 100 the app also sets `skip_unread_resolves`: full-screen copies that no draw has read for 30 frames (scene depth
+outside of close-ups, the picture without the HUD) run every fourth frame. The first frame that needs one again may
+see it up to three frames old.
+
+Setting "Game FXAA" (`game_fxaa` in the ini, SDK cvar `skip_guest_fxaa`, live): off leaves out the game's FXAA pass
+(pixel shader `798AC034734C6A98`), which draws over the picture it filters. The scene's 2x MSAA stays. Low has it off.
 
 ## 4. Input gate: `shared/renderer/core/nhl_input_gate.h`
 

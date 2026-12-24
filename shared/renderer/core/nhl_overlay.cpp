@@ -85,6 +85,9 @@ REXCVAR_DECLARE(bool, shadow_filter_linear);
 // Extra depth-domain blur passes on depth/shadow maps (0..4). Read per texture
 // upload, so it takes effect within a frame or two — no restart.
 REXCVAR_DECLARE(int32_t, shadow_softness);
+REXCVAR_DECLARE(int32_t, scene_resolution_percent);
+REXCVAR_DECLARE(bool, skip_unread_resolves);
+REXCVAR_DECLARE(bool, skip_guest_fxaa);
 
 // NHL Legacy color-grade post-process cvars (defined in the SDK Vulkan command
 // processor; applied in place on the guest-output image right after the swap
@@ -1367,6 +1370,9 @@ void NhlEnhancementsDialog::DrawGraphicsTab() {
       nhl::SaveGraphicsPreset(v);
       REXCVAR_SET(anisotropic_override, v.anisotropic);
       REXCVAR_SET(shadow_softness, v.shadow_softness);
+      REXCVAR_SET(scene_resolution_percent, v.scene_resolution);
+      REXCVAR_SET(skip_unread_resolves, v.scene_resolution < 100);
+      REXCVAR_SET(skip_guest_fxaa, !v.game_fxaa);
       nhl::perf::SetCrowdMode(v.crowd);
       nhl::perf::SetHidden((nhl::perf::GetHidden() & nhl::perf::kHideExtraOfficials) | v.perf_hide);
       reload = true;
@@ -1515,6 +1521,39 @@ void NhlEnhancementsDialog::DrawGraphicsTab() {
              combo_w, true);
     if (rinkside::Combo("##render", &render, kRenders, IM_ARRAYSIZE(kRenders))) {
       nhl::SaveRenderResolutionIndex(render);
+    }
+    RowEnd();
+  }
+  {
+    static const int kScenes[] = {100, 85, 75, 67, 50};
+    static const char* const kSceneNames[] = {"100 %", "85 %", "75 %", "67 %", "50 %"};
+    const auto saved_scene = [] {
+      const int saved = nhl::LoadSceneResolution(/*fallback=*/100);
+      for (int i = 0; i < IM_ARRAYSIZE(kScenes); ++i) {
+        if (saved >= kScenes[i]) return i;
+      }
+      return 0;
+    };
+    static int scene = saved_scene();
+    if (reload) scene = saved_scene();
+    // Only the 720p render has it.
+    ImGui::BeginDisabled(nhl::LoadRenderResolutionIndex() != 0);
+    RowBegin("3D scene resolution", nullptr, combo_w);
+    if (rinkside::Combo("##scene", &scene, kSceneNames, IM_ARRAYSIZE(kSceneNames))) {
+      REXCVAR_SET(scene_resolution_percent, kScenes[scene]);
+      REXCVAR_SET(skip_unread_resolves, kScenes[scene] < 100);
+      nhl::SaveSceneResolution(kScenes[scene]);
+    }
+    RowEnd();
+    ImGui::EndDisabled();
+  }
+  {
+    static bool game_fxaa = nhl::LoadGameFxaa(/*fallback=*/true);
+    if (reload) game_fxaa = nhl::LoadGameFxaa(/*fallback=*/true);
+    RowBegin("Game FXAA", nullptr, ToggleWidth());
+    if (rinkside::Toggle("##gamefxaa", &game_fxaa)) {
+      REXCVAR_SET(skip_guest_fxaa, !game_fxaa);
+      nhl::SaveGameFxaa(game_fxaa);
     }
     RowEnd();
   }

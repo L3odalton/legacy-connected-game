@@ -174,6 +174,15 @@ inline void SaveShadowFilterLinear(bool v) {
 inline int LoadAnisotropic(int fallback) { return LoadInt("anisotropic", fallback, 0, 5); }
 inline void SaveAnisotropic(int v) { SaveSetting("anisotropic", std::to_string(v)); }
 
+// Size of the 3D scene in percent of the 720p render, brought to full size under the
+// HUD (SDK `scene_resolution_percent`). Below 100 also `skip_unread_resolves`. Live.
+inline int LoadSceneResolution(int fallback) { return LoadInt("scene_resolution", fallback, 50, 100); }
+inline void SaveSceneResolution(int v) { SaveSetting("scene_resolution", std::to_string(v)); }
+
+// The game's own FXAA pass over the scene, under the HUD (SDK `skip_guest_fxaa`). Live.
+inline bool LoadGameFxaa(bool fallback) { return LoadBool("game_fxaa", fallback); }
+inline void SaveGameFxaa(bool v) { SaveSetting("game_fxaa", v ? "1" : "0"); }
+
 // FXAA on the swap (SDK `swap_post_effect`): cheap edge smoothing for the 720p
 // render; softens HUD text a little, so off unless chosen. Restart-required.
 inline bool LoadFxaa(bool fallback) { return LoadBool("fxaa", fallback); }
@@ -390,7 +399,7 @@ inline void SaveGradeTonemap(double v) { SaveSetting("grade_tonemap", std::to_st
 
 // Graphics preset: one choice that sets the settings below. Nothing is saved for the
 // preset itself; it shows as whatever the settings are, kPresetCustom for any mix.
-// The crowd, the hidden items and the texture filtering change live, the rest on restart.
+// The crowd, the hidden items, the scene and the texture filtering change live, the rest on restart.
 enum GraphicsPreset { kPresetDefault = 0, kPresetLow = 1, kPresetCustom = 2 };
 struct GraphicsPresetValues {
   int render_resolution;  // LoadRenderResolutionIndex
@@ -401,23 +410,28 @@ struct GraphicsPresetValues {
   int crowd;
   uint32_t perf_hide;
   int fps_cap;
+  int scene_resolution;
+  bool game_fxaa;
   bool operator==(const GraphicsPresetValues& o) const {
     return render_resolution == o.render_resolution && std::string(ffx_effect) == o.ffx_effect &&
            fxaa == o.fxaa && shadow_softness == o.shadow_softness && anisotropic == o.anisotropic &&
-           crowd == o.crowd && perf_hide == o.perf_hide && fps_cap == o.fps_cap;
+           crowd == o.crowd && perf_hide == o.perf_hide && fps_cap == o.fps_cap &&
+           scene_resolution == o.scene_resolution && game_fxaa == o.game_fxaa;
   }
 };
 inline constexpr GraphicsPresetValues kGraphicsPresets[] = {
-    {0, "bilinear", false, 0, 5, 0, 0, kDefaultFpsCap},
+    {0, "bilinear", false, 0, 5, 0, 0, kDefaultFpsCap, 100, true},
     // Empty seats; no ice or glass reflections, camera flashes or particles
-    // (nhl::perf::kHide*); 2x filtering; the console's own frame rate.
-    {0, "bilinear", false, 0, 2, 1, 2 | 4 | 32 | 64, 0},
+    // (nhl::perf::kHide*); 2x filtering; the console's own frame rate;
+    // the scene at 960x540 without the game's FXAA.
+    {0, "bilinear", false, 0, 2, 1, 2 | 4 | 32 | 64, 0, 75, false},
 };
 inline GraphicsPreset LoadGraphicsPreset() {
   const std::string effect = LoadFfxEffect("bilinear");
   const GraphicsPresetValues now = {LoadRenderResolutionIndex(), effect.c_str(), LoadFxaa(false),
                                     LoadShadowSoftness(0), LoadAnisotropic(5), LoadCrowdMode(0),
-                                    LoadPerfHide(0), LoadFpsCap(kDefaultFpsCap)};
+                                    LoadPerfHide(0), LoadFpsCap(kDefaultFpsCap),
+                                    LoadSceneResolution(100), LoadGameFxaa(true)};
   if (now == kGraphicsPresets[kPresetDefault]) return kPresetDefault;
   return now == kGraphicsPresets[kPresetLow] ? kPresetLow : kPresetCustom;
 }
@@ -430,6 +444,8 @@ inline void SaveGraphicsPreset(const GraphicsPresetValues& v) {
   SaveCrowdMode(v.crowd);
   SavePerfHide(v.perf_hide);
   SaveFpsCap(v.fps_cap);
+  SaveSceneResolution(v.scene_resolution);
+  SaveGameFxaa(v.game_fxaa);
 }
 
 }  // namespace nhl

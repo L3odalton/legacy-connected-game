@@ -7,6 +7,8 @@
 //
 // XE_RESOLVE_DIRECT_MSAA: the source is multisampled.
 // XE_RESOLVE_DIRECT_DEPTH: depth / stencil source.
+// XE_RESOLVE_DIRECT_UPSCALE: the source has the picture reduced (scene_resolution_percent),
+// the destination gets it at its full size.
 // XE_RESOLVE_DIRECT_CHECK: compare with the destination instead of writing it.
 
 #define XE_RESOLVE_DIRECT
@@ -83,6 +85,73 @@ uvec4 XeResolveDirectConvert4(XeResolveInfo resolve_info, ivec2 p, int first_sam
 }
 #endif
 
+#ifdef XE_RESOLVE_DIRECT_UPSCALE
+// The source constant's bits: 0-15 source pixels per destination pixel / 65536, 16-19
+// where the picture begins in the source on both axes, 20 / 21 the source goes on
+// beyond the left / right edge of what is resolved (the next tile's pixels), 26-30 as
+// without upscaling.
+ivec2 xe_upscale_min, xe_upscale_max;
+float xe_upscale_scale, xe_upscale_origin;
+
+void XeUpscaleSetup(uint source, uvec2 size) {
+  xe_upscale_scale = float(source & 0xFFFFu) / 65536.0;
+  xe_upscale_origin = float((source >> 16u) & 15u);
+  xe_upscale_min = ivec2(xe_upscale_origin);
+  xe_upscale_max = ivec2(ceil(vec2(size) * xe_upscale_scale + xe_upscale_origin)) - 1;
+  if ((source & (1u << 20u)) != 0u) xe_upscale_min.x = 0;
+  if ((source & (1u << 21u)) != 0u) xe_upscale_max.x += int(xe_upscale_origin) - 1;
+}
+
+#ifdef XE_RESOLVE_DIRECT_DEPTH
+uvec4 XeUpscaleLoad4(uvec2 p, int host_sample) {
+  uvec4 result;
+  for (uint i = 0u; i < 4u; ++i) {
+    ivec2 s = ivec2((vec2(p + uvec2(i, 0u)) + 0.5) * xe_upscale_scale + xe_upscale_origin);
+    result[i] = XeResolveDirectLoad(clamp(s, xe_upscale_min, xe_upscale_max), host_sample);
+  }
+  return result;
+}
+#else
+// Halfway from bilinear to smoothstep: sharper than bilinear for the same fetches.
+float XeUpscaleWeight(float f) { return f * (0.5 + f * (1.5 - f)); }
+
+// A group writes 64x8 pixels. Its threads share the source pixels they're made of:
+// loaded once, from both samples.
+#define XE_UPSCALE_COLUMNS 66
+#define XE_UPSCALE_ROWS 10
+shared uint xe_upscale_texels[XE_UPSCALE_COLUMNS * XE_UPSCALE_ROWS];
+
+void XeUpscaleRow(uvec2 p, int first_sample, int second_sample, bool average,
+                  out vec4 pixels[8]) {
+  vec2 group_position = (vec2(gl_WorkGroupID.xy * uvec2(64u, 8u)) + 0.5) * xe_upscale_scale +
+                        xe_upscale_origin - 0.5;
+  ivec2 group_origin = ivec2(floor(group_position));
+  int columns = int(ceil(63.0 * xe_upscale_scale)) + 2;
+  int rows = int(ceil(7.0 * xe_upscale_scale)) + 2;
+  for (int i = int(gl_LocalInvocationIndex); i < columns * rows; i += 64) {
+    ivec2 s = clamp(group_origin + ivec2(i % columns, i / columns), xe_upscale_min,
+                    xe_upscale_max);
+    vec4 texel = texelFetch(xe_source, s, first_sample);
+    if (average) texel = (texel + texelFetch(xe_source, s, second_sample)) * 0.5;
+    xe_upscale_texels[i] = packUnorm4x8(texel);
+  }
+  barrier();
+  float y = group_position.y + float(p.y & 7u) * xe_upscale_scale;
+  float fy = XeUpscaleWeight(fract(y));
+  int row = (int(floor(y)) - group_origin.y) * columns;
+  for (int i = 0; i < 8; ++i) {
+    float x = group_position.x + float(int(p.x & 63u) + i) * xe_upscale_scale;
+    float fx = XeUpscaleWeight(fract(x));
+    int c = row + int(floor(x)) - group_origin.x;
+    pixels[i] = mix(mix(unpackUnorm4x8(xe_upscale_texels[c]),
+                        unpackUnorm4x8(xe_upscale_texels[c + 1]), fx),
+                    mix(unpackUnorm4x8(xe_upscale_texels[c + columns]),
+                        unpackUnorm4x8(xe_upscale_texels[c + columns + 1]), fx), fy);
+  }
+}
+#endif
+#endif
+
 void XeResolveDirectStore(uint address, uvec4 value) {
 #ifdef XE_RESOLVE_DIRECT_CHECK
   uvec4 expected = xe_dest.data[address];
@@ -100,9 +169,11 @@ void XeResolveDirectStore(uint address, uvec4 value) {
 void main() {
   // 1 thread = 8 pixels.
   XeResolveInfo resolve_info = XeResolveGetInfo();
+#if !defined(XE_RESOLVE_DIRECT_UPSCALE) || defined(XE_RESOLVE_DIRECT_DEPTH)
   if (gl_GlobalInvocationID.x >= resolve_info.width_div_8_scaled) {
     return;
   }
+#endif
   uvec2 pixel_index = gl_GlobalInvocationID.xy << uvec2(3u, 0u);
   // Bits: 0-12 X and 13-25 Y of the resolve's EDRAM base in the source,
   // 26-27 and 28-29 the host samples to read, 30 converting (full) copy.
@@ -112,6 +183,25 @@ void main() {
   int first_sample = int((source >> 26u) & 3u);
   int second_sample = int((source >> 28u) & 3u);
   uvec4 pixels_0123, pixels_4567;
+#ifdef XE_RESOLVE_DIRECT_UPSCALE
+  XeUpscaleSetup(source, uvec2(resolve_info.width_div_8_scaled * 8u, 720u));
+#ifdef XE_RESOLVE_DIRECT_DEPTH
+  pixels_0123 = XeUpscaleLoad4(pixel_index, first_sample);
+  pixels_4567 = XeUpscaleLoad4(pixel_index + uvec2(4u, 0u), first_sample);
+#else
+  vec4 pixels[8];
+  bool full = (source & (1u << 30u)) != 0u;
+  XeUpscaleRow(pixel_index, first_sample, second_sample,
+               full && resolve_info.sample_select >= kXenosCopySampleSelect_01, pixels);
+  for (uint i = 0u; i < 8u; ++i) {
+    if (full) pixels[i] *= resolve_info.dest_exp_bias_factor;
+    if (resolve_info.dest_swap) pixels[i] = pixels[i].bgra;
+  }
+  uint format = full ? resolve_info.dest_format : 6u;  // k_8_8_8_8
+  pixels_0123 = XePack32bpp4Pixels(pixels[0], pixels[1], pixels[2], pixels[3], format);
+  pixels_4567 = XePack32bpp4Pixels(pixels[4], pixels[5], pixels[6], pixels[7], format);
+#endif
+#else
 #ifndef XE_RESOLVE_DIRECT_DEPTH
   if ((source & (1u << 30u)) != 0u) {
     pixels_0123 = XeResolveDirectConvert4(resolve_info, p, first_sample, second_sample);
@@ -124,6 +214,13 @@ void main() {
     pixels_4567 = XeResolveDirectLoad4(p + ivec2(4, 0), first_sample);
     XeResolveSwap8PixelsRedBlue32bpp(resolve_info, pixels_0123, pixels_4567);
   }
+#endif
+#if defined(XE_RESOLVE_DIRECT_UPSCALE) && !defined(XE_RESOLVE_DIRECT_DEPTH)
+  // Only now: all threads of the group load.
+  if (gl_GlobalInvocationID.x >= resolve_info.width_div_8_scaled) {
+    return;
+  }
+#endif
   uint dest_address = XeResolveDestPixelAddress(resolve_info, pixel_index, 2u) >> 4u;
   XeResolveDirectStore(dest_address, XeEndianSwap32(pixels_0123, resolve_info.dest_endian_128));
   dest_address += XeResolveDestRightConsecutiveBlocksOffset(
