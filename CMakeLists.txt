@@ -13,6 +13,10 @@ if(APPLE)
     include(tools/build/macos/configure.cmake)
     return()
 endif()
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    include(tools/build/linux/configure.cmake)
+    return()
+endif()
 
 # HTTPS downloads (FetchContent: Opus): a CMake built with GnuTLS and no trust store
 # (WinLibs/MinGW) fails every certificate check ("no trust anchors configured") and
