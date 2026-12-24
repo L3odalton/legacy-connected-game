@@ -1129,10 +1129,8 @@ class NhllegacyApp : public rex::ReXApp {
       return;
     }
     const std::string xtr_path = xtr;
-    // NHL_REPLAY_BENCH=<iterations>: deterministic CPU benchmark of the SDK command
-    // processor (PM4 decode + state translation + submission) — re-replays the
-    // frame N times and logs warm min/median/mean ms. Used to A/B an optimized SDK
-    // rebuild (replay bypasses the guest recomp, so it isolates the SDK layer).
+    // NHL_REPLAY_BENCH=<passes>: CPU benchmark of the SDK's command processor. Replays
+    // the trace that often and logs the command thread's CPU time per frame.
     int bench_iters = 0;
     if (const char* b = std::getenv("NHL_REPLAY_BENCH"); b && *b) {
       bench_iters = int(std::strtol(b, nullptr, 10));
@@ -1213,12 +1211,18 @@ class NhllegacyApp : public rex::ReXApp {
       REXLOG_ERROR("[nhl-bench] no graphics system");
       return false;
     }
+    // As in ReplayAndCapture: every draw of every pass has to be there.
+    if (!rex::cvar::SetFlagByName("async_shader_compilation", "false")) return false;
     const nhl::replay::ReplayStats stats =
         nhl::replay::BenchmarkReplay(*gs, xtr_path, iters);
     if (!stats.ok) {
       REXLOG_ERROR("[nhl-bench] failed: {}", stats.error);
+      return false;
     }
-    return stats.ok;
+    // The last picture after many passes: what is kept from draw to draw and frame to
+    // frame has to give the same pixels as a single replay.
+    const char* out = std::getenv("NHL_REPLAY_OUT");
+    return !out || !*out || WriteGuestOutput(gs->presenter(), out);
   }
 
   // Returns true only if the replay produced and wrote the PNG, so the caller can

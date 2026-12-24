@@ -42,15 +42,14 @@ ReplayStats ReplayTrace(rex::graphics::GraphicsSystem& graphics_system,
                         const std::string& trace_path,
                         const std::function<void(uint32_t)>& on_frame = {});
 
-// Deterministic CPU benchmark of the command processor's per-frame work
-// (PM4 decode + state translation + draw submission). Reads the trace ONCE, then
-// replays it `iterations` times on the CP worker thread, timing each. Skips the
-// first `warmup` iterations (cold caches / PSO creation) and reports min/median/
-// mean ms of the warm runs via the logger. This exercises ONLY the SDK command
-// processor path (no guest recomp), so it is the right A/B for an optimized SDK
-// rebuild. Returns the last iteration's stats (draw_packets etc.).
+// CPU benchmark of the command processor (PM4 decode, state translation, recording of
+// the draws), without the game. Reads the trace once and replays it `iterations` times on
+// the command processor's thread. The first pass restores all memory, registers and EDRAM;
+// later ones only write the memory that differs between the frames. Logs min, median and
+// mean of that thread's own CPU time per frame, without the first `warmup` passes.
+// Returns the last pass's stats.
 ReplayStats BenchmarkReplay(rex::graphics::GraphicsSystem& graphics_system,
                             const std::string& trace_path, int iterations,
-                            int warmup = 3);
+                            int warmup = 20);
 
 }  // namespace nhl::replay
