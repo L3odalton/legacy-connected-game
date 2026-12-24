@@ -9,6 +9,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <string>
 
 namespace rex::graphics {
@@ -35,8 +36,11 @@ struct ReplayStats {
 // Replays the whole trace file through graphics_system's command processor.
 // graphics_system must already be set up (GPU initialized, command processor
 // live). Returns counts gathered while parsing/driving the stream.
+// on_frame, if set, is called after each swap with its number (from 0), on the
+// command processor thread, so the presenter still holds that frame's picture.
 ReplayStats ReplayTrace(rex::graphics::GraphicsSystem& graphics_system,
-                        const std::string& trace_path);
+                        const std::string& trace_path,
+                        const std::function<void(uint32_t)>& on_frame = {});
 
 // Deterministic CPU benchmark of the command processor's per-frame work
 // (PM4 decode + state translation + draw submission). Reads the trace ONCE, then

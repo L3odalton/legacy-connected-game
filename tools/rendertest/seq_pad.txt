@@ -1,0 +1,11 @@
+tick 340
+trace seq_faceoff 60
+tick 450
+trace seq_play 90
+tick 560
+trace seq_play2 90
+tick 700
+wait 5000
+trace seq_goal 60
+tick 1020
+trace seq_replay 90

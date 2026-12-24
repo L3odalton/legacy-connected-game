@@ -1238,7 +1238,19 @@ class NhllegacyApp : public rex::ReXApp {
       REXLOG_ERROR("[nhl-replay] cannot turn asynchronous shader compilation off");
       return false;
     }
-    const nhl::replay::ReplayStats stats = nhl::replay::ReplayTrace(*gs, xtr_path);
+    // NHL_REPLAY_FRAMES=<folder>: the picture of every frame as frame_000.png and
+    // so on, for what builds up over frames.
+    std::function<void(uint32_t)> on_frame;
+    if (const char* folder = std::getenv("NHL_REPLAY_FRAMES"); folder && *folder) {
+      std::error_code frames_ec;
+      std::filesystem::create_directories(folder, frames_ec);
+      on_frame = [gs, dir = std::string(folder)](uint32_t frame) {
+        char name[32];
+        std::snprintf(name, sizeof(name), "/frame_%03u.png", frame);
+        WriteGuestOutput(gs->presenter(), dir + name);
+      };
+    }
+    const nhl::replay::ReplayStats stats = nhl::replay::ReplayTrace(*gs, xtr_path, on_frame);
     REXLOG_INFO(
         "[nhl-replay] {}: {} draw packets, {} leaf packets, {} resolves, {} frames "
         "(skipped {} wait_reg_mem, {} empty)",
@@ -1252,7 +1264,14 @@ class NhllegacyApp : public rex::ReXApp {
       return false;
     }
 
-    auto* presenter = gs->presenter();
+    const char* out_env = std::getenv("NHL_REPLAY_OUT");
+    return WriteGuestOutput(gs->presenter(),
+                            out_env && *out_env ? std::string(out_env)
+                                                : (rex::filesystem::GetExecutableFolder() /
+                                                   "replay_frame.png").string());
+  }
+
+  static bool WriteGuestOutput(rex::ui::Presenter* presenter, const std::string& out) {
     if (!presenter) {
       REXLOG_ERROR("[nhl-replay] no presenter to capture from");
       return false;
@@ -1274,11 +1293,6 @@ class NhllegacyApp : public rex::ReXApp {
         d[3] = 255;
       }
     }
-    const char* out_env = std::getenv("NHL_REPLAY_OUT");
-    const std::string out =
-        out_env && *out_env
-            ? std::string(out_env)
-            : (rex::filesystem::GetExecutableFolder() / "replay_frame.png").string();
     std::error_code ec;
     if (const auto folder = std::filesystem::path(out).parent_path(); !folder.empty()) {
       std::filesystem::create_directories(folder, ec);

@@ -1,8 +1,10 @@
 # One unattended run of a scripted match for renderer work: reference pictures and frame times.
 #   run.ps1 -Tag <name> [-Scale 1|1.5|2] [-Window 1280x720] [-Seconds 60] [-Perf] [-FreshCache] [-Exe <path>] [-Env "k=v,k=v"]
+#           [-Pad <file>]
 # Pictures: the same match (seed 1, CPU against CPU) with a goal on demand, shots at fixed ticks
 # (ref_pad.txt), written to out\rendertest\<Tag>\. -Perf plays without a frame cap instead and
-# writes frames.csv; frames.py reads it.
+# writes frames.csv; frames.py reads it. -Pad runs another dev-pad script than ref_pad.txt; the GPU
+# traces it records are kept too (seq_pad.txt: long ones, for what builds up over frames).
 param(
     [Parameter(Mandatory = $true)][string]$Tag,
     [string]$Scale = "1",
@@ -13,6 +15,7 @@ param(
     [string]$Exe = "",
     [string]$GameRoot = "C:\Code\XBOXrecomp\work\install\NHL Legacy\xbox\game",
     [string]$Ffmpeg = "",
+    [string]$Pad = "",
     [string]$Env = ""
 )
 $ErrorActionPreference = "Stop"
@@ -32,7 +35,7 @@ if ($Perf) {
     $vars += "NHL_VK_NO_VSYNC=1"
 } else {
     $bench.FpsCap = 60
-    $bench.PadMoves = Join-Path $PSScriptRoot "ref_pad.txt"
+    $bench.PadMoves = if ($Pad) { (Resolve-Path $Pad).Path } else { Join-Path $PSScriptRoot "ref_pad.txt" }
 }
 if ($Env) { $vars += $Env -split "," }
 $bench.Env = $vars -join ","
@@ -41,5 +44,6 @@ $code = $LASTEXITCODE
 $from = Join-Path $repo "out\bench\rt_$Tag"
 Copy-Item (Join-Path $from "bench.log") $out -Force -ErrorAction SilentlyContinue
 if (-not $Perf) { Get-ChildItem $from -Filter *.png | Copy-Item -Destination $out -Force }
+Get-ChildItem $from -Filter *.xtr -ErrorAction SilentlyContinue | Move-Item -Destination $out -Force
 Get-Content (Join-Path $out "run.txt") -Tail 3
 exit $code

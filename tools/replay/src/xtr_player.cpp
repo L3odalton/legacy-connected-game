@@ -63,6 +63,7 @@ class Cursor {
     }
     pos_ += n;
   }
+  void Seek(size_t pos) { pos_ = pos; }
   bool failed() const { return failed_; }
 
  private:
@@ -104,7 +105,8 @@ std::vector<uint8_t> Decode(gfx::MemoryEncodingFormat enc, const uint8_t* src, u
 // and ExecutePacket/IssueDraw touch the D3D12 command list + submission state
 // owned by that thread.
 void DriveStream(const std::vector<uint8_t>& data, rex::memory::Memory& memory,
-                 gfx::CommandProcessor& cp, ReplayStats& stats) {
+                 gfx::CommandProcessor& cp, ReplayStats& stats,
+                 const std::function<void(uint32_t)>& on_frame = {}) {
   Cursor c(data.data(), data.size());
   c.Skip(4 + 40 + 4);  // TraceHeader: version + build_commit_sha[40] + title_id
   if (c.failed()) {
@@ -173,7 +175,19 @@ void DriveStream(const std::vector<uint8_t>& data, rex::memory::Memory& memory,
     }
   };
 
-  while (c.CanRead(4)) {
+  // NHL_REPLAY_REPEAT=<n>: plays the last frame n more times. Nothing in the scene
+  // moves then, so what gathers over frames (temporal anti-aliasing) must settle.
+  const char* repeat_env = std::getenv("NHL_REPLAY_REPEAT");
+  uint32_t repeat = repeat_env ? std::strtoul(repeat_env, nullptr, 10) : 0;
+  size_t frame_start = c.pos(), next_frame_start = c.pos();
+
+  while (c.CanRead(4) || repeat) {
+    if (!c.CanRead(4)) {
+      --repeat;
+      c.Seek(frame_start);
+      next_frame_start = frame_start;
+      packet_stack.clear();
+    }
     const auto type = static_cast<gfx::TraceCommandType>(c.U32());
     switch (type) {
       case gfx::TraceCommandType::kPrimaryBufferStart:
@@ -339,7 +353,10 @@ void DriveStream(const std::vector<uint8_t>& data, rex::memory::Memory& memory,
       case gfx::TraceCommandType::kEvent: {
         const uint32_t event_type = c.U32();
         if (event_type == static_cast<uint32_t>(gfx::EventCommand::Type::kSwap)) {
+          if (on_frame) on_frame(stats.frames);
           ++stats.frames;
+          frame_start = next_frame_start;
+          next_frame_start = c.pos();
         }
         break;
       }
@@ -358,7 +375,8 @@ void DriveStream(const std::vector<uint8_t>& data, rex::memory::Memory& memory,
 
 }  // namespace
 
-ReplayStats ReplayTrace(gfx::GraphicsSystem& graphics_system, const std::string& trace_path) {
+ReplayStats ReplayTrace(gfx::GraphicsSystem& graphics_system, const std::string& trace_path,
+                        const std::function<void(uint32_t)>& on_frame) {
   ReplayStats stats;
 
   std::ifstream f(trace_path, std::ios::binary | std::ios::ate);
@@ -386,7 +404,7 @@ ReplayStats ReplayTrace(gfx::GraphicsSystem& graphics_system, const std::string&
   std::promise<void> done;
   std::future<void> fut = done.get_future();
   cp->CallInThread([&]() {
-    DriveStream(data, *memory, *cp, stats);
+    DriveStream(data, *memory, *cp, stats, on_frame);
     done.set_value();
   });
   fut.wait();
