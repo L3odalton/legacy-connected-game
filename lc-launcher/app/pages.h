@@ -165,7 +165,7 @@ private:
     void draw_graphics(ImVec2 at, ImVec2 size);
 
     // the page Music
-    enum class View { Main, List, Name, Delete, Export, Import, Servers, RemoveMod };    // Servers: of Settings, RemoveMod: of Mods
+    enum class View { Main, List, Name, Delete, Export, Import, Servers, RemoveMod, VeryLow };    // Servers: of Settings, RemoveMod: of Mods, VeryLow: of Graphics
     struct Song { path file; std::string key; };    // key: of its details
     struct Playlist { path folder; std::string name; int songs = 0; };
     View view = View::Main;

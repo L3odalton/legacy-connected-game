@@ -56,10 +56,12 @@ constexpr Hidden kXHidden[] = { { "g15", "Post effects", 1 }, { "g16", "Ice refl
 
 // The presets of the game's menu (kGraphicsPresets, nhl_settings.h). The first is also what counts
 // where the file says nothing.
-const std::vector<const char*> kXPresets = { "Default", "Low" };
+const std::vector<const char*> kXPresets = { "Default", "Low", "Very Low" };
+constexpr int kXVeryLow = 2;          // picking it asks first: it takes things out of the picture
 constexpr const char* kXPresetKeys[] = { "render_1080p", "supersampling", "ffx_effect", "fxaa", "shadow_softness", "anisotropic", "crowd", "perf_hide", "fps_cap", "scene_resolution", "scene_msaa" };
 constexpr const char* kXPreset[][std::size(kXPresetKeys)] = { { "0", "1", "bilinear", "1", "0", "5", "0", "0", "-1", "100", "1" },
-                                                              { "0", "1", "bilinear", "1", "0", "5", "0", "0", "-1", "100", "0" } };
+                                                              { "0", "1", "bilinear", "1", "0", "5", "0", "0", "-1", "100", "0" },
+                                                              { "0", "1", "bilinear", "1", "0", "5", "0", "70", "-1", "75", "0" } };
 // What the other keys count as.
 constexpr const char* kXDefaults[][2] = { { "display_mode", "1" }, { "vsync", "1" }, { "shadow_filter_linear", "1" }, { "four_officials", "0" },
                                           { "window_width", "1920" }, { "window_height", "1080" }, { "monitor", "0" },
@@ -137,7 +139,15 @@ void App::set_video(const std::vector<std::pair<const char*, const char*>>& valu
 
 void App::draw_graphics(ImVec2 o, ImVec2 size)
 {
-    if (std::exchange(enter, false)) jump(xbox_game ? "g4" : "g0");
+    // B and Escape lead from the question before Very Low back to the page.
+    const ImGuiContext& g = *ImGui::GetCurrentContext();
+    if (view == View::VeryLow && (!ImGui::GetIO().NavVisible || (area != Area::Menu && area != Area::Bar)) && !had_popup && g.OpenPopupStack.empty()
+        && (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) || ImGui::IsKeyPressed(ImGuiKey_Escape, false))) {
+        stepped_back = true;
+        leave_view();
+        jumping = true;
+    }
+    if (std::exchange(enter, false)) jump(view == View::VeryLow ? "no" : xbox_game ? "g4" : "g0");
     ImGui::SetCursorScreenPos(o);
     ImGui::BeginChild("graphics", size, ImGuiChildFlags_NavFlattened);      // scrolls when the window is small
     const ImVec2 at = ImGui::GetCursorScreenPos() + ImVec2(40 * S, 28 * S);
@@ -180,6 +190,27 @@ void App::draw_graphics(ImVec2 o, ImVec2 size)
         place(id, column);
     };
 
+    auto apply = [&](int preset) {
+        std::vector<std::pair<const char*, const char*>> values;
+        for (size_t k = 0; k < std::size(kXPresetKeys); k++) values.push_back({ kXPresetKeys[k], kXPreset[preset][k] });
+        set_video(values);
+    };
+    if (view == View::VeryLow) {
+        p = at + ImVec2(0, 52 * S);
+        p.y += text(p, "Very Low lowers the 3D resolution and turns off reflections and particles.", 14, C.text, Font::Regular, std::min(room, 760 * S)).y + 20 * S;
+        const float bw = button_width("Use Very Low"), bh = 32 * S;
+        if (button("yes", p, ImVec2(bw, bh), "Use Very Low", Kind::Primary)) {
+            apply(kXVeryLow);
+            show(View::Main, "g4");
+            jumping = !ImGui::IsMouseReleased(0);
+        }
+        focus_on("yes");
+        if (button("no", p + ImVec2(bw + 10 * S, 0), ImVec2(button_width("Cancel"), bh), "Cancel", Kind::Quiet)) leave_view();
+        focus_on("no");
+        ImGui::EndChild();
+        return;
+    }
+
     columns_begin();
     const ImVec2 left = at + ImVec2(0, 48 * S);
     if (xbox_game) {
@@ -208,11 +239,11 @@ void App::draw_graphics(ImVec2 o, ImVec2 size)
 
         card(left, nullptr, 1);
         column = 0;
-        const int preset = is_preset(video, 0) ? 0 : is_preset(video, 1) ? 1 : -1;
+        int preset = (int)kXPresets.size() - 1;
+        while (preset >= 0 && !is_preset(video, preset)) preset--;
         if (const int n = wide("g4", "Preset", preset < 0 ? "Custom" : kXPresets[preset], kXPresets, preset); n >= 0) {
-            std::vector<std::pair<const char*, const char*>> values;
-            for (size_t k = 0; k < std::size(kXPresetKeys); k++) values.push_back({ kXPresetKeys[k], kXPreset[n][k] });
-            set_video(values);
+            if (n == kXVeryLow && preset != n) show(View::VeryLow, "no");
+            else apply(n);
         }
 
         below("Frame rate", 2);

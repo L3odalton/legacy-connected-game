@@ -1,3 +1,10 @@
+1.0.8 | 25 December 2026
+- NHL Legacy 360: graphics presets Default, Low and Very Low.
+- NHL Legacy 360: new settings for 3D scene resolution, 2x MSAA, SMAA anti-aliasing, scaling filter and sharpness, window size, monitor and 2160p.
+- NHL Legacy 360: sharper text at higher resolutions.
+- NHL Legacy 360: V-Sync follows the display's refresh rate.
+- NHL Legacy 360: videos no longer show green frames.
+
 1.0.7 | 24 December 2026
 - Fixed: no goal horn when the song you chose for it is no longer in the music folder.
 - When the graphics card stops for a few seconds, the game now waits for it.

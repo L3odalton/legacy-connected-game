@@ -842,7 +842,7 @@ void App::draw_home(ImVec2 o, ImVec2 size)
         y += 40 * S;
     }
     const ImVec2 at = o + ImVec2(side, 0), in(size.x - side, size.y);
-    if (tab == Tab::Music ? view == View::Servers || view == View::RemoveMod : view != (tab == Tab::Settings ? View::Servers : tab == Tab::Mods ? View::RemoveMod : View::Main)) view = View::Main;
+    if (tab == Tab::Music ? view == View::Servers || view == View::RemoveMod || view == View::VeryLow : view != (tab == Tab::Settings ? View::Servers : tab == Tab::Mods ? View::RemoveMod : tab == Tab::Graphics ? View::VeryLow : View::Main)) view = View::Main;
     if (tab != Tab::Music) music_read = -1;
     if (tab != shown_tab) {
         shown_tab = tab;

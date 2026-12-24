@@ -566,5 +566,5 @@ void App::leave_view()
     music_error.clear();
     if (view == View::Name && !naming_new) show(View::List, "rename");
     else if (view == View::Delete) show(View::List, "delete");
-    else show(View::Main, view == View::Servers ? "change" : view == View::Name ? "new" : view == View::Export ? "export" : view == View::Import ? "import" : at_list);
+    else show(View::Main, view == View::Servers ? "change" : view == View::Name ? "new" : view == View::Export ? "export" : view == View::Import ? "import" : view == View::VeryLow ? "g4" : at_list);
 }
