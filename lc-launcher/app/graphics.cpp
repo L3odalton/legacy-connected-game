@@ -1,6 +1,9 @@
 // The page Graphics: [video] in nhl_settings.ini. Every change is saved at once and counts
 // from the next start of the game.
+#include <SDL3/SDL.h>
+
 #include <algorithm>
+#include <cmath>
 #include <cstdlib>
 #include <iterator>
 #include <utility>
@@ -32,12 +35,29 @@ constexpr const char* kDefaults[][2] = { { "fullscreen", "1" }, { "render_scale"
                                          { "ice_bounce", "1" }, { "no_crowd", "0" } };
 
 // The Xbox 360 build: its own file and names (xbox.h); what the file does not say is the build's default.
-const Setting kXMode = { "g0", "Display mode", "display_mode", { "Fullscreen", "Windowed" }, { "1", "0" } };
-const Setting kXRate = { "g2", "Frame rate limit", "fps_cap", { "60 fps", "120 fps", "144 fps", "Unlimited" }, { "60", "120", "144", "-1" } };
-const Setting kXFilter = { "g6", "Texture filtering", "anisotropic", { "Off", "2x", "4x", "8x", "16x" }, { "0", "2", "3", "4", "5" } };
-const std::vector<const char*> kXScales = { "720p", "1080p", "1440p" };
+// The lists are those of the game's own menu (rinkside, nhl_overlay.cpp), so each shows what the other saved.
+const Setting kXMode = { "g0", "Display mode", "display_mode", { "Fullscreen", "Borderless", "Windowed" }, { "2", "1", "0" } };
+const Setting kXRate = { "g2", "Frame rate limit", "fps_cap", { "30 / 60 fps", "60 fps", "120 fps", "144 fps", "165 fps", "240 fps", "Unlimited" },
+                         { "0", "60", "120", "144", "165", "240", "-1" } };
+const Setting kXFilter = { "g6", "Texture filtering", "anisotropic", { "Off", "1x", "2x", "4x", "8x", "16x" }, { "0", "1", "2", "3", "4", "5" } };
+const Setting kXCrowd = { "g10", "Crowd", "crowd", { "Full", "Empty seats", "Off" }, { "0", "1", "2" } };
+const Setting kXEffect = { "g11", "Scaling filter", "ffx_effect", { "Bilinear", "FSR 1", "CAS" }, { "bilinear", "fsr", "cas" } };
+const std::vector<const char*> kXScales = { "720p", "1080p", "1440p", "2160p" }, kXSizes = { "720p", "1080p", "1440p", "2160p" };
+constexpr const char* kXSize[][2] = { { "1280", "720" }, { "1920", "1080" }, { "2560", "1440" }, { "3840", "2160" } };
+const std::vector<const char*> kXSharp = { "0%", "10%", "20%", "30%", "40%", "50%", "60%", "70%", "80%", "90%", "100%" };
+const std::vector<const char*> kXMonitors = { "Default", "Monitor 1", "Monitor 2", "Monitor 3", "Monitor 4", "Monitor 5", "Monitor 6", "Monitor 7", "Monitor 8" };
 constexpr const char* kXDefaults[][2] = { { "display_mode", "1" }, { "render_1080p", "0" }, { "supersampling", "1" }, { "fps_cap", "-1" }, { "vsync", "1" },
-                                          { "anisotropic", "5" }, { "fxaa", "0" }, { "shadow_filter_linear", "1" }, { "crowd", "0" } };
+                                          { "anisotropic", "5" }, { "fxaa", "0" }, { "shadow_filter_linear", "1" }, { "crowd", "0" },
+                                          { "window_width", "1920" }, { "window_height", "1080" }, { "monitor", "0" }, { "ffx_effect", "bilinear" },
+                                          { "ffx_cas_sharpness", "" }, { "ffx_fsr_sharpness", "" } };     // "": not saved yet
+
+// The sharpness in percent: one value for both filters, in both keys, as the game's menu keeps it
+// (nhl_settings.h). FSR's key counts the other way, 2 is the softest. Unsaved: the game's defaults.
+int sharpness(const std::string& effect, const std::string& cas, const std::string& fsr)
+{
+    const double v = effect == "cas" ? atof(cas.c_str()) : 1 - (fsr.empty() ? .2 : atof(fsr.c_str())) / 2;
+    return (int)std::lround(std::min(1., std::max(0., v)) * 100);
+}
 
 // Which of the values it is; -1: one that was written by hand.
 int index_of(const Setting& s, const std::string& v)
@@ -134,20 +154,51 @@ void App::draw_graphics(ImVec2 o, ImVec2 size)
     columns_begin();
     const ImVec2 left = at + ImVec2(0, 48 * S);
     if (xbox_game) {
-        card(left, "Display", 4);
-        const int mode = video["display_mode"] == "0" ? 1 : 0;     // 2, fullscreen of its own kind, is chosen in the game
-        if (const int n = pick(kXMode.id, kXMode.label, video["display_mode"] == "2" ? "Exclusive" : kXMode.names[mode], kXMode.names, video["display_mode"] == "2" ? -1 : mode); n >= 0)
-            set_video({ { "display_mode", kXMode.values[n] }, { "fullscreen", kXMode.values[n] } });
-        const int scale = video["render_1080p"] == "1" ? 1 : video["supersampling"] == "2" ? 2 : 0;
+        int displays = 0;
+        SDL_free(SDL_GetDisplays(&displays));
+        const bool windowed = video["display_mode"] == "0", monitors = displays > 1 || video["monitor"] != "0", sharpens = video["ffx_effect"] != "bilinear";
+        card(left, "Display", 4 + windowed + monitors);
+        const int mode = index_of(kXMode, video["display_mode"]);
+        if (const int n = pick(kXMode.id, kXMode.label, mode < 0 ? video["display_mode"] : kXMode.names[mode], kXMode.names, mode); n == 2)
+            set_video({ { "display_mode", "0" }, { "fullscreen", "0" } });
+        else if (n >= 0)
+            set_video({ { "display_mode", kXMode.values[n] }, { "fullscreen", "1" }, { "fullscreen_kind", kXMode.values[n] } });    // the last: where F11 goes
+        if (windowed) {
+            int size_now = -1;
+            for (int i = 0; i < (int)std::size(kXSize); i++) if (video["window_width"] == kXSize[i][0] && video["window_height"] == kXSize[i][1]) size_now = i;
+            if (const int n = pick("g12", "Window size", size_now < 0 ? video["window_width"] + " x " + video["window_height"] : kXSizes[size_now], kXSizes, size_now); n >= 0)
+                set_video({ { "window_width", kXSize[n][0] }, { "window_height", kXSize[n][1] } });
+        }
+        if (monitors) {
+            const std::vector<const char*> names(kXMonitors.begin(), kXMonitors.begin() + std::clamp(displays + 1, 1, (int)kXMonitors.size()));
+            const int monitor = atoi(video["monitor"].c_str()), known = monitor >= 0 && monitor < (int)names.size() ? monitor : -1;
+            if (const int n = pick("g13", "Monitor", known < 0 ? "Monitor " + video["monitor"] : names[known], names, known); n >= 0)
+                set_video({ { "monitor", std::to_string(n).c_str() } });
+        }
+        // 1080p has a key of its own, which wins; the others are multiples of 720p.
+        const int multiple = atoi(video["supersampling"].c_str());
+        const int scale = video["render_1080p"] == "1" || video["render_1080p"] == "true" ? 1 : multiple == 2 || multiple == 3 ? multiple : 0;
         if (const int n = pick("g1", "Render resolution", kXScales[scale], kXScales, scale); n >= 0)
-            set_video({ { "render_1080p", n == 1 ? "1" : "0" }, { "supersampling", n == 2 ? "2" : "1" } });
+            set_video({ { "render_1080p", n == 1 ? "1" : "0" }, { "supersampling", n == 3 ? "3" : n == 2 ? "2" : "1" } });
         setting(kXRate);
         on_off("g3", "VSync", "vsync", "1", "0");
-        card(two ? left + ImVec2(w + gap, 0) : ImVec2(left.x, p.y + 24 * S), "Quality", 4);
+        card(two ? left + ImVec2(w + gap, 0) : ImVec2(left.x, p.y + 24 * S), "Quality", 5 + sharpens);
         on_off("g5", "Anti-aliasing", "fxaa", "1", "0");
         setting(kXFilter);
         on_off("g7", "Soft shadows", "shadow_filter_linear", "1", "0");
-        on_off("g10", "Crowd", "crowd", "0", "2");
+        setting(kXCrowd);
+        // Both keys at once, written as the game writes them.
+        auto set_sharpness = [&](int percent) {
+            const std::string cas = std::to_string(percent / 100.), fsr = std::to_string((100 - percent) / 50.);
+            set_video({ { "ffx_cas_sharpness", cas.c_str() }, { "ffx_fsr_sharpness", fsr.c_str() } });
+        };
+        const std::string effect = video["ffx_effect"];
+        setting(kXEffect);
+        if (video["ffx_effect"] != effect && video["ffx_effect"] != "bilinear" && (video["ffx_cas_sharpness"].empty() || video["ffx_fsr_sharpness"].empty())) set_sharpness(50);
+        if (sharpens) {
+            const int percent = sharpness(video["ffx_effect"], video["ffx_cas_sharpness"], video["ffx_fsr_sharpness"]);
+            if (const int n = pick("g14", "Sharpness", std::to_string(percent) + "%", kXSharp, percent % 10 ? -1 : percent / 10); n >= 0) set_sharpness(n * 10);
+        }
         columns_end();
         ImGui::SetCursorScreenPos(ImVec2(at.x, std::max(p.y, left.y) + 28 * S));
         ImGui::Dummy(ImVec2(1, 1));
