@@ -24,6 +24,40 @@ index f01080fc7d9ef656fbfa953bd7df13fea3ca571f..524d5bd602eccc029033bdf2243e0b60
    VkDescriptorSet current_graphics_descriptor_sets_[SpirvShaderTranslator::kDescriptorSetCount];
    // Whether descriptor sets in current_graphics_descriptor_sets_ point to
    // up-to-date data.
+diff --git a/include/rex/graphics/vulkan/texture_cache.h b/include/rex/graphics/vulkan/texture_cache.h
+index 0b1d6a734fe5fc4f48e21815eed27a1a6bc0e868..de6200deab828ce0f8b5851b25febb666855beb2 100644
+--- a/include/rex/graphics/vulkan/texture_cache.h
++++ b/include/rex/graphics/vulkan/texture_cache.h
+@@ -99,7 +99,7 @@ class VulkanTextureCache final : public TextureCache {
+   VkImageView GetActiveBindingOrNullImageView(uint32_t fetch_constant_index,
+                                               xenos::FetchOpDimension dimension, bool is_signed);
+ 
+-  SamplerParameters GetSamplerParameters(const VulkanShader::SamplerBinding& binding) const;
++  SamplerParameters GetSamplerParameters(const VulkanShader::SamplerBinding& binding);
+ 
+   // Must be called for every used sampler at least once in a single submission,
+   // and a submission must be open for this to be callable.
+@@ -442,6 +442,20 @@ class VulkanTextureCache final : public TextureCache {
+   };
+   uint8_t unsupported_format_features_used_[64] = {};
+ 
++  SamplerParameters ComputeSamplerParameters(const VulkanShader::SamplerBinding& binding,
++                                             const xenos::xe_gpu_texture_fetch_t& fetch,
++                                             int32_t anisotropic_override,
++                                             bool shadow_filter_linear) const;
++
++  // GetSamplerParameters results by everything they are made of, direct-mapped: a frame
++  // asks for the same few hundred again and again.
++  struct SamplerParametersCacheEntry {
++    uint32_t fetch[6];
++    uint32_t settings = UINT32_MAX;  // never a real value
++    SamplerParameters parameters;
++  };
++  std::array<SamplerParametersCacheEntry, 1024> sampler_parameters_cache_;
++
+   bool scene_mip_bias_ = false;
+   float scene_mip_bias_value_ = 0.0f;
+   uint32_t sampler_max_count_;
 diff --git a/include/rex/ui/vulkan/upload_buffer_pool.h b/include/rex/ui/vulkan/upload_buffer_pool.h
 index 4b9fb3d0f7e3c2f32e3b057d5c33948d3a9c00a1..4bae5b3aa70fa76c935af41fd568e586d942da26 100644
 --- a/include/rex/ui/vulkan/upload_buffer_pool.h
@@ -49,7 +83,7 @@ index 4b9fb3d0f7e3c2f32e3b057d5c33948d3a9c00a1..4bae5b3aa70fa76c935af41fd568e586
  
  }  // namespace vulkan
 diff --git a/src/graphics/vulkan/command_processor.cpp b/src/graphics/vulkan/command_processor.cpp
-index 4c33337a21e9c95c8f401cc24a3482a98ff23881..9756c54805c6bb1eaa39f80f5848a989bb6c7f04 100644
+index 4c33337a21e9c95c8f401cc24a3482a98ff23881..be99a7f5cf94e04671b67e64c0ec2ac1c7e46926 100644
 --- a/src/graphics/vulkan/command_processor.cpp
 +++ b/src/graphics/vulkan/command_processor.cpp
 @@ -779,6 +779,30 @@ const VkDescriptorPoolSize VulkanCommandProcessor::kDescriptorPoolSizeUniformBuf
@@ -113,7 +147,7 @@ index 4c33337a21e9c95c8f401cc24a3482a98ff23881..9756c54805c6bb1eaa39f80f5848a989
      constants_binding.descriptorCount = 1;
      constants_binding.pImmutableSamplers = nullptr;
    }
-@@ -2400,7 +2429,26 @@ void VulkanCommandProcessor::ShutdownContext() {
+@@ -2400,18 +2429,41 @@ void VulkanCommandProcessor::ShutdownContext() {
    CommandProcessor::ShutdownContext();
  }
  
@@ -133,21 +167,28 @@ index 4c33337a21e9c95c8f401cc24a3482a98ff23881..9756c54805c6bb1eaa39f80f5848a989
 +}  // namespace
 +
  void VulkanCommandProcessor::WriteRegister(uint32_t index, uint32_t value) {
-+  if (index >= kFirstContextRegister && index < kEndContextRegister) {
-+    register_file_->values[index] = value;
-+    return;
-+  }
-   // The guest rewrites many constants with the value they already have; that
-   // can't make the uploaded constant buffers stale.
-   const bool unchanged_constant =
-@@ -2408,10 +2456,14 @@ void VulkanCommandProcessor::WriteRegister(uint32_t index, uint32_t value) {
-        (index >= XE_GPU_REG_SHADER_CONSTANT_BOOL_000_031 &&
-         index <= XE_GPU_REG_SHADER_CONSTANT_LOOP_31)) &&
-       register_file_->values[index] == value;
+-  // The guest rewrites many constants with the value they already have; that
+-  // can't make the uploaded constant buffers stale.
+-  const bool unchanged_constant =
+-      ((index >= XE_GPU_REG_SHADER_CONSTANT_000_X && index <= XE_GPU_REG_SHADER_CONSTANT_511_W) ||
+-       (index >= XE_GPU_REG_SHADER_CONSTANT_BOOL_000_031 &&
+-        index <= XE_GPU_REG_SHADER_CONSTANT_LOOP_31)) &&
+-      register_file_->values[index] == value;
 -  CommandProcessor::WriteRegister(index, value);
 -  if (unchanged_constant) {
 -    return;
 -  }
++  if (index >= kFirstContextRegister && index < kEndContextRegister) {
++    register_file_->values[index] = value;
++    return;
++  }
++  // The guest rewrites many constants with the value they already have; that
++  // can't make the uploaded constant buffers stale.
++  const bool unchanged_constant =
++      ((index >= XE_GPU_REG_SHADER_CONSTANT_000_X && index <= XE_GPU_REG_SHADER_CONSTANT_511_W) ||
++       (index >= XE_GPU_REG_SHADER_CONSTANT_BOOL_000_031 &&
++        index <= XE_GPU_REG_SHADER_CONSTANT_LOOP_31)) &&
++      register_file_->values[index] == value;
 +  if (unchanged_constant) {
 +    return;
 +  }
@@ -269,6 +310,70 @@ index 4c33337a21e9c95c8f401cc24a3482a98ff23881..9756c54805c6bb1eaa39f80f5848a989
      if (descriptor_set_mask_tzcnt >= 32) {
        break;
      }
+diff --git a/src/graphics/vulkan/texture_cache.cpp b/src/graphics/vulkan/texture_cache.cpp
+index 10b4b53e6117558ee384c7d9ade582624fe50fc0..b871860c366b5a458fb022fd6003d8d3aa3366d0 100644
+--- a/src/graphics/vulkan/texture_cache.cpp
++++ b/src/graphics/vulkan/texture_cache.cpp
+@@ -729,10 +729,39 @@ VkImageView VulkanTextureCache::GetActiveBindingOrNullImageView(uint32_t fetch_c
+ }
+ 
+ VulkanTextureCache::SamplerParameters VulkanTextureCache::GetSamplerParameters(
+-    const VulkanShader::SamplerBinding& binding) const {
+-  const auto& regs = register_file();
+-  xenos::xe_gpu_texture_fetch_t fetch = regs.GetTextureFetch(binding.fetch_constant);
++    const VulkanShader::SamplerBinding& binding) {
++  const xenos::xe_gpu_texture_fetch_t fetch =
++      register_file().GetTextureFetch(binding.fetch_constant);
++  const int32_t anisotropic_override = REXCVAR_GET(anisotropic_override);
++  const bool shadow_filter_linear = REXCVAR_GET(shadow_filter_linear);
++
++  uint32_t fetch_dwords[6];
++  static_assert(sizeof(fetch) == sizeof(fetch_dwords));
++  std::memcpy(fetch_dwords, &fetch, sizeof(fetch));
++  const uint32_t settings = uint32_t(binding.mag_filter) | uint32_t(binding.min_filter) << 2 |
++                            uint32_t(binding.mip_filter) << 4 | uint32_t(binding.aniso_filter) << 6 |
++                            uint32_t(scene_mip_bias_) << 9 | uint32_t(shadow_filter_linear) << 10 |
++                            (uint32_t(anisotropic_override) & 0xFF) << 11;
++  uint64_t hash = settings;
++  for (uint32_t dword : fetch_dwords) {
++    hash = (hash ^ dword) * UINT64_C(0x9E3779B97F4A7C15);
++    hash ^= hash >> 32;
++  }
++  SamplerParametersCacheEntry& entry =
++      sampler_parameters_cache_[hash & (sampler_parameters_cache_.size() - 1)];
++  if (entry.settings != settings ||
++      std::memcmp(entry.fetch, fetch_dwords, sizeof(fetch_dwords)) != 0) {
++    entry.parameters =
++        ComputeSamplerParameters(binding, fetch, anisotropic_override, shadow_filter_linear);
++    std::memcpy(entry.fetch, fetch_dwords, sizeof(fetch_dwords));
++    entry.settings = settings;
++  }
++  return entry.parameters;
++}
+ 
++VulkanTextureCache::SamplerParameters VulkanTextureCache::ComputeSamplerParameters(
++    const VulkanShader::SamplerBinding& binding, const xenos::xe_gpu_texture_fetch_t& fetch,
++    int32_t anisotropic_override, bool shadow_filter_linear) const {
+   SamplerParameters parameters;
+ 
+   xenos::ClampMode fetch_clamp_x, fetch_clamp_y, fetch_clamp_z;
+@@ -799,7 +828,6 @@ VulkanTextureCache::SamplerParameters VulkanTextureCache::GetSamplerParameters(
+   parameters.mip_min_level = mip_min_level;
+   bool has_mips = mip_max_level > mip_min_level;
+   parameters.scene_mip_bias = scene_mip_bias_ && has_mips && !parameters.mip_base_map;
+-  int32_t anisotropic_override = REXCVAR_GET(anisotropic_override);
+   if (anisotropic_override > -1 && anisotropic_override < 6 && has_mips &&
+       !parameters.mip_base_map && min_mag_linear && mip_filter_bilinear_or_trilinear) {
+     aniso_filter = xenos::AnisoFilter(anisotropic_override);
+@@ -820,7 +848,7 @@ VulkanTextureCache::SamplerParameters VulkanTextureCache::GetSamplerParameters(
+   // "striped" shadow edges. When enabled and the host format actually supports
+   // linear filtering, force bilinear min/mag to soften them. Only touches depth
+   // formats, so colour textures are unaffected.
+-  if (REXCVAR_GET(shadow_filter_linear) && !parameters.mag_linear) {
++  if (shadow_filter_linear && !parameters.mag_linear) {
+     TextureKey depth_key;
+     uint8_t depth_swizzled_signs;
+     BindingInfoFromFetchConstant(fetch, depth_key, &depth_swizzled_signs);
 diff --git a/src/ui/vulkan/vulkan_upload_buffer_pool.cpp b/src/ui/vulkan/vulkan_upload_buffer_pool.cpp
 index 771019aca17a4a97388ba6e7ee40ecadd239144a..294ee21632a48950ae0813b880f83da7ef80db07 100644
 --- a/src/ui/vulkan/vulkan_upload_buffer_pool.cpp
