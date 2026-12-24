@@ -19,6 +19,17 @@
 
 #include <snappy.h>
 
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#include <intrin.h>
+#endif
+
 namespace nhl::replay {
 
 namespace {
@@ -100,13 +111,34 @@ std::vector<uint8_t> Decode(gfx::MemoryEncodingFormat enc, const uint8_t* src, u
   return buf;
 }
 
+// What a benchmark keeps between passes over the same trace. The first pass restores
+// everything. After it guest memory only differs from the trace where the frames
+// overwrite each other's data (dynamic vertices and constants): the second pass finds
+// those ranges, and from the third on only they are written, as the game would.
+// Decompressing and uploading the whole trace each pass would hide the cost of the draws.
+struct SteadyState {
+  int pass = 0;
+  size_t op = 0;                                // memory command within the pass
+  std::vector<std::vector<uint8_t>> changing;   // by memory command; empty: unchanged
+  uint64_t memory_ticks = 0;                    // spent on them (the game's work, not the GPU thread's)
+};
+
+uint64_t Ticks() {
+#ifdef _WIN32
+  return __rdtsc();
+#else
+  return 0;
+#endif
+}
+
 // Walks the trace command stream and drives the command processor. MUST run on
 // the command processor's worker thread (via CallInThread): RestoreEdramSnapshot
 // and ExecutePacket/IssueDraw touch the D3D12 command list + submission state
 // owned by that thread.
 void DriveStream(const std::vector<uint8_t>& data, rex::memory::Memory& memory,
                  gfx::CommandProcessor& cp, ReplayStats& stats,
-                 const std::function<void(uint32_t)>& on_frame = {}) {
+                 const std::function<void(uint32_t)>& on_frame = {},
+                 SteadyState* steady = nullptr) {
   Cursor c(data.data(), data.size());
   c.Skip(4 + 40 + 4);  // TraceHeader: version + build_commit_sha[40] + title_id
   if (c.failed()) {
@@ -284,6 +316,18 @@ void DriveStream(const std::vector<uint8_t>& data, rex::memory::Memory& memory,
         const uint32_t dec_len = c.U32();
         const uint8_t* payload = c.Bytes(enc_len);
         if (!payload) break;  // truncated: reported after the switch
+        if (steady && steady->pass >= 2) {
+          const std::vector<uint8_t>& changed = steady->changing[steady->op++];
+          if (!changed.empty()) {
+            const uint64_t start = Ticks();
+            std::memcpy(memory.TranslatePhysical<uint8_t*>(base_ptr), changed.data(),
+                        changed.size());
+            cp.TracePlaybackWroteMemory(base_ptr, static_cast<uint32_t>(changed.size()));
+            steady->memory_ticks += Ticks() - start;
+            ++stats.memory_ranges;
+          }
+          break;
+        }
         std::vector<uint8_t> buf = Decode(enc, payload, enc_len, dec_len);
         if (buf.size() != dec_len) {
           fprintf(stderr,
@@ -295,6 +339,12 @@ void DriveStream(const std::vector<uint8_t>& data, rex::memory::Memory& memory,
           if (!PhysRangeOk(base_ptr, buf.size())) {
             stats.error = "memory range outside guest physical range";
             return;
+          }
+          if (steady && steady->pass == 1) {
+            const bool same = !std::memcmp(memory.TranslatePhysical<uint8_t*>(base_ptr),
+                                           buf.data(), buf.size());
+            steady->changing.push_back(same ? std::vector<uint8_t>() : buf);
+            if (same) break;
           }
           trace_once(did_mem, "memory range write");
           std::memcpy(memory.TranslatePhysical<uint8_t*>(base_ptr), buf.data(), buf.size());
@@ -309,6 +359,7 @@ void DriveStream(const std::vector<uint8_t>& data, rex::memory::Memory& memory,
         const uint32_t enc_len = c.U32();
         const uint8_t* payload = c.Bytes(enc_len);
         if (!payload) break;
+        if (steady && steady->pass) break;
         std::vector<uint8_t> buf = Decode(enc, payload, enc_len, /*dec_hint=*/0);
         // RestoreEdramSnapshot reads a fixed kEdramSizeBytes from the pointer.
         if (buf.size() >= gfx::xenos::kEdramSizeBytes) {
@@ -327,6 +378,7 @@ void DriveStream(const std::vector<uint8_t>& data, rex::memory::Memory& memory,
         const uint32_t enc_len = c.U32();
         const uint8_t* payload = c.Bytes(enc_len);
         if (!payload) break;
+        if (steady && steady->pass) break;
         const uint64_t reg_bytes = uint64_t(reg_count) * 4;
         // RestoreRegisters reads up to the register file size, so a short block is rejected.
         std::vector<uint8_t> buf =
@@ -438,53 +490,89 @@ ReplayStats BenchmarkReplay(gfx::GraphicsSystem& graphics_system,
     return stats;
   }
 
-  std::vector<double> times;
-  times.reserve(static_cast<size_t>(iterations));
-
-  // Run the whole loop on the CP worker thread (DriveStream MUST run there), so
-  // there is no per-iteration cross-thread post overhead in the timing. The trace
-  // is read+held once; each iteration re-applies the frame's memory/EDRAM/regs and
-  // re-executes all packets — a complete, deterministic frame replay.
+  // The whole loop runs on the command processor's thread (DriveStream must). The
+  // measure is that thread's own CPU time, not the wall clock: waiting for the GPU or
+  // the presenter is free, and so is what other programs do to the frame rate.
+  std::vector<double> cpu_ms, wall_ms;
+  cpu_ms.reserve(static_cast<size_t>(iterations));
+  wall_ms.reserve(static_cast<size_t>(iterations));
+  double process_ms = 0.0;
+  SteadyState steady;
   std::promise<void> done;
   std::future<void> fut = done.get_future();
   cp->CallInThread([&]() {
+#ifdef _WIN32
+    // NHL_REPLAY_BENCH_CPU=<n>: keep the thread on this logical CPU.
+    if (const char* e = std::getenv("NHL_REPLAY_BENCH_CPU"); e && *e) {
+      SetThreadAffinityMask(GetCurrentThread(), DWORD_PTR(1) << std::strtoul(e, nullptr, 10));
+    }
+    // Thread cycle counts tick with the time stamp counter.
+    LARGE_INTEGER qf, q0, q1;
+    QueryPerformanceFrequency(&qf);
+    QueryPerformanceCounter(&q0);
+    const uint64_t t0 = __rdtsc();
+    Sleep(200);
+    QueryPerformanceCounter(&q1);
+    const double cycles_per_ms = double(__rdtsc() - t0) * double(qf.QuadPart) /
+                                 (double(q1.QuadPart - q0.QuadPart) * 1000.0);
+    const auto thread_ms = [&] {
+      ULONG64 cycles = 0;
+      QueryThreadCycleTime(GetCurrentThread(), &cycles);
+      return double(cycles) / cycles_per_ms;
+    };
+    const auto whole_process_ms = [&] {
+      ULONG64 cycles = 0;
+      QueryProcessCycleTime(GetCurrentProcess(), &cycles);
+      return double(cycles) / cycles_per_ms;
+    };
+#else
+    const auto thread_ms = [] {
+      return std::chrono::duration<double, std::milli>(
+                 std::chrono::steady_clock::now().time_since_epoch()).count();
+    };
+    const auto whole_process_ms = thread_ms;
+    const double cycles_per_ms = 1.0;
+#endif
+    double process_start = 0.0;
     for (int i = 0; i < iterations; ++i) {
       ReplayStats it;
-      const auto t0 = std::chrono::steady_clock::now();
-      DriveStream(data, *memory, *cp, it);
-      const auto t1 = std::chrono::steady_clock::now();
-      times.push_back(std::chrono::duration<double, std::milli>(t1 - t0).count());
+      steady.pass = i;
+      steady.op = 0;
+      steady.memory_ticks = 0;
+      if (i == warmup) process_start = whole_process_ms();
+      const auto w0 = std::chrono::steady_clock::now();
+      const double c0 = thread_ms();
+      DriveStream(data, *memory, *cp, it, {}, &steady);
+      const double frames = std::max(1u, it.frames);
+      cpu_ms.push_back((thread_ms() - c0 - double(steady.memory_ticks) / cycles_per_ms) / frames);
+      wall_ms.push_back(std::chrono::duration<double, std::milli>(
+                            std::chrono::steady_clock::now() - w0).count() / frames);
       stats = it;  // keep the last iteration's counts
+      if (!it.ok) break;
     }
+    if (iterations > warmup) process_ms = whole_process_ms() - process_start;
     done.set_value();
   });
   fut.wait();
 
   // Summarize the warm iterations (skip the cold cache / PSO-creation runs).
-  const size_t skip = std::min(static_cast<size_t>(warmup), times.size());
-  std::vector<double> warm(times.begin() + skip, times.end());
-  if (warm.empty()) {
-    warm = times;
-  }
+  const size_t skip = cpu_ms.size() > size_t(warmup) ? size_t(warmup) : 0;
+  std::vector<double> warm(cpu_ms.begin() + skip, cpu_ms.end());
+  std::vector<double> wall(wall_ms.begin() + skip, wall_ms.end());
   std::sort(warm.begin(), warm.end());
-  const double wmin = warm.front();
-  const double wmax = warm.back();
-  const double wmed = warm[warm.size() / 2];
+  std::sort(wall.begin(), wall.end());
   double wsum = 0.0;
-  for (double v : warm) {
-    wsum += v;
-  }
-  const double wmean = wsum / static_cast<double>(warm.size());
-
+  for (double v : warm) wsum += v;
+  const uint32_t frames = std::max(1u, stats.frames);
+  size_t changing = 0;
+  for (const auto& c : steady.changing) changing += !c.empty();
   REXLOG_INFO(
-      "[nhl-bench] {} iters ({} warm) draws/frame={} | warm ms: "
-      "min={:.3f} median={:.3f} mean={:.3f} max={:.3f}",
-      iterations, warm.size(), stats.draw_packets, wmin, wmed, wmean, wmax);
-  std::fprintf(stderr,
-               "[nhl-bench] %d iters (%zu warm) draws=%u | warm ms: "
-               "min=%.3f median=%.3f mean=%.3f max=%.3f\n",
-               iterations, warm.size(), stats.draw_packets, wmin, wmed, wmean, wmax);
-  std::fflush(stderr);
+      "[nhl-bench] {} passes ({} warm), {} frames, draws/frame={}, changing ranges/frame={:.1f} | "
+      "command thread CPU ms/frame: min={:.3f} p10={:.3f} median={:.3f} mean={:.3f} | "
+      "process CPU ms/frame={:.3f} | wall ms/frame median={:.3f}",
+      cpu_ms.size(), warm.size(), frames, stats.draw_packets / frames, double(changing) / frames,
+      warm.front(), warm[warm.size() / 10], warm[warm.size() / 2], wsum / double(warm.size()),
+      process_ms / (double(warm.size()) * frames), wall[wall.size() / 2]);
   // A failed iteration (truncated/malformed trace) keeps its error and ok=false.
   stats.ok = stats.error.empty();
   return stats;

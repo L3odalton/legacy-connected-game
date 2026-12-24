@@ -96,6 +96,9 @@ REXCVAR_DECLARE(bool, protect_zero);
 REXCVAR_DECLARE(bool, scribble_heap);
 REXCVAR_DECLARE(bool, vsync);
 REXCVAR_DECLARE(bool, vulkan_prefer_present_mode_mailbox);
+REXCVAR_DECLARE(int32_t, scene_resolution_percent);
+REXCVAR_DECLARE(bool, skip_unread_resolves);
+REXCVAR_DECLARE(bool, skip_guest_fxaa);
 REXCVAR_DECLARE(bool, execute_unclipped_draw_vs_on_cpu);
 REXCVAR_DECLARE(bool, clear_memory_page_state);
 REXCVAR_DECLARE(bool, gpu_allow_invalid_fetch_constants);
@@ -504,15 +507,18 @@ class NhllegacyApp : public rex::ReXApp {
 
       // Anisotropic filtering (nhl_settings.h): 16x unless chosen otherwise.
       REXCVAR_SET(anisotropic_override, nhl::LoadAnisotropic(/*fallback=*/5));
-      // Anti-aliasing of the 3D scene, behind its post effect and before the HUD: SMAA, or
-      // the game's own filter with its distances in real pixels (at 720p that is the
-      // original). NHL_SCENE_AA: original, game, off, fxaa, fxaa_extreme, smaa.
+      if (const int scene = nhl::LoadSceneResolution(/*fallback=*/100); scene < 100) {
+        REXCVAR_SET(scene_resolution_percent, scene);
+        REXCVAR_SET(skip_unread_resolves, true);
+      }
+      // Anti-aliasing of the 3D scene, behind its post effect and before the HUD: SMAA in place
+      // of the game's own filter, or no filter at all (the overlay switches between the two
+      // live). NHL_SCENE_AA: original, game, off, fxaa, fxaa_extreme, smaa.
       {
         const char* aa = std::getenv("NHL_SCENE_AA");
-        REXCVAR_SET(scene_anti_aliasing,
-                    std::string(aa && *aa                          ? aa
-                                : nhl::LoadFxaa(/*fallback=*/true)  ? "smaa"
-                                                                    : "game"));
+        const bool forced = aa && *aa;
+        REXCVAR_SET(scene_anti_aliasing, std::string(forced ? aa : "smaa"));
+        REXCVAR_SET(skip_guest_fxaa, !forced && !nhl::LoadFxaa(/*fallback=*/true));
         // The scene's textures half a mip sharper: measured in motion against a 4x picture it
         // is closer and flickers less at every scale (at 2x and 3x the mip already follows
         // the real pixels). NHL_SCENE_MIP_BIAS overrides.
@@ -1146,10 +1152,8 @@ class NhllegacyApp : public rex::ReXApp {
       return;
     }
     const std::string xtr_path = xtr;
-    // NHL_REPLAY_BENCH=<iterations>: deterministic CPU benchmark of the SDK command
-    // processor (PM4 decode + state translation + submission) — re-replays the
-    // frame N times and logs warm min/median/mean ms. Used to A/B an optimized SDK
-    // rebuild (replay bypasses the guest recomp, so it isolates the SDK layer).
+    // NHL_REPLAY_BENCH=<passes>: CPU benchmark of the SDK's command processor. Replays
+    // the trace that often and logs the command thread's CPU time per frame.
     int bench_iters = 0;
     if (const char* b = std::getenv("NHL_REPLAY_BENCH"); b && *b) {
       bench_iters = int(std::strtol(b, nullptr, 10));
@@ -1230,12 +1234,18 @@ class NhllegacyApp : public rex::ReXApp {
       REXLOG_ERROR("[nhl-bench] no graphics system");
       return false;
     }
+    // As in ReplayAndCapture: every draw of every pass has to be there.
+    if (!rex::cvar::SetFlagByName("async_shader_compilation", "false")) return false;
     const nhl::replay::ReplayStats stats =
         nhl::replay::BenchmarkReplay(*gs, xtr_path, iters);
     if (!stats.ok) {
       REXLOG_ERROR("[nhl-bench] failed: {}", stats.error);
+      return false;
     }
-    return stats.ok;
+    // The last picture after many passes: what is kept from draw to draw and frame to
+    // frame has to give the same pixels as a single replay.
+    const char* out = std::getenv("NHL_REPLAY_OUT");
+    return !out || !*out || WriteGuestOutput(gs->presenter(), out);
   }
 
   // Returns true only if the replay produced and wrote the PNG, so the caller can

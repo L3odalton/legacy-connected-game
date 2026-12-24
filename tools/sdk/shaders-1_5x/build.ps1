@@ -80,6 +80,10 @@ foreach ($source in 'color', 'depth') {
       WriteHeader (Compile (Join-Path $sd 'resolve_direct.xesli') "resolve_direct_${source}_${samples}xmsaa$(if ($check) { '_check' })_cs" $defines)
     }
   }
+  # scene_resolution_percent: the main scene has 2x MSAA.
+  $defines = @('XE_RESOLVE_DIRECT_MSAA', 'XE_RESOLVE_DIRECT_UPSCALE')
+  if ($source -eq 'depth') { $defines += 'XE_RESOLVE_DIRECT_DEPTH' }
+  WriteHeader (Compile (Join-Path $sd 'resolve_direct.xesli') "resolve_direct_${source}_2xmsaa_upscale_cs" $defines)
 }
 
 # Plain GLSL: the 1x readback downscale (an edited copy of the SDK's
