@@ -4,6 +4,9 @@
 #include <string>
 #include <string_view>
 #include <windows.h>
+#ifndef _WIN32
+#include "shared/app/linux/caption.h"
+#endif
 
 namespace rinkside::wipe {
 inline std::wstring CaptionLine(std::string_view line) {
@@ -32,6 +35,7 @@ inline Caption MakeCaption(std::string_view lines, int w, int h) {
   if (title.empty()) return {};
   if (title == detail) detail.clear();
 
+#ifdef _WIN32
   static const bool fontsLoaded = [] {
     auto module = GetModuleHandleW(nullptr);
     for (int id : {10218, 10213}) {
@@ -44,8 +48,12 @@ inline Caption MakeCaption(std::string_view lines, int w, int h) {
     return true;
   }();
   (void)fontsLoaded;
+#endif
   Caption result{880 * w / 1280, 224 * h / 720, {}};
   result.alpha.resize(result.width * result.height);
+#ifndef _WIN32
+  const bool ok = DrawCaption(result, title, detail);
+#else
   HDC dc = CreateCompatibleDC(nullptr);
   if (!dc) return {};
   BITMAPINFO info{};
@@ -90,6 +98,7 @@ inline Caption MakeCaption(std::string_view lines, int w, int h) {
   SelectObject(dc, old);
   DeleteObject(bitmap);
   DeleteDC(dc);
+#endif
   return ok ? std::move(result) : Caption{};
 }
 } // namespace rinkside::wipe

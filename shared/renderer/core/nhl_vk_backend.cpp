@@ -38,9 +38,13 @@
 #include "shared/renderer/core/officials.h"
 #include "shared/renderer/core/officials_vk.inl"
 
+#ifdef _WIN32
 // Win32 keyboard poll for the F9 hotkey capture (declared directly to keep
 // <windows.h> out of this TU, mirroring the D3D12 path).
 extern "C" __declspec(dllimport) short __stdcall GetAsyncKeyState(int v_key);
+#else
+#include <windows.h>  // shared/app/linux/compat
+#endif
 
 namespace {
 // CPU time this thread has used, in ms (kernel + user). IssueSwap runs on the

@@ -55,7 +55,12 @@
 #include <rex/ui/flags.h>
 #include <rex/ui/presenter.h>
 
+#ifdef _WIN32
 #include "shared/renderer/core/nhl_graphics_system.h"
+#else
+#include <windows.h>  // shared/app/linux/compat
+#include "shared/app/linux/window.h"
+#endif
 // SPIKE (documentation/archive/vulkan-rov-backend-spike-prompt.md): the SDK's Vulkan ROV backend
 // is a COMPILE-TIME option (REXGLUE_USE_VULKAN, OFF in the stock win-amd64 zips).
 // The header always installs; the implementation only links against an SDK built
@@ -168,10 +173,12 @@ REXCVAR_DECLARE(double, scene_mip_bias);
 // NHL: extra depth-domain blur passes for guest depth/shadow maps (0..4).
 REXCVAR_DECLARE(int32_t, shadow_softness);
 
+#ifdef _WIN32
 // Win32 process-exit primitives (declared directly to avoid pulling <windows.h>
 // into this widely-included header). Used only by the replay-mode fast-exit.
 extern "C" __declspec(dllimport) void* __stdcall GetCurrentProcess();
 extern "C" __declspec(dllimport) int __stdcall TerminateProcess(void* handle, unsigned int code);
+#endif
 
 #ifdef NHL_PGO_INSTRUMENT
 // PGO instrumentation profile writer (compiler-rt profile runtime, auto-linked by
@@ -355,7 +362,11 @@ class NhllegacyApp : public rex::ReXApp {
                   vk_rt ? vk_rt : "fsi");
     } else
 #endif
+#ifdef _WIN32
     config.graphics = std::make_unique<nhl::graphics::NhlD3D12GraphicsSystem>();
+#else
+    REXLOG_WARN("[nhl-vk] the stock Vulkan backend: there is no other one on this system");
+#endif
     // Escape asks whether to quit (bind_nhl_quit), so the keyboard's Start is Enter, as in the PS3
     // build. A key the player chose stays.
     if (REXCVAR_GET(keybind_start) == "Escape") REXCVAR_SET(keybind_start, std::string("Return"));
@@ -374,8 +385,10 @@ class NhllegacyApp : public rex::ReXApp {
     // screens and renders anyway with this enabled; testing whether the
     // green flash/overlay artifacts come from skipped fetches.
     REXCVAR_SET(gpu_allow_invalid_fetch_constants, true);
+#ifdef _WIN32
     // Accurate EDRAM path (in-game scene renders black under the rtv path).
     REXCVAR_SET(render_target_path_d3d12, std::string("rov"));
+#endif
     // Black-screen diagnosis: flip to true to dump the guest PM4 stream to
     // gpu_trace/<title>_stream.xtr (~5MB / 25s boot). Parse with
     // tools/re/parse_gpu_trace.py / trace_resolve_analysis.py. Xenia accepts the
@@ -555,6 +568,7 @@ class NhllegacyApp : public rex::ReXApp {
       }
     }
 #endif
+#ifdef _WIN32
     // Opt-in D3D12 debug layer (NHL_BETA_D3D12_DEBUG): must be set before the
     // provider creates the device. Used to get the exact device-removal reason
     // while debugging the beta owned-draw path.
@@ -562,6 +576,7 @@ class NhllegacyApp : public rex::ReXApp {
       REXCVAR_SET(d3d12_debug, true);
       REXLOG_INFO("[nhl-beta] D3D12 debug layer enabled via NHL_BETA_D3D12_DEBUG");
     }
+#endif
     // Opt-in verbose SDK logging (NHL_LOG_LEVEL=debug|trace): surfaces the texture
     // cache's per-texture create/load actions (TextureKey::LogAction) for diagnosing
     // textures that bind but sample zero.
@@ -572,6 +587,7 @@ class NhllegacyApp : public rex::ReXApp {
       rex::SetAllLevels(spdlog::level::from_str(lvl));
       REXLOG_INFO("[nhl-beta] log_level={} via NHL_LOG_LEVEL", lvl);
     }
+#ifdef _WIN32
     // Force the BINDFUL descriptor path under the beta backend. The base
     // D3D12CommandProcessor (which owns root-signature creation) otherwise picks
     // bindless on capable HW (RTX 4080), so ConfigurePipeline hands our owned
@@ -603,6 +619,7 @@ class NhllegacyApp : public rex::ReXApp {
         REXLOG_INFO("[nhl-beta] d3d12_tiled_shared_memory = false (full buffer)");
       }
     }
+#endif
   }
 
   // End-user installs assembled by the installer (nhl-legacy-builder) ship game data in a
@@ -796,6 +813,9 @@ class NhllegacyApp : public rex::ReXApp {
     // new desired size from the resulting WM_SIZE event.
     auto resize_window_now = [](rex::ui::Window* w, int logical_width, int logical_height) {
       if (!w || w->IsFullscreen()) return;
+#ifndef _WIN32
+      nhl::app::ResizeWindow(w, logical_width, logical_height);
+#else
       HWND hwnd = static_cast<HWND>(w->GetNativeWindowHandle());
       RECT outer{}, client{};
       if (!hwnd || !GetWindowRect(hwnd, &outer) || !GetClientRect(hwnd, &client)) return;
@@ -807,6 +827,7 @@ class NhllegacyApp : public rex::ReXApp {
                                (client.bottom - client.top);
       SetWindowPos(hwnd, nullptr, 0, 0, outer_width, outer_height,
                    SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+#endif
     };
     auto set_window_size = [this, resize_window_now](int width, int height) {
       app_context().CallInUIThreadDeferred([this, resize_window_now, width, height]() {
@@ -1348,6 +1369,7 @@ class NhllegacyApp : public rex::ReXApp {
   // is in front: on alt-tab the window minimizes and the presenter drops exclusive
   // mode, as a fullscreen game does; back in front it takes it again.
   void WatchExclusiveFullscreen() {
+#ifdef _WIN32  // the only system with the Vulkan extension
     std::thread([this] {
       bool was_front = false;
       for (;;) {
@@ -1362,6 +1384,7 @@ class NhllegacyApp : public rex::ReXApp {
         was_front = front;
       }
     }).detach();
+#endif
   }
   std::unique_ptr<nhl::ui::NhlChatDialog> chat_overlay_;  // text chat box
   std::unique_ptr<nhl::ui::NhlRatingCard> rating_card_;   // post-game rating summary

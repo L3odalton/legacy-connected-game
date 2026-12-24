@@ -50,4 +50,10 @@ inline void RequestQuit() {
 }
 
 }  // namespace nhl
+#else
+namespace nhl {
+// shared/app/linux/window.cpp
+bool QuitAsking();
+void RequestQuit();
+}  // namespace nhl
 #endif

@@ -58,6 +58,9 @@
 #include "online/client/social/voice.h"
 #include "online/client/match/forfeit.h"
 #include "online/client/match/vote_kick.h"
+#ifndef _WIN32
+#include "shared/app/linux/window.h"
+#endif
 
 namespace {
 // Unfocused windows can be throttled by Windows and the GPU driver, so frame
@@ -159,12 +162,16 @@ constexpr uint16_t kPadY = 0x8000;
 // Whether Windows' apps use the dark theme (the menu's "System" choice). Light
 // when the setting is missing (older Windows, Wine).
 bool SystemPrefersDark() {
+#ifndef _WIN32
+  return nhl::app::SystemPrefersDark();
+#else
   DWORD value = 1, size = sizeof(value);
   if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
                    L"AppsUseLightTheme", RRF_RT_REG_DWORD, nullptr, &value, &size) != ERROR_SUCCESS) {
     return false;
   }
   return value == 0;
+#endif
 }
 
 // A font from the exe's resources. The resource stays mapped, so the atlas
@@ -894,7 +901,11 @@ void NhlEnhancementsDialog::OnDraw(ImGuiIO& io) {
   const bool dev = dev_overlays && std::strcmp(dev_overlays, "1") == 0;
   // The pages shown: Match only while in an online match, Developer only with NHL_DEV_OVERLAYS.
   // tab_ is a page id (kPage*), so a page coming or going doesn't move the one shown.
+#ifdef __linux__  // no voice chat
+  std::vector<int> pages{kPageGraphics, kPageFriends, kPageLobbies, kPageProfile};
+#else
   std::vector<int> pages{kPageGraphics, kPageFriends, kPageLobbies, kPageProfile, kPageVoice};
+#endif
   if (full_settings_) pages.insert(pages.begin(), kPageGeneral);
   if (nhl::voice::GetStatus().in_match && !full_settings_) pages.push_back(kPageMatch);
   if (dev) pages.push_back(kPageDeveloper);
@@ -1602,6 +1613,16 @@ void NhlEnhancementsDialog::DrawGraphicsTab() {
       }
       RowEnd();
     }
+  }
+#elif !defined(_WIN32)  // FidelityFX is a Windows library
+  {
+    static const char* const kEffectNames[] = {"Bilinear"};
+    int idx = 0;
+    ImGui::BeginDisabled();
+    RowBegin("Scaling filter", nullptr, combo_w);
+    rinkside::Combo("##upscale", &idx, kEffectNames, 1);
+    RowEnd();
+    ImGui::EndDisabled();
   }
 #endif
   {
