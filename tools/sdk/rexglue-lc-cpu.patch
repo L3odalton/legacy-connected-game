@@ -1,3 +1,25 @@
+diff --git a/include/rex/graphics/graphics_system.h b/include/rex/graphics/graphics_system.h
+index e067a2693ecfa92e5e2a6bc3f4386e77831d6501..a32ebfd0023b950d3b103110ef525e34475ce68e 100644
+--- a/include/rex/graphics/graphics_system.h
++++ b/include/rex/graphics/graphics_system.h
+@@ -55,6 +55,8 @@ class GraphicsSystem : public system::IGraphicsSystem {
+   memory::Memory* memory() const { return memory_; }
+   runtime::FunctionDispatcher* function_dispatcher() const { return function_dispatcher_; }
+   system::KernelState* kernel_state() const { return kernel_state_; }
++  // Why SetupPresentation failed, in words for the player; may be empty.
++  const std::string& startup_failure_reason() const { return startup_failure_reason_; }
+   ::rex::ui::GraphicsProvider* provider() const { return provider_.get(); }
+   ::rex::ui::Presenter* presenter() const { return presenter_.get(); }
+ 
+@@ -99,6 +101,8 @@ class GraphicsSystem : public system::IGraphicsSystem {
+ 
+   // Backends build their provider here. Called lazily from either setup
+   // entry point; with_presentation is false only on headless guest-GPU paths.
++  // Set by CreateProvider when it fails.
++  std::string startup_failure_reason_;
+   virtual void CreateProvider(bool with_presentation) = 0;
+ 
+   virtual std::unique_ptr<CommandProcessor> CreateCommandProcessor() = 0;
 diff --git a/include/rex/graphics/vulkan/command_processor.h b/include/rex/graphics/vulkan/command_processor.h
 index f01080fc7d9ef656fbfa953bd7df13fea3ca571f..524d5bd602eccc029033bdf2243e0b604449748b 100644
 --- a/include/rex/graphics/vulkan/command_processor.h
@@ -58,6 +80,42 @@ index 0b1d6a734fe5fc4f48e21815eed27a1a6bc0e868..de6200deab828ce0f8b5851b25febb66
    bool scene_mip_bias_ = false;
    float scene_mip_bias_value_ = 0.0f;
    uint32_t sampler_max_count_;
+diff --git a/include/rex/ui/vulkan/device.h b/include/rex/ui/vulkan/device.h
+index 8420fb14627742406215460425bd9a72e3a08d6a..097e84be7a4cc80556a4ce230f817a19c19ce40d 100644
+--- a/include/rex/ui/vulkan/device.h
++++ b/include/rex/ui/vulkan/device.h
+@@ -13,6 +13,7 @@
+ #include <functional>
+ #include <memory>
+ #include <mutex>
++#include <string>
+ #include <vector>
+ 
+ #include <rex/ui/vulkan/instance.h>
+@@ -26,7 +27,8 @@ class VulkanDevice {
+   static std::unique_ptr<VulkanDevice> CreateIfSupported(const VulkanInstance* vulkan_instance,
+                                                          VkPhysicalDevice physical_device,
+                                                          bool with_gpu_emulation,
+-                                                         bool with_swapchain);
++                                                         bool with_swapchain,
++                                                         std::string* reason_out = nullptr);
+ 
+   VulkanDevice(const VulkanDevice&) = delete;
+   VulkanDevice& operator=(const VulkanDevice&) = delete;
+diff --git a/include/rex/ui/vulkan/provider.h b/include/rex/ui/vulkan/provider.h
+index 3d603f589b08407ad05c1cd663d1516c669d9141..a23538e1c5bf58ed1dcfe7c70328aca1ee777410 100644
+--- a/include/rex/ui/vulkan/provider.h
++++ b/include/rex/ui/vulkan/provider.h
+@@ -23,7 +23,8 @@ namespace vulkan {
+ 
+ class VulkanProvider : public GraphicsProvider {
+  public:
+-  static std::unique_ptr<VulkanProvider> Create(bool with_gpu_emulation, bool with_presentation);
++  static std::unique_ptr<VulkanProvider> Create(bool with_gpu_emulation, bool with_presentation,
++                                                std::string* failure_reason_out = nullptr);
+ 
+   VulkanInstance* vulkan_instance() const { return vulkan_instance_.get(); }
+ 
 diff --git a/include/rex/ui/vulkan/upload_buffer_pool.h b/include/rex/ui/vulkan/upload_buffer_pool.h
 index 4b9fb3d0f7e3c2f32e3b057d5c33948d3a9c00a1..4bae5b3aa70fa76c935af41fd568e586d942da26 100644
 --- a/include/rex/ui/vulkan/upload_buffer_pool.h
@@ -82,6 +140,87 @@ index 4b9fb3d0f7e3c2f32e3b057d5c33948d3a9c00a1..4bae5b3aa70fa76c935af41fd568e586
  };
  
  }  // namespace vulkan
+diff --git a/src/core/system_win.cpp b/src/core/system_win.cpp
+index bb9e1cbd6ae7b1ce3db9591db79c2f447d88551f..858ae79f69d0da69c5ded4e56dca2476ed9587fd 100644
+--- a/src/core/system_win.cpp
++++ b/src/core/system_win.cpp
+@@ -11,9 +11,76 @@
+ #endif
+ #include <windows.h>
+ 
++#if defined(_M_X64)
++#include <immintrin.h>
++#include <intrin.h>
++
++#include <cstring>
++#endif
++
+ #include <rex/string.h>
+ #include <rex/system.h>
+ 
++#if defined(_M_X64)
++namespace {
++
++// This library is built for x86-64-v3. On an older CPU its first static initializer would
++// end the process with an illegal instruction and no word to the player, so this runs before
++// them all and uses plain x86-64 only. REX_TEST_UNSUPPORTED=cpu shows the message anywhere.
++__attribute__((target("arch=x86-64,xsave"))) void __cdecl CheckProcessor() {
++  int leaf1[4], leaf7[4] = {}, extended[4] = {};
++  __cpuid(leaf1, 0);
++  const int max_leaf = leaf1[0];
++  __cpuid(leaf1, 1);
++  if (max_leaf >= 7) {
++    __cpuidex(leaf7, 7, 0);
++  }
++  __cpuid(extended, int(0x80000000));
++  const unsigned max_extended = unsigned(extended[0]);
++  if (max_extended >= 0x80000001) {
++    __cpuid(extended, int(0x80000001));
++  } else {
++    extended[2] = 0;
++  }
++  const auto bit = [](int value, int index) __attribute__((target("arch=x86-64"))) {
++    return ((unsigned(value) >> index) & 1) != 0;
++  };
++  // AVX also needs the system to save its registers.
++  const bool avx = bit(leaf1[2], 27) && bit(leaf1[2], 28) && (_xgetbv(0) & 6) == 6;
++  const bool avx2 = avx && bit(leaf7[1], 5);
++  const bool rest = bit(leaf7[1], 3) && bit(leaf7[1], 8) &&        // BMI1, BMI2
++                    bit(leaf1[2], 12) && bit(leaf1[2], 22) &&      // FMA, MOVBE
++                    bit(leaf1[2], 29) && bit(extended[2], 5);      // F16C, LZCNT
++  char test[16];
++  const DWORD test_length = GetEnvironmentVariableA("REX_TEST_UNSUPPORTED", test, sizeof(test));
++  const bool forced = test_length == 3 && test[0] == 'c' && test[1] == 'p' && test[2] == 'u';
++  if (avx2 && rest && !forced) {
++    return;
++  }
++  char name[49] = "";
++  if (max_extended >= 0x80000004) {
++    for (int i = 0; i < 3; ++i) {
++      __cpuid(reinterpret_cast<int*>(name + i * 16), int(0x80000002) + i);
++    }
++    name[48] = 0;
++  }
++  char message[320];
++  wsprintfA(message,
++            "This processor cannot run the game: it has no %s.\n\n%s\n\n"
++            "Needed: a processor with AVX2 (Intel Core from 2013 on, AMD Ryzen).",
++            !avx ? "AVX" : !avx2 || forced ? "AVX2" : "BMI2, FMA or F16C", name);
++  MessageBoxA(nullptr, message, "Unsupported processor", MB_OK | MB_ICONERROR | MB_TOPMOST);
++  TerminateProcess(GetCurrentProcess(), 1);
++}
++
++// Between the C initializers and the C++ ones (.CRT$XCC to .CRT$XCU).
++#pragma section(".CRT$XCAB", read)
++__declspec(allocate(".CRT$XCAB")) __attribute__((used)) void(__cdecl* const check_processor)() =
++    CheckProcessor;
++
++}  // namespace
++#endif
++
+ namespace rex {
+ 
+ void ShowSimpleMessageBox(SimpleMessageBoxType type, std::string_view message) {
 diff --git a/src/graphics/vulkan/command_processor.cpp b/src/graphics/vulkan/command_processor.cpp
 index 4c33337a21e9c95c8f401cc24a3482a98ff23881..be99a7f5cf94e04671b67e64c0ec2ac1c7e46926 100644
 --- a/src/graphics/vulkan/command_processor.cpp
@@ -310,6 +449,20 @@ index 4c33337a21e9c95c8f401cc24a3482a98ff23881..be99a7f5cf94e04671b67e64c0ec2ac1
      if (descriptor_set_mask_tzcnt >= 32) {
        break;
      }
+diff --git a/src/graphics/vulkan/graphics_system.cpp b/src/graphics/vulkan/graphics_system.cpp
+index df3f98f9c04cce4740ddebb93fb19ee45bc1e54d..a4d661cff6a48f14c6133aaea79530810b76db28 100644
+--- a/src/graphics/vulkan/graphics_system.cpp
++++ b/src/graphics/vulkan/graphics_system.cpp
+@@ -25,7 +25,8 @@ std::string VulkanGraphicsSystem::name() const {
+ }
+ 
+ void VulkanGraphicsSystem::CreateProvider(bool with_presentation) {
+-  provider_ = rex::ui::vulkan::VulkanProvider::Create(true, with_presentation);
++  provider_ = rex::ui::vulkan::VulkanProvider::Create(true, with_presentation,
++                                                       &startup_failure_reason_);
+ }
+ 
+ std::unique_ptr<CommandProcessor> VulkanGraphicsSystem::CreateCommandProcessor() {
 diff --git a/src/graphics/vulkan/pipeline_cache.cpp b/src/graphics/vulkan/pipeline_cache.cpp
 index 661d66d40b31953cf87d5fd1997b4ae528fd5be2..a4192a604afe0989934050e8898467ed0f1f2328 100644
 --- a/src/graphics/vulkan/pipeline_cache.cpp
@@ -433,6 +586,248 @@ index 10b4b53e6117558ee384c7d9ade582624fe50fc0..b871860c366b5a458fb022fd6003d8d3
      TextureKey depth_key;
      uint8_t depth_swizzled_signs;
      BindingInfoFromFetchConstant(fetch, depth_key, &depth_swizzled_signs);
+diff --git a/src/ui/rex_app.cpp b/src/ui/rex_app.cpp
+index c6fdbcf26201464088adff515a43c20ed68a6956..a28e80e44ad57068841ae7735e476b5a55bf1de5 100644
+--- a/src/ui/rex_app.cpp
++++ b/src/ui/rex_app.cpp
+@@ -164,6 +164,13 @@ bool ReXApp::SetupEnvironment() {
+   return true;
+ }
+ 
++static void ShowStartupFailure(X_STATUS status, const std::string& reason = {}) {
++  rex::ShowSimpleMessageBox(
++      rex::SimpleMessageBoxType::Error,
++      reason.empty() ? fmt::format("The game could not start (error {:08X}).", uint32_t(status))
++                     : reason);
++}
++
+ bool ReXApp::ConstructRuntime(const PathConfig& paths) {
+   if (paths.game_data_root.empty()) {
+     auto msg = std::string("--game_data_root was not provided.");
+@@ -194,6 +201,7 @@ bool ReXApp::ConstructRuntime(const PathConfig& paths) {
+   auto status = runtime_->Setup(ppc_info_, std::move(config_));
+   if (XFAILED(status)) {
+     REXLOG_ERROR("Runtime setup failed: {:08X}", status);
++    ShowStartupFailure(status);
+     return false;
+   }
+ 
+@@ -278,6 +286,8 @@ bool ReXApp::SetupPresentation() {
+     X_STATUS status = config_.graphics->SetupPresentation(&app_context());
+     if (XFAILED(status)) {
+       REXLOG_ERROR("Graphics presentation setup failed: {:08X}", status);
++      ShowStartupFailure(status, static_cast<rex::graphics::GraphicsSystem*>(config_.graphics.get())
++                                     ->startup_failure_reason());
+       return false;
+     }
+   }
+diff --git a/src/ui/vulkan/vulkan_device.cpp b/src/ui/vulkan/vulkan_device.cpp
+index d0d5de74a82656b3e23b7131aff42d5d26bd5258..94ef962c91338a20959171a6190d50cf06ddaf61 100644
+--- a/src/ui/vulkan/vulkan_device.cpp
++++ b/src/ui/vulkan/vulkan_device.cpp
+@@ -64,8 +64,15 @@ struct VulkanFeatures {
+ 
+ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
+     const VulkanInstance* const vulkan_instance, const VkPhysicalDevice physical_device,
+-    const bool with_gpu_emulation, const bool with_swapchain) {
++    const bool with_gpu_emulation, const bool with_swapchain, std::string* const reason_out) {
+   assert_not_null(vulkan_instance);
++  // In words for the player; the log has the details.
++  const auto reject = [reason_out](std::string_view reason) -> std::unique_ptr<VulkanDevice> {
++    if (reason_out) {
++      *reason_out = reason;
++    }
++    return nullptr;
++  };
+   assert_not_null(physical_device);
+ 
+   const VulkanInstance::Functions& ifn = vulkan_instance->functions();
+@@ -110,35 +117,35 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
+           "Vulkan device '{}' doesn't support the independentBlend feature "
+           "required for GPU emulation",
+           properties.deviceName);
+-      return nullptr;
++      return reject("cannot blend its render targets separately (independentBlend)");
+     }
+     if (!supported_features.fragmentStoresAndAtomics) {
+       REXLOG_WARN(
+           "Vulkan device '{}' doesn't support fragmentStoresAndAtomics, which "
+           "is required for Vulkan GPU emulation parity",
+           properties.deviceName);
+-      return nullptr;
++      return reject("cannot write memory from pixel shaders (fragmentStoresAndAtomics)");
+     }
+     if (!supported_features.vertexPipelineStoresAndAtomics) {
+       REXLOG_WARN(
+           "Vulkan device '{}' doesn't support vertexPipelineStoresAndAtomics, which "
+           "is required for Vulkan GPU emulation parity",
+           properties.deviceName);
+-      return nullptr;
++      return reject("cannot write memory from vertex shaders (vertexPipelineStoresAndAtomics)");
+     }
+     if (REXCVAR_GET(vulkan_require_geometry_shader) && !supported_features.geometryShader) {
+       REXLOG_WARN(
+           "Vulkan device '{}' doesn't support geometryShader, but "
+           "vulkan_require_geometry_shader=true",
+           properties.deviceName);
+-      return nullptr;
++      return reject("has no geometry shaders (vulkan_require_geometry_shader is on)");
+     }
+     if (REXCVAR_GET(vulkan_require_fill_mode_non_solid) && !supported_features.fillModeNonSolid) {
+       REXLOG_WARN(
+           "Vulkan device '{}' doesn't support fillModeNonSolid, but "
+           "vulkan_require_fill_mode_non_solid=true",
+           properties.deviceName);
+-      return nullptr;
++      return reject("cannot draw wireframes (vulkan_require_fill_mode_non_solid is on)");
+     }
+   }
+ 
+@@ -298,7 +305,7 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
+ 
+   if (with_swapchain && !device->extensions_.ext_KHR_swapchain) {
+     REXLOG_WARN("Vulkan device '{}' doesn't support swapchains", properties.deviceName);
+-    return nullptr;
++    return reject("cannot show pictures in a window (VK_KHR_swapchain)");
+   }
+ 
+   VkDeviceCreateInfo device_create_info = {VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
+@@ -462,7 +469,7 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
+         "Vulkan device '{}' doesn't provide a graphics and compute queue "
+         "family",
+         properties.deviceName);
+-    return nullptr;
++    return reject("has no graphics queue");
+   }
+ 
+   if (with_swapchain && !has_presentation_queue_family) {
+@@ -470,7 +477,7 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
+         "Vulkan device '{}' doesn't provide a queue family that supports "
+         "presentation",
+         properties.deviceName);
+-    return nullptr;
++    return reject("cannot show pictures in a window (no queue with presentation)");
+   }
+ 
+   // Get the queues to create.
+@@ -792,7 +799,8 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
+         "Failed to create a Vulkan logical device from the physical device "
+         "'{}': {}",
+         properties.deviceName, vk::to_string(vk::Result(device_create_result)));
+-    return nullptr;
++    return reject("the driver refused to start (" +
++                  vk::to_string(vk::Result(device_create_result)) + ")");
+   }
+ 
+   // Load device functions.
+@@ -859,7 +867,7 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
+   if (!functions_loaded) {
+     REXLOG_ERROR("Failed to get all Vulkan device function pointers for '{}'",
+                  properties.deviceName);
+-    return nullptr;
++    return reject("the driver lacks Vulkan functions it promises");
+   }
+ 
+   // Get the queues.
+diff --git a/src/ui/vulkan/vulkan_provider.cpp b/src/ui/vulkan/vulkan_provider.cpp
+index d8d84024f9355a210aa74daa4cc1a8fce41a4d45..85a49caea177cd9e82719e3fb0e19ee2de47148b 100644
+--- a/src/ui/vulkan/vulkan_provider.cpp
++++ b/src/ui/vulkan/vulkan_provider.cpp
+@@ -10,7 +10,9 @@
+  */
+ 
+ #include <algorithm>
++#include <cstdlib>
+ #include <cstring>
++#include <string>
+ #include <vector>
+ 
+ #include <rex/cvar.h>
+@@ -46,12 +48,18 @@ namespace ui {
+ namespace vulkan {
+ 
+ std::unique_ptr<VulkanProvider> VulkanProvider::Create(const bool with_gpu_emulation,
+-                                                       const bool with_presentation) {
++                                                       const bool with_presentation,
++                                                       std::string* const failure_reason_out) {
++  std::string unused_reason;
++  std::string& failure_reason = failure_reason_out ? *failure_reason_out : unused_reason;
+   std::unique_ptr<VulkanProvider> provider(new VulkanProvider());
+ 
+   provider->vulkan_instance_ =
+       VulkanInstance::Create(with_presentation, REXCVAR_GET(vulkan_validation_enabled));
+   if (!provider->vulkan_instance_) {
++    failure_reason =
++        "Vulkan was not found on this PC.\n\nInstall the current driver of the graphics card. "
++        "Needed: a graphics card with Vulkan.";
+     return nullptr;
+   }
+ 
+@@ -60,6 +68,9 @@ std::unique_ptr<VulkanProvider> VulkanProvider::Create(const bool with_gpu_emula
+ 
+   if (physical_devices.empty()) {
+     REXLOG_WARN("No Vulkan physical devices available");
++    failure_reason =
++        "No graphics card with Vulkan was found.\n\nInstall the current driver of the graphics "
++        "card. If it is already installed, the graphics card is too old for the game.";
+     return nullptr;
+   }
+ 
+@@ -76,11 +87,30 @@ std::unique_ptr<VulkanProvider> VulkanProvider::Create(const bool with_gpu_emula
+     REXLOG_WARN("* {}: {}", physical_device_index, physical_device_properties.deviceName);
+   }
+ 
++  std::string rejected;
++  const auto try_device = [&](const VkPhysicalDevice physical_device) {
++    std::string reason;
++    provider->vulkan_device_ =
++        VulkanDevice::CreateIfSupported(provider->vulkan_instance_.get(), physical_device,
++                                        with_gpu_emulation, with_presentation, &reason);
++    // REX_TEST_UNSUPPORTED=gpu: every device fails, to see the message.
++    if (const char* test = std::getenv("REX_TEST_UNSUPPORTED");
++        test && !std::strcmp(test, "gpu")) {
++      provider->vulkan_device_.reset();
++      reason = "test";
++    }
++    if (!provider->vulkan_device_) {
++      VkPhysicalDeviceProperties properties;
++      ifn.vkGetPhysicalDeviceProperties(physical_device, &properties);
++      rejected += fmt::format("{}: {}\n", properties.deviceName,
++                              reason.empty() ? "the driver reported an error" : reason);
++    }
++  };
++
+   if (REXCVAR_GET(vulkan_device) >= 0 &&
+       uint32_t(REXCVAR_GET(vulkan_device)) < physical_devices.size()) {
+-    provider->vulkan_device_ = VulkanDevice::CreateIfSupported(
+-        provider->vulkan_instance_.get(), physical_devices[REXCVAR_GET(vulkan_device)],
+-        with_gpu_emulation, with_presentation);
++    try_device(physical_devices[REXCVAR_GET(vulkan_device)]);
++    rejected.clear();
+   }
+ 
+   if (!provider->vulkan_device_) {
+@@ -157,8 +187,7 @@ std::unique_ptr<VulkanProvider> VulkanProvider::Create(const bool with_gpu_emula
+     }
+ 
+     for (const VkPhysicalDevice physical_device : physical_devices_ordered) {
+-      provider->vulkan_device_ = VulkanDevice::CreateIfSupported(
+-          provider->vulkan_instance_.get(), physical_device, with_gpu_emulation, with_presentation);
++      try_device(physical_device);
+       if (provider->vulkan_device_) {
+         break;
+       }
+@@ -168,6 +197,10 @@ std::unique_ptr<VulkanProvider> VulkanProvider::Create(const bool with_gpu_emula
+       REXLOG_WARN(
+           "Couldn't choose a compatible Vulkan physical device or initialize a "
+           "Vulkan logical device");
++      failure_reason =
++          "No graphics card in this PC can run the game.\n\n" + rejected +
++          "\nInstall the current driver of the graphics card. If it is already installed, the "
++          "graphics card is too old for the game.";
+       return nullptr;
+     }
+   }
 diff --git a/src/ui/vulkan/vulkan_upload_buffer_pool.cpp b/src/ui/vulkan/vulkan_upload_buffer_pool.cpp
 index 771019aca17a4a97388ba6e7ee40ecadd239144a..294ee21632a48950ae0813b880f83da7ef80db07 100644
 --- a/src/ui/vulkan/vulkan_upload_buffer_pool.cpp
