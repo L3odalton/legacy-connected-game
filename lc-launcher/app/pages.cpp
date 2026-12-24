@@ -20,9 +20,8 @@ using namespace look;
 namespace fs = std::filesystem;
 
 namespace {
-constexpr const char* kFolder = "NHL Legacy";
 // Either build's game is in dir, whole.
-bool game_there(const fs::path& dir) { return install_complete(dir.wstring()) || xbox::installed(dir); }
+bool game_there(const fs::path& dir, bool x360) { return x360 ? xbox::installed(dir) : install_complete(dir.wstring()); }
 constexpr uint64_t kGB = 1ull << 30;   // as Explorer counts
 
 std::string gb(uint64_t n) { return std::to_string(n / kGB) + " GB"; }
@@ -111,12 +110,15 @@ void App::start(const std::vector<std::string>& args, const path& exe)
     given = source.server;
     const path here = exe.parent_path();
     std::error_code ec;
+    x360 = package::xbox(source, removing ? dir : here);
+    title = build_name(x360);
     if (removing) go(Page::Remove, "remove");
-    else if (!source.zip_size && game_there(here)) { dir = here; enter_home(); }
+    else if (!source.zip_size && game_there(here, x360)) { dir = here; plat::rename_app(dir, title); enter_home(); }
     else {
-        const path old = plat::registered_dir();
+        path old = plat::registered_dir(title);
+        if (old.empty() && !x360) old = plat::registered_before();
         if (!source.zip_size && fs::exists(here / "program_files.txt", ec)) dir = here;   // the game files are gone
-        else dir = old.empty() ? plat::programs_dir() / kFolder : old;
+        else dir = old.empty() ? plat::programs_dir() / title : old;
         check_dir();
         go(Page::Setup, dir_used ? "install" : "iso");
     }
@@ -161,11 +163,11 @@ void App::picked(Pick what, const path& p)
     case Pick::Iso:
     case Pick::GameFolder:
         game = {};
-        if (repairing && xbox::installed(dir) != (what == Pick::Iso && xbox::disc(p))) {   // a repair keeps the build
-            game.error = xbox::installed(dir) ? "This installation holds the Xbox 360 game. Choose its ISO." : "This installation holds the PS3 game. Choose its ISO or folder.";
+        if (const bool disc = what == Pick::Iso && xbox::disc(p); disc != x360) {     // each build has its own launcher
+            game.error = x360 ? "This is not an Xbox 360 ISO." : "This is the Xbox 360 game. It needs NHL Legacy 360.";
             break;
         }
-        if (what == Pick::Iso && xbox::disc(p)) {   // which game it is shows when it is copied
+        if (x360) {         // whether it is the game shows when it is copied
             game.src = p;
             game.found = "Xbox 360 disc";
             game.xbox = true;
@@ -236,22 +238,23 @@ void App::set_dir(const path& p)
 {
     std::error_code ec;
     // A folder with other things in it gets one of our own inside.
-    const bool ours = game_there(p) || fs::exists(p / "program_files.txt", ec);
-    dir = ours || p.filename() == kFolder ? p : p / kFolder;
+    const bool ours = game_there(p, x360) || fs::exists(p / "program_files.txt", ec);
+    dir = ours || p.filename() == title ? p : p / title;
     check_dir();
 }
+
 
 void App::check_dir()
 {
     std::error_code ec;
     dir_error.clear();
     if (repairing) { dir_used = false; return; }    // the folder is this one, and has room
-    dir_used = game_there(dir);
+    dir_used = game_there(dir, x360);
     if (!can_write(dir)) { dir_error = "Only an administrator can write here. Choose another folder."; dir_used = false; return; }
     if (dir_used) { dir_note = "Already installed here. Saves and settings stay."; return; }
     // A folder stays where it is and is only read.
-    const uint64_t all = (game.xbox ? xbox::kNeeds : game.src.empty() || fs::is_regular_file(game.src, ec) ? 10 : 3) * kGB;
-    const uint64_t have = game.xbox ? package::folder_size(xbox::game(dir)) : package::folder_size(dir / "game") + package::folder_size(dir / "data");
+    const uint64_t all = (x360 ? xbox::kNeeds : game.src.empty() || fs::is_regular_file(game.src, ec) ? 10 : 3) * kGB;
+    const uint64_t have = x360 ? package::folder_size(xbox::game(dir)) : package::folder_size(dir / "game") + package::folder_size(dir / "data");
     const uint64_t need = all > have ? all - have : 0;
     path p = dir;
     while (!fs::exists(p, ec) && p != p.parent_path()) p = p.parent_path();
@@ -364,7 +367,7 @@ void App::install()
             if (!given.empty()) ini.set("online", "server", given);
             ini.save((dir / "nhl_settings.ini").wstring(), kIniHead);
             const std::string v = package::installed(dir).version;
-            work_error = plat::register_app(dir, v.empty() ? APP_VERSION : v, package::folder_size(dir), menu, desktop);
+            work_error = plat::register_app(dir, title, v.empty() ? APP_VERSION : v, package::folder_size(dir), menu, desktop);
         }
         std::error_code ec;
         if (work_error.empty()) fs::remove(loaded_update(), ec);   // it is in the installation now
@@ -381,7 +384,7 @@ void App::remove()
     worker = std::thread([this] {
         work_error = package::uninstall(dir, keep);
         std::error_code ec;
-        if (!fs::exists(dir / package::kLauncher, ec)) plat::unregister_app(dir);
+        if (!fs::exists(dir / package::kLauncher, ec)) plat::unregister_app(dir, title);
         work_done = true;
     });
 }
@@ -472,12 +475,13 @@ void App::draw_setup(ImVec2 o, ImVec2 size)
             l = { { game.found, C.good } };
             b = { { "iso", "Change", Kind::Quiet, [this] { game = {}; check_dir(); focus = "iso"; } } };
         } else {
-            l = { game.error.empty() ? std::pair{ std::string("Xbox 360 ISO, or PS3: decrypted ISO or folder"), C.dim } : std::pair{ game.error, C.error } };
-            b = { { "iso", "Choose ISO", Kind::Quiet, [this] { choose(Pick::Iso); } }, { "folder", "Choose folder", Kind::Quiet, [this] { choose(Pick::GameFolder); } } };
+            l = { game.error.empty() ? std::pair{ std::string(x360 ? "Xbox 360 ISO" : "Decrypted ISO or folder"), C.dim } : std::pair{ game.error, C.error } };
+            b = { { "iso", "Choose ISO", Kind::Quiet, [this] { choose(Pick::Iso); } } };
+            if (!x360) b.push_back({ "folder", "Choose folder", Kind::Quiet, [this] { choose(Pick::GameFolder); } });
         }
         y += row(at_y(), in, "NHL Legacy Edition", l, !game.src.empty(), b, true);
 
-        if (!game.xbox) {      // the Xbox 360 disc needs none
+        if (!x360) {      // the Xbox 360 disc needs none
         if (loading) {
             l = { { "Downloading, " + percent(load_frac), C.dim } };
             b = { { "pkg", "Cancel", Kind::Quiet, [this] { load_cancel = true; } } };
@@ -508,7 +512,7 @@ void App::draw_setup(ImVec2 o, ImVec2 size)
     }
 
     if (!source.ok()) y += text(at_y(), "This download is not complete. Download it again.", 13, C.error).y + 10 * S;
-    const bool ready = source.ok() && dir_error.empty() && !loading && (dir_used || (!game.src.empty() && (game.xbox || !update.src.empty())));
+    const bool ready = source.ok() && dir_error.empty() && !loading && (dir_used || (!game.src.empty() && (x360 || !update.src.empty())));
     if (button("install", at_y(), ImVec2(in, 40 * S), repairing ? "Repair" : dir_used ? "Use this installation" : "Install", Kind::Primary, ready, 15)) install();
     focus_on("install");
     y += 40 * S;
@@ -649,7 +653,7 @@ void App::draw_remove(ImVec2 o, ImVec2 size)
     const ImVec2 a(o.x + std::round((size.x - w) / 2), o.y + std::round((size.y - h) / 2));
     panel(a, a + ImVec2(w, h));
     ImVec2 p = a + ImVec2(pad, pad);
-    text(p, gone ? "NHL Legacy is uninstalled" : "Uninstall NHL Legacy?", 20, C.text, Font::Bold);
+    text(p, gone ? title + " is uninstalled" : "Uninstall " + title + "?", 20, C.text, Font::Bold);
     p.y += 36 * S;
     if (nh) { text(p, note, 13, C.dim, Font::Regular, in); p.y += nh; }
     if (gone) {

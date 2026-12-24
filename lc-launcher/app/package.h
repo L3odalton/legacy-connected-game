@@ -26,6 +26,9 @@ struct Source {
 };
 // folder overrides the search (the test build).
 Source find(const fs::path& exe, const fs::path& folder = {});
+// Is it the launcher of the Xbox 360 build? The package says so; an installed launcher (it carries
+// none) sees it from the program files in dir.
+bool xbox(const Source& s, const fs::path& dir);
 
 // Copies the program into dir and lists the files in dir\program_files.txt. "" or an error.
 std::string install(const Source& s, const fs::path& dir, std::atomic<double>& frac, const std::atomic<bool>& cancel);

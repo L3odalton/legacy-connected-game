@@ -13,8 +13,8 @@
 
 namespace plat {
 namespace {
-constexpr const wchar_t* kUninstall = L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\NHL Legacy";
-constexpr const wchar_t* kLink = L"NHL Legacy.lnk";
+constexpr const char* kOldName = "NHL Legacy";      // what every installation was called before the builds had names
+std::wstring key(const std::string& name) { return L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\" + from_utf8(name).wstring(); }
 
 fs::path known(REFKNOWNFOLDERID id)
 {
@@ -64,13 +64,20 @@ bool same_dir(const fs::path& a, const fs::path& b)
 }
 
 // Sets or removes one shortcut. One that points elsewhere belongs to somebody else.
-bool shortcut(REFKNOWNFOLDERID where, const fs::path& exe, bool on)
+bool shortcut(REFKNOWNFOLDERID where, const std::string& name, const fs::path& exe, bool on)
 {
-    const fs::path at = known(where) / kLink;
+    const fs::path at = known(where) / from_utf8(name + ".lnk");
     std::error_code ec;
     if (on) return write_link(at, exe);
     if (fs::exists(at, ec) && same_dir(link_target(at).parent_path(), exe.parent_path())) fs::remove(at, ec);
     return true;
+}
+
+bool has_shortcut(REFKNOWNFOLDERID where, const std::string& name, const fs::path& exe)
+{
+    const fs::path at = known(where) / from_utf8(name + ".lnk");
+    std::error_code ec;
+    return fs::exists(at, ec) && same_dir(link_target(at).parent_path(), exe.parent_path());
 }
 
 struct Http {
@@ -158,17 +165,17 @@ std::string download(const std::string& url, const fs::path& file, std::atomic<d
     }
 }
 
-std::string register_app(const fs::path& dir, const std::string& version, uint64_t bytes, bool menu, bool desktop)
+std::string register_app(const fs::path& dir, const std::string& name, const std::string& version, uint64_t bytes, bool menu, bool desktop)
 {
     const fs::path exe = dir / "Launcher.exe";
     HKEY k = nullptr;
-    if (RegCreateKeyExW(HKEY_CURRENT_USER, kUninstall, 0, nullptr, 0, KEY_WRITE, nullptr, &k, nullptr) != ERROR_SUCCESS)
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, key(name).c_str(), 0, nullptr, 0, KEY_WRITE, nullptr, &k, nullptr) != ERROR_SUCCESS)
         return "Windows did not accept the entry in the list of apps.";
     auto text = [&](const wchar_t* name, const std::wstring& v) {
         RegSetValueExW(k, name, 0, REG_SZ, (const BYTE*)v.c_str(), (DWORD)((v.size() + 1) * sizeof(wchar_t)));
     };
     auto number = [&](const wchar_t* name, DWORD v) { RegSetValueExW(k, name, 0, REG_DWORD, (const BYTE*)&v, sizeof v); };
-    text(L"DisplayName", L"NHL Legacy");
+    text(L"DisplayName", from_utf8(name).wstring());
     text(L"DisplayVersion", from_utf8(version).wstring());
     text(L"DisplayIcon", exe.wstring());
     text(L"InstallLocation", dir.wstring());
@@ -177,29 +184,45 @@ std::string register_app(const fs::path& dir, const std::string& version, uint64
     number(L"NoModify", 1);
     number(L"NoRepair", 1);
     RegCloseKey(k);
-    const bool a = shortcut(FOLDERID_Programs, exe, menu), b = shortcut(FOLDERID_Desktop, exe, desktop);
+    const bool a = shortcut(FOLDERID_Programs, name, exe, menu), b = shortcut(FOLDERID_Desktop, name, exe, desktop);
     return a && b ? "" : "Windows did not accept a shortcut.";
 }
 
-void registered_version(const fs::path& dir, const std::string& version)
+void registered_version(const fs::path& dir, const std::string& name, const std::string& version)
 {
     const std::wstring v = from_utf8(version).wstring();
-    if (same_dir(registered_dir(), dir))
-        RegSetKeyValueW(HKEY_CURRENT_USER, kUninstall, L"DisplayVersion", REG_SZ, v.c_str(), (DWORD)((v.size() + 1) * sizeof(wchar_t)));
+    if (same_dir(registered_dir(name), dir))
+        RegSetKeyValueW(HKEY_CURRENT_USER, key(name).c_str(), L"DisplayVersion", REG_SZ, v.c_str(), (DWORD)((v.size() + 1) * sizeof(wchar_t)));
 }
 
-void unregister_app(const fs::path& dir)
+void unregister_app(const fs::path& dir, const std::string& name)
 {
-    shortcut(FOLDERID_Programs, dir / "Launcher.exe", false);
-    shortcut(FOLDERID_Desktop, dir / "Launcher.exe", false);
-    if (same_dir(registered_dir(), dir)) RegDeleteKeyW(HKEY_CURRENT_USER, kUninstall);
+    shortcut(FOLDERID_Programs, name, dir / "Launcher.exe", false);
+    shortcut(FOLDERID_Desktop, name, dir / "Launcher.exe", false);
+    if (same_dir(registered_dir(name), dir)) RegDeleteKeyW(HKEY_CURRENT_USER, key(name).c_str());
+    if (name != kOldName) unregister_app(dir, kOldName);
 }
 
-fs::path registered_dir()
+fs::path registered_dir(const std::string& name)
 {
     wchar_t buf[2048] = {};
     DWORD n = sizeof buf;
-    return RegGetValueW(HKEY_CURRENT_USER, kUninstall, L"InstallLocation", RRF_RT_REG_SZ, nullptr, buf, &n) == ERROR_SUCCESS ? fs::path(buf) : fs::path();
+    return RegGetValueW(HKEY_CURRENT_USER, key(name).c_str(), L"InstallLocation", RRF_RT_REG_SZ, nullptr, buf, &n) == ERROR_SUCCESS ? fs::path(buf) : fs::path();
+}
+
+fs::path registered_before() { return registered_dir(kOldName); }
+
+void rename_app(const fs::path& dir, const std::string& name)
+{
+    if (!same_dir(registered_dir(kOldName), dir)) return;
+    const fs::path exe = dir / "Launcher.exe";
+    wchar_t version[64] = {};
+    DWORD n = sizeof version, kb = 0, m = sizeof kb;
+    RegGetValueW(HKEY_CURRENT_USER, key(kOldName).c_str(), L"DisplayVersion", RRF_RT_REG_SZ, nullptr, version, &n);
+    RegGetValueW(HKEY_CURRENT_USER, key(kOldName).c_str(), L"EstimatedSize", RRF_RT_REG_DWORD, nullptr, &kb, &m);
+    const bool menu = has_shortcut(FOLDERID_Programs, kOldName, exe), desktop = has_shortcut(FOLDERID_Desktop, kOldName, exe);
+    if (!register_app(dir, name, utf8(fs::path(version)), (uint64_t)kb << 10, menu, desktop).empty()) return;
+    unregister_app(dir, kOldName);
 }
 
 void window_edge(void* native, bool light)

@@ -1,8 +1,9 @@
 """Packs the one file a player downloads: the launcher with the program files behind it.
 tools/build_launcher.py calls it.
 
-The program folder holds NHLLegacy.exe and what it needs; only the program's own files are
-taken, never game data. Layout: launcher, zip, "LCPACK01", length of the zip (8 bytes, little
+There are two: the launcher of the PS3 build holds NHLLegacy.exe and what it needs, the one of
+the Xbox 360 build that build's files (nhl/launcher/app/xbox.h); only the program's own files
+are taken, never game data. Layout: launcher, zip, "LCPACK01", length of the zip (8 bytes, little
 endian). nhl/launcher/app/package.cpp reads it and has the same list of files.
 
 version.txt in the zip names the build: the version is for people, the id stands for the
@@ -14,16 +15,16 @@ import shutil
 import struct
 import zipfile
 
-FILES = ["NHLLegacy.exe", "lcconnect.exe", "SDL3.dll",
-         "msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll", "whats_new.txt", "shaders.bin",
-         # the Xbox 360 build (nhl/launcher/app/xbox.h)
-         "xbox/nhllegacy.exe", "xbox/rexruntime.dll", "xbox/amd_fidelityfx_vk.dll"]
+FILES = ["lcconnect.exe", "whats_new.txt"]
+PS3 = ["NHLLegacy.exe", "SDL3.dll", "msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll", "shaders.bin"]
+XBOX = ["xbox/nhllegacy.exe", "xbox/rexruntime.dll", "xbox/amd_fidelityfx_vk.dll",
+        "xbox/msvcp140.dll", "xbox/msvcp140_atomic_wait.dll", "xbox/vcruntime140.dll", "xbox/vcruntime140_1.dll"]
 DIRS = ["ffmpeg", "licenses", "tools/ealayer3"]
 
 
-def program_files(program):
+def program_files(program, xbox):
     """(name in the zip, path) of every program file, always in the same order."""
-    out = [(n, os.path.join(program, n)) for n in FILES]
+    out = [(n, os.path.join(program, n)) for n in FILES + (XBOX if xbox else PS3)]
     for d in DIRS:
         for base, dirs, names in os.walk(os.path.join(program, d)):
             dirs.sort()
@@ -33,9 +34,9 @@ def program_files(program):
     return out
 
 
-def pack(launcher, program, out, version):
-    """Writes the file and returns the build's id."""
-    files = program_files(program)
+def pack(launcher, program, out, version, xbox=False):
+    """Writes the file and returns the build's id. xbox: the launcher of the Xbox 360 build."""
+    files = program_files(program, xbox)
     sums = hashlib.sha256()
     for name, path in [("Launcher.exe", launcher)] + files:
         with open(path, "rb") as f:

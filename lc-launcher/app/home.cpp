@@ -292,7 +292,7 @@ void App::ask_newer()
 {
     asked_newer = SDL_GetTicks();
     newer_reply.clear();
-    if (!helper(newer, { "launcher", "-watch-stdin", "-server", server, "-dir", plat::utf8(dir / "data" / "launcher"), "-id", package::installed(dir).id }, "update.log")) newer_done();
+    if (!helper(newer, { "launcher", "-watch-stdin", "-server", server, "-dir", plat::utf8(dir / "data" / "launcher"), "-id", package::installed(dir).id, "-build", x360 ? "xbox" : "ps3" }, "update.log")) newer_done();
 }
 
 void App::get_update()
@@ -305,7 +305,7 @@ void App::get_update()
     getting = true;
     update_load = 0;
     newer_reply.clear();
-    if (!helper(newer, { "launcher", "-load", "-watch-stdin", "-server", server, "-dir", plat::utf8(dir / "data" / "launcher"), "-id", package::installed(dir).id }, "update.log")) newer_done();
+    if (!helper(newer, { "launcher", "-load", "-watch-stdin", "-server", server, "-dir", plat::utf8(dir / "data" / "launcher"), "-id", package::installed(dir).id, "-build", x360 ? "xbox" : "ps3" }, "update.log")) newer_done();
 }
 
 // whats_new.txt: "<version> | <date>", then a line "- ..." for each thing that is new. before:
@@ -373,7 +373,7 @@ void App::put_update()
         work_error = package::update(package::find(file), dir, program_frac, progress.cancel);
         std::ofstream(dir / "logs" / "updates.log", std::ios::app) << (work_error.empty() ? "in place: " + package::installed(dir).version : work_error) << "\n";
         fs::remove(file, ec);       // one that did not work is loaded anew
-        if (work_error.empty()) plat::registered_version(dir, package::installed(dir).version);
+        if (work_error.empty()) plat::registered_version(dir, title, package::installed(dir).version);
         work_done = true;
     });
 }

@@ -54,7 +54,8 @@ void draw_bar(Shell& s, ImVec2 o, float W)
     using namespace look;
     const float h = kBar * S, b = kWinButton * S;
     ImGui::GetWindowDrawList()->AddRectFilled(o, o + ImVec2(W, h), C.bar);
-    const std::string name = "NHL Legacy";
+    const std::string name = s.app->app_name();
+    if (name != SDL_GetWindowTitle(s.win)) SDL_SetWindowTitle(s.win, name.c_str());
     text(o + ImVec2(16 * S, (h - measure(name, 14, Font::Bold).y) / 2), name, 14, IM_COL32_WHITE, Font::Bold);
     float x = o.x + W - 3 * b;
     const bool max = SDL_GetWindowFlags(s.win) & SDL_WINDOW_MAXIMIZED;

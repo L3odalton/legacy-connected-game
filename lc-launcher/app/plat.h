@@ -21,11 +21,14 @@ Fonts fonts();
 std::string download(const std::string& url, const fs::path& file, std::atomic<double>& frac,
                      const std::atomic<bool>& cancel);
 
-// The app's entry in the system: the list of installed apps and the shortcuts.
-std::string register_app(const fs::path& dir, const std::string& version, uint64_t bytes, bool menu, bool desktop);
-void registered_version(const fs::path& dir, const std::string& version);   // after an update
-void unregister_app(const fs::path& dir);          // only what points into dir
-fs::path registered_dir();                         // where the app is installed, or empty
+// The app's entry in the system: the list of installed apps and the shortcuts. name is what the
+// installation is called there: each build of the game has its own, so both can be installed.
+std::string register_app(const fs::path& dir, const std::string& name, const std::string& version, uint64_t bytes, bool menu, bool desktop);
+void registered_version(const fs::path& dir, const std::string& name, const std::string& version);   // after an update
+void unregister_app(const fs::path& dir, const std::string& name);   // only what points into dir
+fs::path registered_dir(const std::string& name);  // where the app is installed, or empty
+fs::path registered_before();                      // the same for an installation from before the builds had names
+void rename_app(const fs::path& dir, const std::string& name);       // gives such an installation in dir its name
 
 // A window without the system's title bar still gets the system's edge: the thin line, the
 // round corners and the shadow. native is the system's own handle.

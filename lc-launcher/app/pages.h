@@ -19,6 +19,8 @@
 #include "imgui.h"
 #include "package.h"
 
+// The two launchers: each holds one build of the game, and both can be installed side by side.
+inline const char* build_name(bool xbox) { return xbox ? "NHL Legacy 360" : "NHL Legacy PS3"; }
 inline constexpr const char* kIniHead = "; NHL Legacy native settings. Written by the launcher; hand edits are kept.";
 
 struct SDL_Window;
@@ -68,6 +70,7 @@ struct App {
     void save_theme();
     void installed();               // the setup is through: signing in is its last step
     bool busy() const { return worker.joinable(); }
+    const std::string& app_name() const { return title; }
     uint64_t look_every = 60000;    // a launcher left open asks for its update that often, in ms
     bool look_behind = false;       // also while another window is in front
     bool turning() const { return SDL_GetTicks() < turned + kTurn; }
@@ -83,6 +86,8 @@ private:
     std::string load_error;
     // the folder
     bool dir_used = false;          // a complete installation is there
+    bool x360 = false;              // this launcher is NHL Legacy 360: it installs and starts the Xbox 360 build
+    std::string title;              // the build's name (build_name)
     std::string dir_error, dir_note;
     bool repairing = false;         // the setup writes the game files of dir again
     bool menu = true, desktop = false;

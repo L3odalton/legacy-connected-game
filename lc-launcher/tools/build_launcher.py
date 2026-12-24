@@ -1,14 +1,18 @@
-"""Builds "NHL Legacy.exe", the one file the players of a server get.
+"""Builds the one file the players of a server get: "NHL Legacy PS3.exe" for those who have the
+PS3 game, "NHL Legacy 360.exe" for those who have the Xbox 360 game. Each holds one build.
 
-    python tools/build_launcher.py [--server <folder>] [--update <file.pkg>] [--game <folder>] [--out <file.exe>]
+    python tools/build_launcher.py [--ps3] [--xbox <folder>] [--server <folder>] [--update <file.pkg>] [--game <folder>] [--out <folder>]
 
+--ps3     build the PS3 launcher (also what happens when neither --ps3 nor --xbox is given)
+--xbox    build the Xbox 360 launcher; the folder is the one that build was built in and holds
+          nhllegacy.exe, rexruntime.dll and amd_fidelityfx_vk.dll
 --server  the source of Legacy Connected, which the connection helper is built from
---update  your copy of the official 1.01 update; without it it is loaded from Sony
---game    a game folder whose compiled shaders go into the file, besides the installed game's
---out     where the file goes (default: dist/NHL Legacy.exe)
+--update  PS3: your copy of the official 1.01 update; without it it is loaded from Sony
+--game    PS3: a game folder whose compiled shaders go into the file, besides the installed game's
+--out     the folder the files go to (default: dist)
 
-What is already built stays: the first run takes about 20 to 40 minutes, the next ones as long
-as what has changed. It needs Windows and the tools BUILDING.md lists. Upload the file on
+What is already built stays: the first PS3 run takes about 20 to 40 minutes, the next ones as
+long as what has changed. It needs Windows and the tools BUILDING.md lists. Upload each file on
 the server under Admin, Game files; the launchers then update themselves.
 """
 import argparse
@@ -182,11 +186,13 @@ def get_parts(program):
 def installed_game():
     """The folder the launcher has installed the game into on this computer."""
     import winreg
-    try:
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Uninstall\NHL Legacy") as k:
-            return [winreg.QueryValueEx(k, "InstallLocation")[0]]
-    except OSError:
-        return []
+    for name in ("NHL Legacy PS3", "NHL Legacy"):
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Uninstall" + "\\" + name) as k:
+                return [winreg.QueryValueEx(k, "InstallLocation")[0]]
+        except OSError:
+            pass
+    return []
 
 
 def read_shaders(path, into):
@@ -238,20 +244,15 @@ def main():
     a.add_argument("--server", default=beside[0] if beside else "")
     a.add_argument("--update")
     a.add_argument("--game", action="append", default=[])
-    a.add_argument("--xbox", required=True, help="the folder the Xbox 360 build was built in: it holds nhllegacy.exe, "
-                                                 "rexruntime.dll and amd_fidelityfx_vk.dll")
-    a.add_argument("--out", default=os.path.join(ROOT, "dist", "NHL Legacy.exe"))
+    a.add_argument("--ps3", action="store_true")
+    a.add_argument("--xbox")
+    a.add_argument("--out", default=os.path.join(ROOT, "dist"))
     a = a.parse_args()
+    ps3 = a.ps3 or not a.xbox
     check_tools(a.server)
 
     say("Building the launcher")
     build("nhl\\launcher\\app", "nhl\\build_app", "Launcher", "eboot")
-    get_eboot(a.update)
-    lift()
-    say("Building the game, the first time about 15 to 30 minutes")
-    build("nhl\\port", "nhl\\build", "NHLLegacy",
-          options=(f"-DPS3RECOMP_DIR={PS3}", "-DNHL_PGO_USE=" + os.path.join(ROOT, "nhl", "pgo", "release296.profdata")))
-
     program = os.path.join(ROOT, "nhl", "build_dist")
     os.makedirs(program, exist_ok=True)
     say("Building the connection helper")
@@ -259,21 +260,33 @@ def main():
         env=os.environ | {"CGO_ENABLED": "0", "GOOS": "windows", "GOARCH": "amd64"})
     get_parts(program)
     shutil.copy2(NEWS, program)
-    shutil.copy2(os.path.join(ROOT, "nhl", "build", "NHLLegacy.exe"), program)
-    os.makedirs(os.path.join(program, "xbox"), exist_ok=True)
-    for n in ("nhllegacy.exe", "rexruntime.dll", "amd_fidelityfx_vk.dll"):
-        shutil.copy2(os.path.join(a.xbox, n), os.path.join(program, "xbox"))
 
-    collect_shaders(program, a.game + installed_game())
+    if ps3:
+        get_eboot(a.update)
+        lift()
+        say("Building the game, the first time about 15 to 30 minutes")
+        build("nhl\\port", "nhl\\build", "NHLLegacy",
+              options=(f"-DPS3RECOMP_DIR={PS3}", "-DNHL_PGO_USE=" + os.path.join(ROOT, "nhl", "pgo", "release296.profdata")))
+        shutil.copy2(os.path.join(ROOT, "nhl", "build", "NHLLegacy.exe"), program)
+        collect_shaders(program, a.game + installed_game())
+    if a.xbox:
+        os.makedirs(os.path.join(program, "xbox"), exist_ok=True)
+        for n in ("nhllegacy.exe", "rexruntime.dll", "amd_fidelityfx_vk.dll"):
+            shutil.copy2(os.path.join(a.xbox, n), os.path.join(program, "xbox"))
+        # Microsoft's runtime beside the game: the three files the other parts bring, and a fourth from this computer.
+        for n in ("msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll"):
+            shutil.copy2(os.path.join(program, n), os.path.join(program, "xbox"))
+        shutil.copy2(os.path.join(os.environ["SystemRoot"], "System32", "msvcp140_atomic_wait.dll"), os.path.join(program, "xbox"))
 
     say("Packing")
-    out = os.path.abspath(a.out)
-    os.makedirs(os.path.dirname(out), exist_ok=True)
+    os.makedirs(a.out, exist_ok=True)
     sys.path.insert(0, os.path.join(ROOT, "tools"))
     from pack_launcher import pack
     number = version()
-    pack(os.path.join(ROOT, "nhl", "build_app", "Launcher.exe"), program, out, number)
-    say(f"Done: {out}, version {number}, {os.path.getsize(out) / 1e6:.0f} MB")
+    for xbox in [False] * ps3 + [True] * bool(a.xbox):
+        out = os.path.join(os.path.abspath(a.out), "NHL Legacy 360.exe" if xbox else "NHL Legacy PS3.exe")
+        pack(os.path.join(ROOT, "nhl", "build_app", "Launcher.exe"), program, out, number, xbox)
+        say(f"Done: {out}, version {number}, {os.path.getsize(out) / 1e6:.0f} MB")
 
 
 if __name__ == "__main__":

@@ -210,7 +210,7 @@ void App::repair()
     game.error.clear();         // of an old source; the player has not chosen it now
     update.error.clear();
     check_dir();
-    go(Page::Setup, game.src.empty() ? "iso" : update.src.empty() && !game.xbox ? "load" : "install");
+    go(Page::Setup, game.src.empty() ? "iso" : update.src.empty() && !x360 ? "load" : "install");
 }
 
 void App::draw_settings(ImVec2 o, ImVec2 size)
