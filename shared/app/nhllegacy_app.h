@@ -507,7 +507,7 @@ class NhllegacyApp : public rex::ReXApp {
         const char* aa = std::getenv("NHL_SCENE_AA");
         REXCVAR_SET(scene_anti_aliasing,
                     std::string(aa && *aa                          ? aa
-                                : nhl::LoadFxaa(/*fallback=*/false) ? "smaa"
+                                : nhl::LoadFxaa(/*fallback=*/true)  ? "smaa"
                                                                     : "game"));
         // The scene's textures half a mip sharper: measured in motion against a 4x picture it
         // is closer and flickers less at every scale (at 2x and 3x the mip already follows

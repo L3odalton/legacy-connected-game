@@ -215,7 +215,7 @@ Used from: `NhllegacyApp::OnPreSetup` (reads at launch), the overlay (writes on 
 | `shadow_filter_linear` | bool, default on | live (SDK cvar `shadow_filter_linear`) | Soft shadows | Bilinear filtering of depth/shadow maps. |
 | `shadow_softness` | 0..4 | live (SDK cvar) | Developer > Shadows (advanced) | Extra depth-domain blur passes. |
 | `anisotropic` | 0..5 (0 off, 1..5 = 1x..16x), default 5 | live (`anisotropic_override`) | Texture filtering | Anisotropic filtering. |
-| `fxaa` | bool | restart (`scene_anti_aliasing` = `smaa` or `game`) | Anti-aliasing | On: SMAA 1x in place of the game's own FXAA pass, so on the scene only, never on HUD, text or menus. Off: the game's pass, with its sample distances kept in host pixels. `NHL_SCENE_AA` overrides. |
+| `fxaa` | bool, default on | restart (`scene_anti_aliasing` = `smaa` or `game`) | Anti-aliasing | On: SMAA 1x in place of the game's own FXAA pass, so on the scene only, never on HUD, text or menus. Off: the game's pass, with its sample distances kept in host pixels. `NHL_SCENE_AA` overrides. |
 | `crowd` | 0 full (default), 1 empty seats, 2 off | live (`nhl::perf::SetCrowdMode`) | Performance > Crowd | Hides crowd draws (section 3.2). `NHL_CROWD` overrides. |
 | `perf_hide` | bits, default 0 | live (`nhl::perf::SetHidden`); Coaches marked Restart (cached lists) | Performance > item toggles | Hidden cosmetic items (section 3.2). `NHL_PERF_HIDE` overrides. The officials bit (128) is ignored here. |
 | `four_officials` | bool, default off | live (`nhl::perf::SetHidden`) | Performance > Four officials | Two referees and two linesmen. `NHL_FOUR_OFFICIALS` and `NHL_PERF_HIDE` override. |
