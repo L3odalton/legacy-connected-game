@@ -523,8 +523,8 @@ void App::start_game()
         Child::Setup s = { .exe = xbox::exe(dir), .args = { "--game_data_root", plat::utf8(xbox::game(dir)), "--user_data_root", plat::utf8(xbox::user(dir)) },
                            .dir = x, .out = dir / "logs" / (run + ".out.log"), .err = dir / "logs" / (run + ".err.log") };
         // Without NHL_MATCH_SERVER the build asks no server of another project for accounts and scores; NHL_SCHEDULE_OFFLINE
-        // keeps it from the NHL's schedule service. The movies are decoded by the ffmpeg the launcher brings.
-        s.env = { { "NHL_SCHEDULE_OFFLINE", "1" }, { "DISABLE_CH_LAYER", "1" }, { "NHL_VP6_FFMPEG", plat::utf8(dir / "ffmpeg" / "ffmpeg.exe") } };
+        // keeps it from the NHL's schedule service.
+        s.env = { { "NHL_SCHEDULE_OFFLINE", "1" }, { "DISABLE_CH_LAYER", "1" } };
         // The page Settings: the intro as the game comes (the build skips it by itself), and the overtime
         // clock. Online the server decides: overtime in real time for everybody, as in the PS3 build.
         Ini ini;

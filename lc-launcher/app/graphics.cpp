@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <iterator>
+#include <map>
 #include <utility>
 
 #include "../ini.h"
@@ -47,9 +48,31 @@ constexpr const char* kXSize[][2] = { { "1280", "720" }, { "1920", "1080" }, { "
 const std::vector<const char*> kXSharp = { "0%", "10%", "20%", "30%", "40%", "50%", "60%", "70%", "80%", "90%", "100%" };
 const std::vector<const char*> kXMonitors = { "Default", "Monitor 1", "Monitor 2", "Monitor 3", "Monitor 4", "Monitor 5", "Monitor 6", "Monitor 7", "Monitor 8" };
 constexpr const char* kXDefaults[][2] = { { "display_mode", "1" }, { "render_1080p", "0" }, { "supersampling", "1" }, { "fps_cap", "-1" }, { "vsync", "1" },
-                                          { "anisotropic", "5" }, { "fxaa", "0" }, { "shadow_filter_linear", "1" }, { "crowd", "0" },
+                                          { "anisotropic", "5" }, { "fxaa", "1" }, { "shadow_filter_linear", "1" }, { "crowd", "0" },
+                                          { "shadow_softness", "0" }, { "perf_hide", "0" },
                                           { "window_width", "1920" }, { "window_height", "1080" }, { "monitor", "0" }, { "ffx_effect", "bilinear" },
                                           { "ffx_cas_sharpness", "" }, { "ffx_fsr_sharpness", "" } };     // "": not saved yet
+
+// The presets of the game's menu (kGraphicsPresets, nhl_settings.h): the same keys and values.
+// Low: empty seats, no ice or glass reflections, flashes or particles, 2x filtering, the console's frame rate.
+constexpr const char* kXPresetKeys[] = { "render_1080p", "supersampling", "ffx_effect", "fxaa", "shadow_softness", "anisotropic", "crowd", "perf_hide", "fps_cap" };
+constexpr const char* kXPreset[][std::size(kXPresetKeys)] = { { "0", "1", "bilinear", "1", "0", "5", "0", "0", "-1" },
+                                                              { "0", "1", "bilinear", "0", "0", "2", "1", "102", "0" } };
+const std::vector<const char*> kXPresets = { "Default", "Low" };
+
+// Whether the file's settings are that preset, read as the game reads them.
+bool is_preset(std::map<std::string, std::string>& video, int preset)
+{
+    auto yes = [](const std::string& v) { return v == "1" || v == "true"; };
+    for (size_t k = 0; k < std::size(kXPresetKeys); k++) {
+        const std::string key = kXPresetKeys[k], now = video[key], want = kXPreset[preset][k];
+        if (key == "ffx_effect") { if (now != want) return false; }
+        else if (key == "fxaa" || key == "render_1080p") { if (yes(now) != yes(want)) return false; }
+        else if (key == "supersampling") { if (atoi(now.c_str()) > 1 && !yes(video["render_1080p"])) return false; }
+        else if (atoi(now.c_str()) != atoi(want.c_str())) return false;
+    }
+    return true;
+}
 
 // The sharpness in percent: one value for both filters, in both keys, as the game's menu keeps it
 // (nhl_settings.h). FSR's key counts the other way, 2 is the softest. Unsaved: the game's defaults.
@@ -182,7 +205,13 @@ void App::draw_graphics(ImVec2 o, ImVec2 size)
             set_video({ { "render_1080p", n == 1 ? "1" : "0" }, { "supersampling", n == 3 ? "3" : n == 2 ? "2" : "1" } });
         setting(kXRate);
         on_off("g3", "VSync", "vsync", "1", "0");
-        card(two ? left + ImVec2(w + gap, 0) : ImVec2(left.x, p.y + 24 * S), "Quality", 5 + sharpens);
+        card(two ? left + ImVec2(w + gap, 0) : ImVec2(left.x, p.y + 24 * S), "Quality", 6 + sharpens);
+        const int preset = is_preset(video, 0) ? 0 : is_preset(video, 1) ? 1 : -1;
+        if (const int n = pick("g4", "Preset", preset < 0 ? "Custom" : kXPresets[preset], kXPresets, preset); n >= 0) {
+            std::vector<std::pair<const char*, const char*>> values;
+            for (size_t k = 0; k < std::size(kXPresetKeys); k++) values.push_back({ kXPresetKeys[k], kXPreset[n][k] });
+            set_video(values);
+        }
         on_off("g5", "Anti-aliasing", "fxaa", "1", "0");
         setting(kXFilter);
         on_off("g7", "Soft shadows", "shadow_filter_linear", "1", "0");
