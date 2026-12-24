@@ -57,9 +57,9 @@ constexpr Hidden kXHidden[] = { { "g15", "Post effects", 1 }, { "g16", "Ice refl
 // The presets of the game's menu (kGraphicsPresets, nhl_settings.h). The first is also what counts
 // where the file says nothing.
 const std::vector<const char*> kXPresets = { "Default", "Low" };
-constexpr const char* kXPresetKeys[] = { "render_1080p", "supersampling", "ffx_effect", "fxaa", "shadow_softness", "anisotropic", "crowd", "perf_hide", "fps_cap", "scene_resolution" };
-constexpr const char* kXPreset[][std::size(kXPresetKeys)] = { { "0", "1", "bilinear", "1", "0", "5", "0", "0", "-1", "100" },
-                                                              { "0", "1", "bilinear", "0", "0", "2", "0", "102", "0", "75" } };
+constexpr const char* kXPresetKeys[] = { "render_1080p", "supersampling", "ffx_effect", "fxaa", "shadow_softness", "anisotropic", "crowd", "perf_hide", "fps_cap", "scene_resolution", "scene_msaa" };
+constexpr const char* kXPreset[][std::size(kXPresetKeys)] = { { "0", "1", "bilinear", "1", "0", "5", "0", "0", "-1", "100", "1" },
+                                                              { "0", "1", "bilinear", "1", "0", "5", "0", "0", "-1", "100", "0" } };
 // What the other keys count as.
 constexpr const char* kXDefaults[][2] = { { "display_mode", "1" }, { "vsync", "1" }, { "shadow_filter_linear", "1" }, { "four_officials", "0" },
                                           { "window_width", "1920" }, { "window_height", "1080" }, { "monitor", "0" },
@@ -72,7 +72,7 @@ bool is_preset(std::map<std::string, std::string>& video, int preset)
     for (size_t k = 0; k < std::size(kXPresetKeys); k++) {
         const std::string key = kXPresetKeys[k], now = video[key], want = kXPreset[preset][k];
         if (key == "ffx_effect") { if (now != want) return false; }
-        else if (key == "fxaa" || key == "render_1080p") { if (yes(now) != yes(want)) return false; }
+        else if (key == "fxaa" || key == "render_1080p" || key == "scene_msaa") { if (yes(now) != yes(want)) return false; }
         else if (key == "supersampling") { if (atoi(now.c_str()) > 1 && !yes(video["render_1080p"])) return false; }
         else if (atoi(now.c_str()) != atoi(want.c_str())) return false;
     }
@@ -238,7 +238,7 @@ void App::draw_graphics(ImVec2 o, ImVec2 size)
                 set_video({ { "monitor", std::to_string(n).c_str() } });
         }
 
-        below("Image quality", 6 + sharpens);
+        below("Image quality", 7 + sharpens);
         // 1080p has a key of its own, which wins; the others are multiples of 720p.
         const int multiple = atoi(video["supersampling"].c_str());
         const int scale = yes(video["render_1080p"]) ? 1 : multiple == 2 || multiple == 3 ? multiple : 0;
@@ -269,6 +269,12 @@ void App::draw_graphics(ImVec2 o, ImVec2 size)
         choice(kXFilter);
         const int aa = yes(video["fxaa"]);
         if (const int n = wide("g5", "Anti-aliasing", kXAa[aa], kXAa, aa); n >= 0) set_video({ { "fxaa", n ? "1" : "0" } });
+        if (scale == 0) on_off("g24", "2x MSAA", "scene_msaa", "1", "0");
+        else {          // only the 720p render can do without it
+            const char* shown = yes(video["scene_msaa"]) ? "On" : "Off";
+            const ImVec2 r = next("2x MSAA"), size_of = measure(shown, 14);
+            text(r - ImVec2(size_of.x + 10 * S, size_of.y / 2), shown, 14, C.dim);
+        }
         on_off("g7", "Soft shadows", "shadow_filter_linear", "1", "0");
         const float left_end = p.y;
 
