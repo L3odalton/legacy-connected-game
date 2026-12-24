@@ -153,7 +153,10 @@ $patches = @($patch, (Join-Path $repo "tools\sdk\rexglue-codegen-bcctr-tail-fix.
              # Renderer work: driver pipeline cache with boot replay and seed, present mode
              # from the V-Sync setting, one paint per game frame, 3x render scale,
              # complete GPU traces, VP6 decoding through libavcodec.
-             (Join-Path $repo "tools\sdk\rexglue-lc-renderer.patch"))
+             (Join-Path $repo "tools\sdk\rexglue-lc-renderer.patch"),
+             # Weak hardware: less CPU time per draw, pipeline threads by core count, cheaper
+             # passes on every integrated GPU, a message box for an unsupported GPU.
+             (Join-Path $repo "tools\sdk\rexglue-lc-cpu.patch"))
 # The patches stack on the same files, so they can't be checked one by one
 # against a partly patched tree. Build the patched tree in a scratch index (the
 # real index stays at the pin) and write only the files that differ from it: a
