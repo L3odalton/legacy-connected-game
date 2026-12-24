@@ -328,6 +328,47 @@ index 661d66d40b31953cf87d5fd1997b4ae528fd5be2..a4192a604afe0989934050e8898467ed
      } else {
        creation_thread_count = std::min(uint32_t(REXCVAR_GET(vulkan_pipeline_creation_threads)),
                                         logical_processor_count);
+diff --git a/src/graphics/vulkan/render_target_cache.cpp b/src/graphics/vulkan/render_target_cache.cpp
+index f17f3d88e9d864caf81bab5e1fe3c36ce172065e..4d6a421b47c86671caa329451c8bf85dba364048 100644
+--- a/src/graphics/vulkan/render_target_cache.cpp
++++ b/src/graphics/vulkan/render_target_cache.cpp
+@@ -75,8 +75,9 @@ REXCVAR_DEFINE_STRING(render_target_path_vulkan, "", "GPU/Vulkan",
+ 
+ REXCVAR_DEFINE_STRING(cheaper_render_target_passes, "auto", "GPU",
+                       "Fewer render target copies, same pixels (forward_constant_depth_clears, "
+-                      "claim_only_rectangle_rows, direct_host_resolve): on, off, or auto = only "
+-                      "on Intel integrated GPUs, where it measured faster")
++                      "claim_only_rectangle_rows, direct_host_resolve): on, off, or auto = only "
++                      "on integrated GPUs, where copies cost the most (NHL_VK_CHEAPER_PASSES=1 or "
++                      "0 overrides)")
+     .allowed({"auto", "on", "off"});
+ 
+ namespace rex::graphics::vulkan {
+@@ -284,17 +285,19 @@ bool VulkanRenderTargetCache::Initialize(uint32_t shared_memory_binding_count) {
+   } else {
+     path_ = Path::kHostRenderTargets;
+   }
+-  // Measured faster on an Intel integrated GPU (UHD). On an RTX 2050 the GPU was
+-  // less busy, but the average frame rate didn't change and the median frame got
+-  // longer, so everything else stays as it was until measured.
+-  const std::string cheaper_passes = REXCVAR_GET(cheaper_render_target_passes);
++  // Measured faster on integrated GPUs (Intel UHD, AMD Radeon of a Ryzen 9000). On an RTX 2050
++  // the GPU was less busy, but the average frame rate didn't change and the median
++  // frame got longer, so discrete GPUs stay as they were.
++  std::string cheaper_passes = REXCVAR_GET(cheaper_render_target_passes);
++  if (const char* forced = std::getenv("NHL_VK_CHEAPER_PASSES"); forced && *forced) {
++    cheaper_passes = *forced == '0' ? "off" : "on";
++  }
+   if (cheaper_passes == "on" || cheaper_passes == "off") {
+     g_cheaper_render_target_passes = cheaper_passes == "on";
+   } else {
+     VkPhysicalDeviceProperties physical_device_properties;
+     ifn.vkGetPhysicalDeviceProperties(physical_device, &physical_device_properties);
+     g_cheaper_render_target_passes =
+-        physical_device_properties.vendorID == 0x8086 &&
+         physical_device_properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
+   }
+   REXGPU_INFO("Cheaper render target passes: {} ({})",
 diff --git a/src/graphics/vulkan/texture_cache.cpp b/src/graphics/vulkan/texture_cache.cpp
 index 10b4b53e6117558ee384c7d9ade582624fe50fc0..b871860c366b5a458fb022fd6003d8d3aa3366d0 100644
 --- a/src/graphics/vulkan/texture_cache.cpp

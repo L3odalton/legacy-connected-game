@@ -12,6 +12,7 @@ param(
     [int]$Cpu = 10,             # logical CPU for the thread, -1 for any
     [string]$Scale = "1",
     [string]$Env = "",
+    [string]$ExtraArgs = "",    # game flags, e.g. "--vulkan_device=1" for another GPU
     [string]$GameRoot = "C:\Code\XBOXrecomp\work\install\NHL Legacy\xbox\game",
     [switch]$Keep               # keeps the logs and pictures in out\rendertest\cpu
 )
@@ -35,8 +36,8 @@ try {
         $log = "$out\${t}_${i}_$run.log"; $png = "$out\${t}_${i}_$run.png"
         $env:NHL_REPLAY_XTR = Join-Path $repo "out\rendertest\traces\$t.xtr"
         $env:NHL_REPLAY_OUT = $png
-        $p = Start-Process $e -WorkingDirectory "$out\work" -PassThru -ArgumentList @("--game_data_root", "`"$GameRoot`"",
-            "--user_data_root", "`"$out\work\user`"", "--cache_root", "`"$out\work\cache`"", "--log_file", "`"$log`"")
+        $p = Start-Process $e -WorkingDirectory "$out\work" -PassThru -ArgumentList (@("--game_data_root", "`"$GameRoot`"",
+            "--user_data_root", "`"$out\work\user`"", "--cache_root", "`"$out\work\cache`"", "--log_file", "`"$log`"") + @($ExtraArgs -split " " | Where-Object { $_ }))
         $null = $p.Handle
         if (-not $p.WaitForExit(300000)) { $p.Kill(); $p.WaitForExit() }
         $m = Select-String -Path $log -Pattern "\[nhl-bench\].*draws/frame=(\d+).*CPU ms/frame: min=([\d.]+) p10=([\d.]+) median=([\d.]+).*process CPU ms/frame=([\d.]+) \| wall ms/frame median=([\d.]+)" | Select-Object -Last 1
