@@ -49,7 +49,7 @@ index 4b9fb3d0f7e3c2f32e3b057d5c33948d3a9c00a1..4bae5b3aa70fa76c935af41fd568e586
  
  }  // namespace vulkan
 diff --git a/src/graphics/vulkan/command_processor.cpp b/src/graphics/vulkan/command_processor.cpp
-index 4c33337a21e9c95c8f401cc24a3482a98ff23881..a36e2b735e7b7cf169685a8d63965cbd0d2b6caf 100644
+index 4c33337a21e9c95c8f401cc24a3482a98ff23881..9756c54805c6bb1eaa39f80f5848a989bb6c7f04 100644
 --- a/src/graphics/vulkan/command_processor.cpp
 +++ b/src/graphics/vulkan/command_processor.cpp
 @@ -779,6 +779,30 @@ const VkDescriptorPoolSize VulkanCommandProcessor::kDescriptorPoolSizeUniformBuf
@@ -113,20 +113,65 @@ index 4c33337a21e9c95c8f401cc24a3482a98ff23881..a36e2b735e7b7cf169685a8d63965cbd
      constants_binding.descriptorCount = 1;
      constants_binding.pImmutableSamplers = nullptr;
    }
-@@ -2409,9 +2438,9 @@ void VulkanCommandProcessor::WriteRegister(uint32_t index, uint32_t value) {
+@@ -2400,7 +2429,26 @@ void VulkanCommandProcessor::ShutdownContext() {
+   CommandProcessor::ShutdownContext();
+ }
+ 
++namespace {
++// The context registers (render targets, depth, blending, viewport, primitive setup)
++// and the shader constants: writing them only stores the value. Everything with a side
++// effect in CommandProcessor::WriteRegister (scratch, coherency, gamma ramp) is below.
++constexpr uint32_t kFirstContextRegister = 0x2000;
++constexpr uint32_t kEndContextRegister = 0x4000;
++static_assert(XE_GPU_REG_SCRATCH_REG7 < kFirstContextRegister &&
++              XE_GPU_REG_COHER_STATUS_HOST < kFirstContextRegister &&
++              XE_GPU_REG_DC_LUT_RW_INDEX < kFirstContextRegister &&
++              XE_GPU_REG_DC_LUT_SEQ_COLOR < kFirstContextRegister &&
++              XE_GPU_REG_DC_LUT_PWL_DATA < kFirstContextRegister &&
++              XE_GPU_REG_DC_LUT_30_COLOR < kFirstContextRegister &&
++              XE_GPU_REG_SHADER_CONSTANT_000_X == kEndContextRegister);
++}  // namespace
++
+ void VulkanCommandProcessor::WriteRegister(uint32_t index, uint32_t value) {
++  if (index >= kFirstContextRegister && index < kEndContextRegister) {
++    register_file_->values[index] = value;
++    return;
++  }
+   // The guest rewrites many constants with the value they already have; that
+   // can't make the uploaded constant buffers stale.
+   const bool unchanged_constant =
+@@ -2408,10 +2456,14 @@ void VulkanCommandProcessor::WriteRegister(uint32_t index, uint32_t value) {
+        (index >= XE_GPU_REG_SHADER_CONSTANT_BOOL_000_031 &&
          index <= XE_GPU_REG_SHADER_CONSTANT_LOOP_31)) &&
        register_file_->values[index] == value;
-   CommandProcessor::WriteRegister(index, value);
+-  CommandProcessor::WriteRegister(index, value);
 -  if (unchanged_constant) {
 -    return;
 -  }
 +  if (unchanged_constant) {
 +    return;
 +  }
++  if (index >= XE_GPU_REG_SHADER_CONSTANT_000_X && index <= XE_GPU_REG_SHADER_CONSTANT_LOOP_31) {
++    register_file_->values[index] = value;
++  } else {
++    CommandProcessor::WriteRegister(index, value);
++  }
  
    if (index >= XE_GPU_REG_SHADER_CONSTANT_000_X && index <= XE_GPU_REG_SHADER_CONSTANT_511_W) {
      if (frame_open_) {
-@@ -6264,6 +6293,7 @@ void VulkanCommandProcessor::ClearTransientDescriptorPools() {
+@@ -2454,6 +2506,11 @@ void VulkanCommandProcessor::WriteRegistersFromMem(uint32_t start_index, uint32_
+   }
+   uint32_t end_index = start_index + num_registers - 1;
+ 
++  if (start_index >= kFirstContextRegister && end_index < kEndContextRegister) {
++    memory::copy_and_swap(register_file_->values + start_index, base, num_registers);
++    return;
++  }
++
+   auto range_has_any_constant_usage = [](const uint64_t* usage_map, uint32_t first_constant,
+                                          uint32_t last_constant) -> bool {
+     if (first_constant > last_constant) {
+@@ -6264,6 +6321,7 @@ void VulkanCommandProcessor::ClearTransientDescriptorPools() {
    single_transient_descriptors_used_.clear();
    transient_descriptor_allocator_storage_buffer_.Reset();
    transient_descriptor_allocator_uniform_buffer_.Reset();
@@ -134,7 +179,7 @@ index 4c33337a21e9c95c8f401cc24a3482a98ff23881..a36e2b735e7b7cf169685a8d63965cbd
  }
  
  void VulkanCommandProcessor::SplitPendingBarrier() {
-@@ -7186,7 +7216,8 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
+@@ -7186,7 +7244,8 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
        (UINT32_C(1) << SpirvShaderTranslator::kConstantBufferCount) - 1;
    assert_zero(current_constant_buffers_up_to_date_ & ~kAllConstantBuffersMask);
    if ((current_constant_buffers_up_to_date_ & kAllConstantBuffersMask) != kAllConstantBuffersMask) {
@@ -144,7 +189,7 @@ index 4c33337a21e9c95c8f401cc24a3482a98ff23881..a36e2b735e7b7cf169685a8d63965cbd
          ~(UINT32_C(1) << SpirvShaderTranslator::kDescriptorSetConstants);
      size_t uniform_buffer_alignment =
          size_t(vulkan_device->properties().minUniformBufferOffsetAlignment);
-@@ -7303,6 +7334,13 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
+@@ -7303,6 +7362,13 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
        current_constant_buffers_up_to_date_ |= UINT32_C(1)
                                                << SpirvShaderTranslator::kConstantBufferFetch;
      }
@@ -158,7 +203,7 @@ index 4c33337a21e9c95c8f401cc24a3482a98ff23881..a36e2b735e7b7cf169685a8d63965cbd
    }
  
    // Textures and samplers.
-@@ -7425,6 +7463,7 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
+@@ -7425,6 +7491,7 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
    // pixel texture images and samplers.
    std::array<VkWriteDescriptorSet, SpirvShaderTranslator::kConstantBufferCount + 2 * 2>
        write_descriptor_sets;
@@ -166,7 +211,7 @@ index 4c33337a21e9c95c8f401cc24a3482a98ff23881..a36e2b735e7b7cf169685a8d63965cbd
    uint32_t write_descriptor_set_count = 0;
    uint32_t write_descriptor_set_bits = 0;
    assert_not_zero(current_graphics_descriptor_set_values_up_to_date_ &
-@@ -7438,9 +7477,9 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
+@@ -7438,9 +7505,9 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
        constants_transient_descriptors_free_.pop_back();
      } else {
        VkDescriptorPoolSize constants_descriptor_count;
@@ -178,7 +223,7 @@ index 4c33337a21e9c95c8f401cc24a3482a98ff23881..a36e2b735e7b7cf169685a8d63965cbd
            descriptor_set_layout_constants_, &constants_descriptor_count, 1);
        if (constants_descriptor_set == VK_NULL_HANDLE) {
          return false;
-@@ -7450,6 +7489,11 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
+@@ -7450,6 +7517,11 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
      // Consecutive bindings updated via a single VkWriteDescriptorSet must have
      // identical stage flags, but for the constants they vary.
      for (uint32_t i = 0; i < SpirvShaderTranslator::kConstantBufferCount; ++i) {
@@ -190,7 +235,7 @@ index 4c33337a21e9c95c8f401cc24a3482a98ff23881..a36e2b735e7b7cf169685a8d63965cbd
        VkWriteDescriptorSet& write_constants = write_descriptor_sets[write_descriptor_set_count++];
        write_constants.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
        write_constants.pNext = nullptr;
-@@ -7457,9 +7501,9 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
+@@ -7457,9 +7529,9 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
        write_constants.dstBinding = i;
        write_constants.dstArrayElement = 0;
        write_constants.descriptorCount = 1;
@@ -202,7 +247,7 @@ index 4c33337a21e9c95c8f401cc24a3482a98ff23881..a36e2b735e7b7cf169685a8d63965cbd
        write_constants.pTexelBufferView = nullptr;
      }
      write_descriptor_set_bits |= UINT32_C(1) << SpirvShaderTranslator::kDescriptorSetConstants;
-@@ -7537,11 +7581,20 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
+@@ -7537,11 +7609,20 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
    while (rex::bit_scan_forward(descriptor_sets_remaining, &descriptor_set_index)) {
      uint32_t descriptor_set_mask_tzcnt =
          rex::tzcnt(~(descriptor_sets_remaining | ((UINT32_C(1) << descriptor_set_index) - 1)));
