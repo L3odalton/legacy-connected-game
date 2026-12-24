@@ -48,6 +48,7 @@
 #include "online/client/network/online.h"
 #include "shared/performance/frame_pacing.h"
 #include "shared/app/language.h"
+#include "shared/app/quit_dialog.h"
 #include "online/client/match/live_score.h"
 #include "shared/diagnostics/menu_probe.h"
 #include "online/client/lobby/lobby_pictures.h"
@@ -304,6 +305,13 @@ NhlEnhancementsDialog::NhlEnhancementsDialog(rex::ui::ImGuiDrawer* drawer,
   // Keyboard fallback toggle. Backed by a "Keybinds" cvar so it is rebindable
   // and appears in the SDK settings overlay (F4). The base ReXApp::OnKeyDown
   // dispatches registered binds via ProcessKeyEvent.
+  // Escape asks "Quit the game?", as the PS3 build does. With this menu open it closes the menu,
+  // and in the chat box it leaves the box.
+  rex::ui::RegisterBind("bind_nhl_quit", "Escape", "Quit the game (asks first)", [this] {
+    if (visible_ || setup_open_ || nhl::g_chat_typing.load(std::memory_order_relaxed)) return;
+    REXLOG_INFO("[overlay] Escape: quit dialog");
+    nhl::RequestQuit();
+  });
   rex::ui::RegisterBind("bind_nhl_overlay", "F1",
                         "Toggle NHL enhancements overlay",
                         [this] { visible_ = !visible_; });
@@ -566,7 +574,8 @@ void NhlEnhancementsDialog::FeedMenuKeys(ImGuiIO& io, bool ours) {
       if (key(ImGuiKey_PageDown,VK_NEXT)) triggers |= 2;
     }
     if (key(ImGuiKey_Space, VK_SPACE)) b |= X_INPUT_GAMEPAD_A;
-    if (key(ImGuiKey_Escape, VK_ESCAPE) || key(ImGuiKey_Backspace, VK_BACK)) b |= X_INPUT_GAMEPAD_B;
+    // Backspace is B. Escape asks whether to quit (bind_nhl_quit).
+    if (key(ImGuiKey_Backspace, VK_BACK)) b |= X_INPUT_GAMEPAD_B;
     if (key(ImGuiKey_X, 'X')) b |= X_INPUT_GAMEPAD_X;
     if (key(ImGuiKey_Y, 'Y')) b |= X_INPUT_GAMEPAD_Y;
     if (key(ImGuiKey_Q, 'Q')) b |= X_INPUT_GAMEPAD_LEFT_SHOULDER;

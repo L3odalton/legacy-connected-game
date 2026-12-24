@@ -111,6 +111,7 @@ REXCVAR_DECLARE(bool, audio_mute);
 // string cvar ("none"|"fast"|"full"); the beta D3D12 path used "full". The
 // Vulkan enable is vulkan_readback_resolve (already declared in <rex/graphics/flags.h>).
 REXCVAR_DECLARE(std::string, readback_resolve);
+REXCVAR_DECLARE(std::string, keybind_start);
 // D3D12 render-target path: "rtv" (fast host path) vs "rov" (rasterizer-
 // ordered-views, accurate per-sample EDRAM — handles the in-game scene's
 // predicated tiling/overlapping resolves the rtv path renders black).
@@ -350,6 +351,9 @@ class NhllegacyApp : public rex::ReXApp {
     } else
 #endif
     config.graphics = std::make_unique<nhl::graphics::NhlD3D12GraphicsSystem>();
+    // Escape asks whether to quit (bind_nhl_quit), so the keyboard's Start is Enter, as in the PS3
+    // build. A key the player chose stays.
+    if (REXCVAR_GET(keybind_start) == "Escape") REXCVAR_SET(keybind_start, std::string("Return"));
     REXCVAR_SET(protect_zero, false);  // see comment at REXCVAR_DECLARE above
     // NHL Legacy reads heap fields it never wrote (sub_82705510 record walk);
     // it relies on allocations being zero-filled like Xenia/Windows provide.
