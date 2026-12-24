@@ -9,6 +9,7 @@
 #endif
 #include <windows.h>
 
+#include "shared/frontend/hires_text.h"
 #include "shared/frontend/favorite_schedule.h"
 #include "shared/app/language.h"
 #include "offline/rosters/roster_upgrade.h"
@@ -464,6 +465,9 @@ class NhllegacyApp : public rex::ReXApp {
         REXLOG_INFO("[nhl-vk-ss] internal-resolution supersampling {}x (internal {}x{})",
                     scale, 1280 * scale, 720 * scale);
       }
+
+      // Text as fine as the picture (1.5x: glyphs at 2x, scaled down).
+      nhl::hires_text::SetScale(Render1080pRequested() ? 2 : REXCVAR_GET(draw_resolution_scale_x));
 
       // FidelityFX present-time scaler (FSR/CAS). Only present when the SDK was
       // built with REXGLUE_ENABLE_FIDELITYFX=ON; the cvars are restart-required,
