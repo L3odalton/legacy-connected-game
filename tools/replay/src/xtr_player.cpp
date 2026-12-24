@@ -120,7 +120,16 @@ struct SteadyState {
   int pass = 0;
   size_t op = 0;                                // memory command within the pass
   std::vector<std::vector<uint8_t>> changing;   // by memory command; empty: unchanged
+  uint64_t memory_ticks = 0;                    // spent on them (the game's work, not the GPU thread's)
 };
+
+uint64_t Ticks() {
+#ifdef _WIN32
+  return __rdtsc();
+#else
+  return 0;
+#endif
+}
 
 // Walks the trace command stream and drives the command processor. MUST run on
 // the command processor's worker thread (via CallInThread): RestoreEdramSnapshot
@@ -310,9 +319,11 @@ void DriveStream(const std::vector<uint8_t>& data, rex::memory::Memory& memory,
         if (steady && steady->pass >= 2) {
           const std::vector<uint8_t>& changed = steady->changing[steady->op++];
           if (!changed.empty()) {
+            const uint64_t start = Ticks();
             std::memcpy(memory.TranslatePhysical<uint8_t*>(base_ptr), changed.data(),
                         changed.size());
             cp.TracePlaybackWroteMemory(base_ptr, static_cast<uint32_t>(changed.size()));
+            steady->memory_ticks += Ticks() - start;
             ++stats.memory_ranges;
           }
           break;
@@ -520,18 +531,20 @@ ReplayStats BenchmarkReplay(gfx::GraphicsSystem& graphics_system,
                  std::chrono::steady_clock::now().time_since_epoch()).count();
     };
     const auto whole_process_ms = thread_ms;
+    const double cycles_per_ms = 1.0;
 #endif
     double process_start = 0.0;
     for (int i = 0; i < iterations; ++i) {
       ReplayStats it;
       steady.pass = i;
       steady.op = 0;
+      steady.memory_ticks = 0;
       if (i == warmup) process_start = whole_process_ms();
       const auto w0 = std::chrono::steady_clock::now();
       const double c0 = thread_ms();
       DriveStream(data, *memory, *cp, it, {}, &steady);
       const double frames = std::max(1u, it.frames);
-      cpu_ms.push_back((thread_ms() - c0) / frames);
+      cpu_ms.push_back((thread_ms() - c0 - double(steady.memory_ticks) / cycles_per_ms) / frames);
       wall_ms.push_back(std::chrono::duration<double, std::milli>(
                             std::chrono::steady_clock::now() - w0).count() / frames);
       stats = it;  // keep the last iteration's counts
@@ -555,10 +568,10 @@ ReplayStats BenchmarkReplay(gfx::GraphicsSystem& graphics_system,
   for (const auto& c : steady.changing) changing += !c.empty();
   REXLOG_INFO(
       "[nhl-bench] {} passes ({} warm), {} frames, draws/frame={}, changing ranges/frame={:.1f} | "
-      "command thread CPU ms/frame: min={:.3f} p25={:.3f} median={:.3f} mean={:.3f} | "
+      "command thread CPU ms/frame: min={:.3f} p10={:.3f} median={:.3f} mean={:.3f} | "
       "process CPU ms/frame={:.3f} | wall ms/frame median={:.3f}",
       cpu_ms.size(), warm.size(), frames, stats.draw_packets / frames, double(changing) / frames,
-      warm.front(), warm[warm.size() / 4], warm[warm.size() / 2], wsum / double(warm.size()),
+      warm.front(), warm[warm.size() / 10], warm[warm.size() / 2], wsum / double(warm.size()),
       process_ms / (double(warm.size()) * frames), wall[wall.size() / 2]);
   // A failed iteration (truncated/malformed trace) keeps its error and ok=false.
   stats.ok = stats.error.empty();
