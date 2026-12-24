@@ -858,7 +858,10 @@ void NhlEnhancementsDialog::OnDraw(ImGuiIO& io) {
   }
   // Opening the menu refreshes the account tabs (once, on the opening frame).
   const bool opened = visible_ && !was_visible_;
-  if (!visible_ && was_visible_) FeedGamepadNav(io, PadState{});
+  if (!visible_ && was_visible_) {
+    FeedGamepadNav(io, PadState{});
+    confirm_very_low_ = false;
+  }
   was_visible_ = visible_;
   if (!visible_) return;
   const bool game_invite_waiting = nhl::online::Enabled() && nhl::online::PendingInvite(nullptr);
@@ -945,8 +948,9 @@ void NhlEnhancementsDialog::OnDraw(ImGuiIO& io) {
     // LB / RB: the previous / next page.
     const int count = int(pages.size());
     const int at = int(std::find(pages.begin(), pages.end(), tab_) - pages.begin());
-    if (ImGui::IsKeyPressed(ImGuiKey_GamepadL1, false) || (!io.WantTextInput && ImGui::IsKeyPressed(ImGuiKey_PageUp,false))) tab_ = pages[size_t((at + count - 1) % count)];
-    if (ImGui::IsKeyPressed(ImGuiKey_GamepadR1, false) || (!io.WantTextInput && ImGui::IsKeyPressed(ImGuiKey_PageDown,false))) tab_ = pages[size_t((at + 1) % count)];
+    const bool turn = !confirm_very_low_;  // not under the question
+    if (turn && (ImGui::IsKeyPressed(ImGuiKey_GamepadL1, false) || (!io.WantTextInput && ImGui::IsKeyPressed(ImGuiKey_PageUp,false)))) tab_ = pages[size_t((at + count - 1) % count)];
+    if (turn && (ImGui::IsKeyPressed(ImGuiKey_GamepadR1, false) || (!io.WantTextInput && ImGui::IsKeyPressed(ImGuiKey_PageDown,false)))) tab_ = pages[size_t((at + 1) % count)];
     DrawHeader(pages, game_invite_waiting);
     if (!full_settings_ && !place) TrackMenuPlace(io, ImGui::GetCursorScreenPos().y);
 
@@ -1329,6 +1333,39 @@ void NhlEnhancementsDialog::DrawGeneralTab() {
   }
 }
 
+// The question before the Very Low preset. True once, when the player confirms; Esc or B cancels.
+bool NhlEnhancementsDialog::DrawVeryLowQuestion() {
+  const ImVec2 ds = ImGui::GetIO().DisplaySize;
+  ImGui::SetNextWindowPos(ImVec2(ds.x * 0.5f, ds.y * 0.5f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+  ImGui::SetNextWindowSize(ImVec2(std::min(U(560), ds.x * 0.94f), 0));
+  // The full-screen settings page changes both for its own window.
+  ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, U(24));
+  ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(U(28), U(24)));
+  const bool open = ImGui::BeginPopupModal("##very_low", nullptr,
+                                           ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
+                                               ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings);
+  ImGui::PopStyleVar(2);
+  if (!open) return false;
+  ImGui::TextWrapped("Very Low lowers the 3D resolution and edge smoothing, and turns off reflections and particles.");
+  ImGui::Dummy(ImVec2(0, U(8)));
+  const bool yes = rinkside::Button("Use Very Low", rinkside::Kind::Solid);
+  ImGui::SameLine();
+  bool no = rinkside::Button("Cancel", rinkside::Kind::Line);
+  ImGui::SetItemDefaultFocus();
+  if (ImGui::IsWindowAppearing()) {
+    ImGui::SetNavCursorVisible(true);  // show the default also after a mouse click
+  } else {
+    no |= ImGui::IsKeyPressed(ImGuiKey_Escape, false) || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false);
+  }
+  // confirm_very_low_ is off here when the menu was closed over the question.
+  if (yes || no || !confirm_very_low_) {
+    confirm_very_low_ = false;
+    ImGui::CloseCurrentPopup();
+  }
+  ImGui::EndPopup();
+  return yes;
+}
+
 void NhlEnhancementsDialog::DrawGraphicsTab() {
   const float combo_w = U(300);
   // Performance: frames shown on screen (overlay present count) and the game's
@@ -1355,7 +1392,7 @@ void NhlEnhancementsDialog::DrawGraphicsTab() {
   bool reload = false;
   rinkside::Section("Graphics");
   {
-    static const char* const kPresets[] = {"Default", "Low", "Custom"};
+    static const char* const kPresets[] = {"Default", "Low", "Very Low", "Custom"};
     // The rows below (and the launcher) change the settings too: look again every second.
     static int preset = nhl::kPresetCustom;
     static double next_look = 0.0;
@@ -1365,8 +1402,23 @@ void NhlEnhancementsDialog::DrawGraphicsTab() {
     }
     RowBegin("Preset", nullptr, combo_w, true);
     // "Custom" is only shown, never picked.
-    if (rinkside::Combo("##preset", &preset, kPresets, preset == nhl::kPresetCustom ? 3 : 2) &&
-        preset != nhl::kPresetCustom) {
+    int picked = preset;
+    bool apply = rinkside::Combo("##preset", &picked, kPresets,
+                                 preset == nhl::kPresetCustom ? nhl::kPresetCustom + 1 : nhl::kPresetCustom) &&
+                 picked != nhl::kPresetCustom;
+    RowEnd();
+    // Very Low costs visibly much of the picture: it is set only after a yes.
+    if (apply && picked == nhl::kPresetVeryLow && nhl::LoadGraphicsPreset() != nhl::kPresetVeryLow) {
+      apply = false;
+      confirm_very_low_ = true;
+      ImGui::OpenPopup("##very_low");
+    }
+    if (DrawVeryLowQuestion()) {
+      apply = true;
+      picked = nhl::kPresetVeryLow;
+    }
+    if (apply) {
+      preset = picked;
       const nhl::GraphicsPresetValues& v = nhl::kGraphicsPresets[preset];
       nhl::SaveGraphicsPreset(v);
       REXCVAR_SET(anisotropic_override, v.anisotropic);
@@ -1379,7 +1431,6 @@ void NhlEnhancementsDialog::DrawGraphicsTab() {
       nhl::perf::SetHidden((nhl::perf::GetHidden() & nhl::perf::kHideExtraOfficials) | v.perf_hide);
       reload = true;
     }
-    RowEnd();
   }
   rinkside::Section("Frame rate");
   {

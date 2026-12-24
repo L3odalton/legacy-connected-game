@@ -450,23 +450,26 @@ so that picture stays. The scene's 2x MSAA is a setting of its own.
 
 Presets (`nhl::kGraphicsPresets`, `shared/renderer/core/nhl_settings.h`); the overlay shows Custom for any other mix:
 
-| Key | Default | Low |
-|---|---|---|
-| `render_1080p`, `supersampling` | 0, 1 | 0, 1 |
-| `ffx_effect` | bilinear | bilinear |
-| `fxaa` | 1 | 1 |
-| `shadow_softness` | 0 | 0 |
-| `anisotropic` | 5 (16x) | 5 (16x) |
-| `crowd` | 0 (full) | 0 (full) |
-| `perf_hide` | 0 | 0 |
-| `fps_cap` | -1 (uncapped) | -1 (uncapped; the console cap holds goal scenes and replays at 30) |
-| `scene_resolution` | 100 | 100 |
-| `scene_msaa` | 1 | 0 |
+| Key | Default | Low | Very Low |
+|---|---|---|---|
+| `render_1080p`, `supersampling` | 0, 1 | 0, 1 | 0, 1 |
+| `ffx_effect` | bilinear | bilinear | bilinear |
+| `fxaa` | 1 | 1 | 1 |
+| `shadow_softness` | 0 | 0 | 0 |
+| `anisotropic` | 5 (16x) | 5 (16x) | 5 (16x) |
+| `crowd` | 0 (full) | 0 (full) | 0 (full) |
+| `perf_hide` | 0 | 0 | 70 (ice reflections, glass reflections, particles) |
+| `fps_cap` | -1 (uncapped) | -1 (uncapped; the console cap holds goal scenes and replays at 30) | -1 (uncapped) |
+| `scene_resolution` | 100 | 100 | 75 |
+| `scene_msaa` | 1 | 0 | 0 |
 
 Low contains only what gained more than the measurement's noise of 3 fps on a Radeon with two compute units, and of that only
 what the picture does not suffer much from. Live matches at 1280x720, median fps in play / in goal scenes and replays:
-Default 51 / 33, Low 62 / 37. Gains of single settings: camera flashes and 2x texture filtering 0 / 0, glass reflections and
+Default 51 / 33, Low 62 / 37, Very Low 74 / 44. Gains of single settings: camera flashes and 2x texture filtering 0 / 0, glass reflections and
 particles 2 / 1, shadows 1 / 0, ice reflections 3.5 / 1, scene at 85 % 3 / 1.
+
+Very Low is for when the frame rate matters more than the picture: sticks break up, small text on the jerseys is soft. The
+overlay asks before it sets it (`DrawVeryLowQuestion`), unless the settings already are Very Low.
 
 ## 4. Input gate: `shared/renderer/core/nhl_input_gate.h`
 
@@ -746,7 +749,7 @@ order, each row is a `RowBegin(label, help, control_width, restart)` / `RowEnd()
 | Chat | Chat size | 80..125 % | `chat_scale`, `SetChatLook` |
 | Chat | Pop-up messages | toggle | `ShowChatPopups` (`chat_hidden`) |
 | Chat | Background | 20/30/50/70/90 % | `chat_opacity`, `SetChatOpacity` |
-| Graphics | Preset (Restart) | Default / Low (Custom is only shown) | `SaveGraphicsPreset`: writes the single keys, no key of its own (section 3.5) |
+| Graphics | Preset (Restart) | Default / Low / Very Low (asks first; Custom is only shown) | `SaveGraphicsPreset`: writes the single keys, no key of its own (section 3.5) |
 | Frame rate | Frame rate (Restart) | Game default (30/60), 60, 120, 144, 165, 240, Uncapped | `fps_cap` (values 0,60,120,144,165,240,-1) |
 | Frame rate | V-Sync (Restart) | toggle | SDK cvar `vsync` + `vsync` key |
 | Goal cards | Show goal cards | toggle | `ShowGoalCards` (`online/client/ui/nhl_scorer_banner.cpp`), key `goal_cards` (default on); live, this copy's screen only |

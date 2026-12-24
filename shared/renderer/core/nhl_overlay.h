@@ -130,6 +130,7 @@ class NhlEnhancementsDialog : public rex::ui::ImGuiDialog {
   void DrawFace(const std::string& name, const std::string& picture, float size);
   void DrawGeneralTab();
   void DrawGraphicsTab();
+  bool DrawVeryLowQuestion();
   void DrawFriendsTab();
   void DrawLobbiesTab();  // the games going on, to join (nhl_overlay_lobbies.cpp)
   void DrawVoiceTab();
@@ -229,6 +230,7 @@ class NhlEnhancementsDialog : public rex::ui::ImGuiDialog {
   uint16_t previous_buttons_ = 0;
   bool prev_guide_ = false;
   bool confirm_exit_ = false;
+  bool confirm_very_low_ = false;  // the Preset row's question is up
   int tab_ = 0;                  // page: Graphics, Friends, Profile, Voice, Developer
   int shown_tab_ = -1;           // the page last drawn (a new one fades in)
   float tab_anim_ = 1.0f;        // 0..1 since the page changed

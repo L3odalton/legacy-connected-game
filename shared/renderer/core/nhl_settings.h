@@ -401,7 +401,7 @@ inline void SaveGradeTonemap(double v) { SaveSetting("grade_tonemap", std::to_st
 // Graphics preset: one choice that sets the settings below. Nothing is saved for the
 // preset itself; it shows as whatever the settings are, kPresetCustom for any mix.
 // The crowd, the hidden items, the scene, its anti-aliasing and the texture filtering change live, the rest on restart.
-enum GraphicsPreset { kPresetDefault = 0, kPresetLow = 1, kPresetCustom = 2 };
+enum GraphicsPreset { kPresetDefault = 0, kPresetLow = 1, kPresetVeryLow = 2, kPresetCustom = 3 };
 struct GraphicsPresetValues {
   int render_resolution;  // LoadRenderResolutionIndex
   const char* ffx_effect;
@@ -426,6 +426,9 @@ inline constexpr GraphicsPresetValues kGraphicsPresets[] = {
     // one sample instead of two, and SMAA smooths it as in Default. The rest gains too
     // little, or costs too much of the picture (measured: renderer.md 3.5).
     {0, "bilinear", true, 0, 5, 0, 0, kDefaultFpsCap, 100, false},
+    // Very Low: Low, the 3D scene at 75 %, and no ice reflections, glass reflections or
+    // particles (nhl::perf::kHide*, 2 + 4 + 64). The overlay asks before it sets this one.
+    {0, "bilinear", true, 0, 5, 0, 70, kDefaultFpsCap, 75, false},
 };
 inline GraphicsPreset LoadGraphicsPreset() {
   const std::string effect = LoadFfxEffect("bilinear");
@@ -433,8 +436,10 @@ inline GraphicsPreset LoadGraphicsPreset() {
                                     LoadShadowSoftness(0), LoadAnisotropic(5), LoadCrowdMode(0),
                                     LoadPerfHide(0), LoadFpsCap(kDefaultFpsCap),
                                     LoadSceneResolution(100), LoadSceneMsaa(true)};
-  if (now == kGraphicsPresets[kPresetDefault]) return kPresetDefault;
-  return now == kGraphicsPresets[kPresetLow] ? kPresetLow : kPresetCustom;
+  for (int i = 0; i < kPresetCustom; ++i) {
+    if (now == kGraphicsPresets[i]) return GraphicsPreset(i);
+  }
+  return kPresetCustom;
 }
 inline void SaveGraphicsPreset(const GraphicsPresetValues& v) {
   SaveRenderResolutionIndex(v.render_resolution);
