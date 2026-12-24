@@ -142,7 +142,7 @@ void App::draw_graphics(ImVec2 o, ImVec2 size)
     ImGui::BeginChild("graphics", size, ImGuiChildFlags_NavFlattened);      // scrolls when the window is small
     const ImVec2 at = ImGui::GetCursorScreenPos() + ImVec2(40 * S, 28 * S);
     const float room = size.x - 80 * S, gap = 16 * S, rh = 50 * S, pad = 16 * S;
-    const bool two = room >= 600 * S;
+    const bool two = room >= (xbox_game ? 660 : 600) * S;      // the longest label beside its list
     const float w = std::min(two ? std::floor((room - gap) / 2) : room, 520 * S);
     text(at, "Graphics", 26, C.text, Font::Bold);
 
