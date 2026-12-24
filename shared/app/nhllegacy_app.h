@@ -98,6 +98,7 @@ REXCVAR_DECLARE(bool, vsync);
 REXCVAR_DECLARE(bool, vulkan_prefer_present_mode_mailbox);
 REXCVAR_DECLARE(int32_t, scene_resolution_percent);
 REXCVAR_DECLARE(bool, skip_unread_resolves);
+REXCVAR_DECLARE(bool, scene_msaa);
 REXCVAR_DECLARE(bool, skip_guest_fxaa);
 REXCVAR_DECLARE(bool, execute_unclipped_draw_vs_on_cpu);
 REXCVAR_DECLARE(bool, clear_memory_page_state);
@@ -511,6 +512,7 @@ class NhllegacyApp : public rex::ReXApp {
         REXCVAR_SET(scene_resolution_percent, scene);
         REXCVAR_SET(skip_unread_resolves, true);
       }
+      REXCVAR_SET(scene_msaa, nhl::LoadSceneMsaa(/*fallback=*/true));
       // Anti-aliasing of the 3D scene, behind its post effect and before the HUD: SMAA in place
       // of the game's own filter, or no filter at all (the overlay switches between the two
       // live). NHL_SCENE_AA: original, game, off, fxaa, fxaa_extreme, smaa.

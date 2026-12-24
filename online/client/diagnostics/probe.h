@@ -66,4 +66,6 @@ namespace nhl::dev {
 void BenchSeedBeforeATick(uint8_t* base);
 // A ticks started since the match's first, with NHL_DEV_BENCHSEED on (else 0).
 uint32_t BenchATicks();
+// Whether the last A tick was live play, with the probe on (sim_pass.h; replays and cut scenes are not).
+bool ProbeLive();
 }  // namespace nhl::dev

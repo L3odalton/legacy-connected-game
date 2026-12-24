@@ -90,7 +90,7 @@ set it before launching. Context for the probes is in [probes-and-diagnostics.md
 | `NHL_MENU_UNCAPPED` | `1`: uncapped menus run at full uncapped rate (old behaviour) instead of waiting 7 of the 1000 Hz vblanks per frame (~143 fps) | `shared/performance/frame_pacing.cpp` |
 | `NHL_GPU_POLL_SLEEP` | `0` keeps the pause-only spin in the D3D GPU wait poll (`sub_827E2BC8`); default spins 50 us then sleeps 100 us between polls | `shared/performance/frame_pacing.cpp` |
 | `NHL_PRESENT_AHEAD` | Max guest swaps not yet shown before the command processor waits (default and minimum 1) | `shared/renderer/core/nhl_present_pacing.h`, `vk_backend.cpp` |
-| `NHL_FRAME_CSV` | `<file>`: one line per frame (`frame,t_ms,frame_ms,draws`), buffered, written once a second | `vk_backend.cpp` |
+| `NHL_FRAME_CSV` | `<file>`: one line per frame (`frame,t_ms,frame_ms,draws,tick,live`; the last two need the probe), buffered, written once a second | `vk_backend.cpp` |
 | `NHL_PIN_PCORES` | `0`/`off`/`false`/`no` disables pinning the process to P-cores on Intel hybrid CPUs (default on) | `shared/performance/cpu_affinity.cpp`, `app.h` |
 | `NHL_TIMER_RESOLUTION` | `0` skips the Windows timer-resolution request | `shared/performance/cpu_affinity.cpp`, `app.h` |
 | `NHL_FAST_BOOT` | Native default accelerates unattended startup at 4x. Set 1 to disable or >1 for continuous speed until the main menu background opens | `shared/app/fast_boot.cpp` |

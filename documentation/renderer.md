@@ -167,7 +167,7 @@ Key types and functions:
    `window_frame_ms_`; frames of 50 ms or more log `[nhl-vk-hitch]`. Once a second it logs
    `[nhl-vk-fps] fps frame_ms max_ms draws/frame ... p50_ms p99_ms jank cp_cpu_ms` (`jank` = frames over 1.5x the
    median; `cp_cpu_ms` = CP thread CPU time per frame via `GetThreadTimes`), then calls `PublishVkPerf`.
-   `NHL_FRAME_CSV=<file>` writes one row per frame (`frame,t_ms,frame_ms,draws`), flushed once a second.
+   `NHL_FRAME_CSV=<file>` writes one row per frame (`frame,t_ms,frame_ms,draws,tick,live`), flushed once a second.
 
 Gotchas:
 * The perf snapshot counts guest swaps (before presentation). What reaches the screen is counted separately in the
@@ -215,9 +215,10 @@ Used from: `NhllegacyApp::OnPreSetup` (reads at launch), the overlay (writes on 
 | `shadow_filter_linear` | bool, default on | live (SDK cvar `shadow_filter_linear`) | Soft shadows | Bilinear filtering of depth/shadow maps. |
 | `shadow_softness` | 0..4 | live (SDK cvar) | Developer > Shadows (advanced) | Extra depth-domain blur passes. |
 | `anisotropic` | 0..5 (0 off, 1..5 = 1x..16x), default 5 | live (`anisotropic_override`) | Texture filtering | Anisotropic filtering. |
-| `fxaa` | bool, default on | live (`skip_guest_fxaa`; `scene_anti_aliasing` is `smaa` in both cases) | Anti-aliasing | On: SMAA 1x in place of the game's own FXAA pass, so on the scene only, never on HUD, text or menus. Off: neither filter, which also saves that pass (Low preset). The game's own filter only through `NHL_SCENE_AA` (`original`, or `game` with its sample distances in host pixels), which overrides the key at launch. |
+| `fxaa` | bool, default on | live (`skip_guest_fxaa`; `scene_anti_aliasing` is `smaa` in both cases) | Anti-aliasing | On: SMAA 1x in place of the game's own FXAA pass, so on the scene only, never on HUD, text or menus. Off: neither filter, which also saves that pass. The game's own filter only through `NHL_SCENE_AA` (`original`, or `game` with its sample distances in host pixels), which overrides the key at launch. |
 | `crowd` | 0 full (default), 1 empty seats, 2 off | live (`nhl::perf::SetCrowdMode`) | Performance > Crowd | Hides crowd draws (section 3.2). `NHL_CROWD` overrides. |
 | `scene_resolution` | 50 to 100, default 100 | live | Graphics > 3D scene resolution | Size of the 3D scene at the 720p render (section 3.5). |
+| `scene_msaa` | bool, default on | live | Graphics > 2x MSAA | Off: the 3D scene has one sample at the 720p render (section 3.5; Low preset). |
 | `perf_hide` | bits, default 0 | live (`nhl::perf::SetHidden`); Coaches marked Restart (cached lists) | Performance > item toggles | Hidden cosmetic items (section 3.2). `NHL_PERF_HIDE` overrides. The officials bit (128) is ignored here. |
 | `four_officials` | bool, default off | live (`nhl::perf::SetHidden`) | Performance > Four officials | Two referees and two linesmen. `NHL_FOUR_OFFICIALS` and `NHL_PERF_HIDE` override. |
 | `window_width`, `window_height` | 640..7680, 360..4320; default 1920x1080 | live via `set_window_size`; at launch | Render resolution; launcher | Windowed size. The guest renders at 1280x720, 1920x1080 (`render_1080p`) or 2560x1440 (`supersampling=2`) and is scaled to it. `NHL_VK_WINDOW` overrides. |
@@ -408,6 +409,11 @@ With the cheaper passes on, pixel shaders are also translated for the signs of t
 has no exponent bias, which is nearly every draw. Otherwise a shader looks that up for every component of every fetch.
 `NHL_VK_STATIC_TEXTURE_SIGNS=0` / `1` forces it.
 
+The shadow maps (768x768 in a surface 800 pixels wide) are drawn with one sample instead of four. The game resolves only
+the first sample of each pixel, so the port draws just that one, where it was (the viewport moves by 1/8 and 3/8 of a
+pixel). Cvar `shadow_map_msaa` (default off) brings the four back. The sample count is changed in `RB_SURFACE_INFO` for the
+time of a draw or resolve (`VulkanCommandProcessor::GetSingleSampledSurfaceInfo`); everything else follows from the register.
+
 A resolve of one known colour to an address that already holds it is skipped, for at most 30 frames in a row: the game
 still clears and copies its reflections while performance mode hides them.
 
@@ -415,7 +421,8 @@ still clears and copies its reflections while performance mode hides them.
 
 Setting "3D scene resolution" (`scene_resolution` in the ini, SDK cvar `scene_resolution_percent`, live, 50 to 100): only
 the main 3D scene is drawn smaller; post effects, HUD and text stay at 1280x720. Only at the 720p render, on the host
-render target path and without temporal anti-aliasing. The Low preset uses 75.
+render target path and without temporal anti-aliasing. No preset uses it: alone it gains about 3 fps at 85
+and 5 at 75 on a Radeon with two compute units, and thin sticks break up.
 
 * The scene's draws are the only ones with a 1280x720 viewport in a 640 wide 2x MSAA surface
   (`VulkanCommandProcessor::IsSceneDraw`). Their viewport and scissor are scaled inside the render target the game set up,
@@ -432,9 +439,14 @@ Below 100 the app also sets `skip_unread_resolves`: full-screen copies that no d
 outside of close-ups, the picture without the HUD) run every fourth frame. The first frame that needs one again may
 see it up to three frames old.
 
+Setting "2x MSAA" off (`scene_msaa=0`, SDK cvar `scene_msaa`, live) draws the scene and the reflections (all 2x surfaces 640
+pixels wide) with one sample, by the same change of `RB_SURFACE_INFO`. A surface with one sample is the beginning of what it
+was with two in EDRAM, so the game's 4x clear rectangles still cover it. Same conditions as the scene resolution, and the two
+work together.
+
 Setting "Anti-aliasing" off (`fxaa=0`, SDK cvar `skip_guest_fxaa`, live) leaves out the draw of the game's FXAA pass
 (pixel shader `798AC034734C6A98`), and with it the SMAA that takes its place: the pass draws over the picture it filters,
-so that picture stays. The scene's 2x MSAA stays.
+so that picture stays. The scene's 2x MSAA is a setting of its own.
 
 Presets (`nhl::kGraphicsPresets`, `shared/renderer/core/nhl_settings.h`); the overlay shows Custom for any other mix:
 
@@ -442,13 +454,19 @@ Presets (`nhl::kGraphicsPresets`, `shared/renderer/core/nhl_settings.h`); the ov
 |---|---|---|
 | `render_1080p`, `supersampling` | 0, 1 | 0, 1 |
 | `ffx_effect` | bilinear | bilinear |
-| `fxaa` | 1 | 0 |
+| `fxaa` | 1 | 1 |
 | `shadow_softness` | 0 | 0 |
-| `anisotropic` | 5 (16x) | 2 (2x) |
+| `anisotropic` | 5 (16x) | 5 (16x) |
 | `crowd` | 0 (full) | 0 (full) |
-| `perf_hide` | 0 | 102 (ice and glass reflections, camera flashes, particles) |
-| `fps_cap` | -1 (uncapped) | 0 (30 / 60 like the console) |
-| `scene_resolution` | 100 | 75 |
+| `perf_hide` | 0 | 0 |
+| `fps_cap` | -1 (uncapped) | -1 (uncapped; the console cap holds goal scenes and replays at 30) |
+| `scene_resolution` | 100 | 100 |
+| `scene_msaa` | 1 | 0 |
+
+Low contains only what gained more than the measurement's noise of 3 fps on a Radeon with two compute units, and of that only
+what the picture does not suffer much from. Live matches at 1280x720, median fps in play / in goal scenes and replays:
+Default 51 / 33, Low 62 / 37. Gains of single settings: camera flashes and 2x texture filtering 0 / 0, glass reflections and
+particles 2 / 1, shadows 1 / 0, ice reflections 3.5 / 1, scene at 85 % 3 / 1.
 
 ## 4. Input gate: `shared/renderer/core/nhl_input_gate.h`
 
@@ -737,6 +755,7 @@ order, each row is a `RowBegin(label, help, control_width, restart)` / `RowEnd()
 | Display | Render resolution | 720p/1080p/1440p | `SaveWindowSize` + `set_window_size_` |
 | Image quality | Internal render resolution (Restart) | 720p / 1080p / 1440p | keys `render_1080p` + `supersampling` (`SaveRenderResolutionIndex`); shows the saved choice |
 | Image quality | 3D scene resolution | 100 / 85 / 75 / 67 / 50 %, disabled above 720p | cvars `scene_resolution_percent`, `skip_unread_resolves`, key `scene_resolution` (section 3.5) |
+| Image quality | 2x MSAA | Toggle, disabled above 720p | cvar and key `scene_msaa` (section 3.5) |
 | Image quality | Upscaling (Restart) | Off / FSR 1 / CAS | only with `REX_HAS_FIDELITYFX_SDK`; cvar `present_effect`, key `ffx_effect` |
 | Image quality | Texture filtering | Off,1x..16x | cvar `anisotropic_override`, key `anisotropic` |
 | Image quality | Anti-aliasing | Off / SMAA | cvar `skip_guest_fxaa`, key `fxaa` |

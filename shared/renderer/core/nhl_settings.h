@@ -179,6 +179,10 @@ inline void SaveAnisotropic(int v) { SaveSetting("anisotropic", std::to_string(v
 inline int LoadSceneResolution(int fallback) { return LoadInt("scene_resolution", fallback, 50, 100); }
 inline void SaveSceneResolution(int v) { SaveSetting("scene_resolution", std::to_string(v)); }
 
+// The console's 2x MSAA of the 3D scene (SDK `scene_msaa`, 720p render only). Live.
+inline bool LoadSceneMsaa(bool fallback) { return LoadBool("scene_msaa", fallback); }
+inline void SaveSceneMsaa(bool v) { SaveSetting("scene_msaa", v ? "1" : "0"); }
+
 // Anti-aliasing of the 3D scene: SMAA in place of the game's own FXAA pass (SDK
 // `scene_anti_aliasing`), or neither (SDK `skip_guest_fxaa`). HUD and menus are never
 // filtered. The key is from the time it was FXAA over the whole picture. Live.
@@ -408,27 +412,27 @@ struct GraphicsPresetValues {
   uint32_t perf_hide;
   int fps_cap;
   int scene_resolution;
+  bool scene_msaa;
   bool operator==(const GraphicsPresetValues& o) const {
     return render_resolution == o.render_resolution && std::string(ffx_effect) == o.ffx_effect &&
            fxaa == o.fxaa && shadow_softness == o.shadow_softness && anisotropic == o.anisotropic &&
            crowd == o.crowd && perf_hide == o.perf_hide && fps_cap == o.fps_cap &&
-           scene_resolution == o.scene_resolution;
+           scene_resolution == o.scene_resolution && scene_msaa == o.scene_msaa;
   }
 };
 inline constexpr GraphicsPresetValues kGraphicsPresets[] = {
-    {0, "bilinear", true, 0, 5, 0, 0, kDefaultFpsCap, 100},
-    // Full stands (without spectators it looks wrong, so no preset empties them); no ice or
-    // glass reflections, camera flashes or particles
-    // (nhl::perf::kHide*); 2x filtering; the console's own frame rate;
-    // the scene at 960x540 without anti-aliasing.
-    {0, "bilinear", false, 0, 2, 0, 2 | 4 | 32 | 64, 0, 75},
+    {0, "bilinear", true, 0, 5, 0, 0, kDefaultFpsCap, 100, true},
+    // Low gives up only what measurably buys frame rate on an integrated GPU: the scene has
+    // one sample instead of two, and SMAA smooths it as in Default. The rest gains too
+    // little, or costs too much of the picture (measured: renderer.md 3.5).
+    {0, "bilinear", true, 0, 5, 0, 0, kDefaultFpsCap, 100, false},
 };
 inline GraphicsPreset LoadGraphicsPreset() {
   const std::string effect = LoadFfxEffect("bilinear");
   const GraphicsPresetValues now = {LoadRenderResolutionIndex(), effect.c_str(), LoadFxaa(true),
                                     LoadShadowSoftness(0), LoadAnisotropic(5), LoadCrowdMode(0),
                                     LoadPerfHide(0), LoadFpsCap(kDefaultFpsCap),
-                                    LoadSceneResolution(100)};
+                                    LoadSceneResolution(100), LoadSceneMsaa(true)};
   if (now == kGraphicsPresets[kPresetDefault]) return kPresetDefault;
   return now == kGraphicsPresets[kPresetLow] ? kPresetLow : kPresetCustom;
 }
@@ -442,6 +446,7 @@ inline void SaveGraphicsPreset(const GraphicsPresetValues& v) {
   SavePerfHide(v.perf_hide);
   SaveFpsCap(v.fps_cap);
   SaveSceneResolution(v.scene_resolution);
+  SaveSceneMsaa(v.scene_msaa);
 }
 
 }  // namespace nhl

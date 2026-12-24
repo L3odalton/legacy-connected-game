@@ -87,6 +87,7 @@ REXCVAR_DECLARE(bool, shadow_filter_linear);
 REXCVAR_DECLARE(int32_t, shadow_softness);
 REXCVAR_DECLARE(int32_t, scene_resolution_percent);
 REXCVAR_DECLARE(bool, skip_unread_resolves);
+REXCVAR_DECLARE(bool, scene_msaa);
 REXCVAR_DECLARE(bool, skip_guest_fxaa);
 
 // NHL Legacy color-grade post-process cvars (defined in the SDK Vulkan command
@@ -1373,6 +1374,7 @@ void NhlEnhancementsDialog::DrawGraphicsTab() {
       REXCVAR_SET(scene_resolution_percent, v.scene_resolution);
       REXCVAR_SET(skip_unread_resolves, v.scene_resolution < 100);
       REXCVAR_SET(skip_guest_fxaa, !v.fxaa);
+      REXCVAR_SET(scene_msaa, v.scene_msaa);
       nhl::perf::SetCrowdMode(v.crowd);
       nhl::perf::SetHidden((nhl::perf::GetHidden() & nhl::perf::kHideExtraOfficials) | v.perf_hide);
       reload = true;
@@ -1631,6 +1633,18 @@ void NhlEnhancementsDialog::DrawGraphicsTab() {
       nhl::SaveFxaa(aa == 1);
     }
     RowEnd();
+  }
+  {
+    bool msaa = REXCVAR_GET(scene_msaa);
+    // Only the 720p render can do without it.
+    ImGui::BeginDisabled(nhl::LoadRenderResolutionIndex() != 0);
+    RowBegin("2x MSAA", nullptr, ToggleWidth());
+    if (rinkside::Toggle("##msaa", &msaa)) {
+      REXCVAR_SET(scene_msaa, msaa);  // live
+      nhl::SaveSceneMsaa(msaa);
+    }
+    RowEnd();
+    ImGui::EndDisabled();
   }
   {
     bool soften = REXCVAR_GET(shadow_filter_linear);

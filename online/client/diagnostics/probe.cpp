@@ -131,6 +131,7 @@ Series g_stage_ms[4], g_a_ms, g_b_ms, g_pass_ms, g_pass_frames, g_frame_ms;
 uint32_t g_presses = 0, g_dropped = 0, g_idle_passes = 0, g_a_ticks = 0;
 int64_t g_first_tick = 0, g_last_tick = 0, g_last_present = 0;
 std::atomic<bool> g_watching{false};
+std::atomic<bool> g_live{false};     // the last A tick was live play
 std::atomic<bool> g_in_play{false};  // the last A tick was in play (sub-state 1)
 
 // Sim thread only.
@@ -233,6 +234,7 @@ void EndATick(uint8_t* base) {
   g_in_play.store(game && REX_LOAD_U32(game + 0x2C) == 1);
   const uint32_t input = REX_LOAD_U32(kInputSystem);
   const bool live = ReadPlayState(base).live();
+  g_live.store(live, std::memory_order_relaxed);
   static bool was_live = false;
   if (live && !was_live)
     REXLOG_INFO("[probe] live play started at index {} game time {}", g_index.load(), REX_LOAD_U32(0x83C875B0));
@@ -242,6 +244,8 @@ void EndATick(uint8_t* base) {
 }
 
 }  // namespace
+
+bool nhl::dev::ProbeLive() { return g_live.load(std::memory_order_relaxed); }
 
 namespace nhl::probe {
 

@@ -1,6 +1,7 @@
 #include "shared/renderer/core/nhl_vk_backend.h"
 #include "shared/renderer/core/nhl_present_pacing.h"
 #include "shared/diagnostics/dev_pad.h"
+#include "online/client/diagnostics/probe.h"
 #include "shared/diagnostics/menu_probe.h"
 #include "shared/input/menu_kbm.h"
 #include "shared/performance/frame_pacing.h"
@@ -559,7 +560,7 @@ void NhlVkCommandProcessor::PollHotkeyCapture() {
 
 namespace {
 // NHL_FRAME_CSV=<file>: one line per frame (index, ms since the first frame,
-// frame time, draws), for finding periodic stutter that the per-second
+// frame time, draws, the match's A tick and whether it was live play), for finding periodic stutter that the per-second
 // summary hides. Lines are buffered and written once a second.
 struct FrameCsv {
   std::FILE* file = nullptr;
@@ -570,7 +571,7 @@ struct FrameCsv {
     if (!path || !*path) return;
     file = std::fopen(path, "w");
     if (!file) return;
-    std::fputs("frame,t_ms,frame_ms,draws\n", file);
+    std::fputs("frame,t_ms,frame_ms,draws,tick,live\n", file);
     buf.reserve(64 * 1024);
     origin = std::chrono::steady_clock::now();
   }
@@ -578,8 +579,9 @@ struct FrameCsv {
            uint32_t draws) {
     char line[96];
     const double t = std::chrono::duration<double, std::milli>(now - origin).count();
-    const int n = std::snprintf(line, sizeof(line), "%llu,%.3f,%.3f,%u\n",
-                                static_cast<unsigned long long>(frame), t, ms, draws);
+    const int n = std::snprintf(line, sizeof(line), "%llu,%.3f,%.3f,%u,%u,%d\n",
+                                static_cast<unsigned long long>(frame), t, ms, draws,
+                                unsigned(nhl::dev::BenchATicks()), int(nhl::dev::ProbeLive()));
     if (n > 0) buf.append(line, size_t(n));
   }
   void flush() {
