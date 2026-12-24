@@ -343,7 +343,7 @@ if(NHLLEGACY_VULKAN_BACKEND)
     # Goalie interference is penalized only if a goal follows, humans as CPU (tools/codegen/goalie_interference_gen.py).
     target_sources(nhllegacy PRIVATE shared/gameplay/goalie_interference.cpp shared/gameplay/goalie_interference.gen.cpp)
     # Hybrid icing compares the first playable puck tick for both teams.
-    target_sources(nhllegacy PRIVATE shared/gameplay/hybrid_icing.cpp)
+    target_sources(nhllegacy PRIVATE shared/gameplay/hybrid_icing.cpp shared/diagnostics/icing_probe.cpp)
     set_source_files_properties(shared/gameplay/hybrid_icing.cpp PROPERTIES
         COMPILE_OPTIONS "$<$<CXX_COMPILER_ID:Clang,GNU>:-ffp-contract=off>")
     # Team Play controller handoff when Club Rules are off.

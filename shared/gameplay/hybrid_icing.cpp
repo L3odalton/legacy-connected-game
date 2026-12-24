@@ -12,13 +12,19 @@ struct Guest {
 };
 }  // namespace
 
+namespace nhl::icing {
+void LogRace(uint8_t* base, Decision ours);  // shared/diagnostics/icing_probe.cpp
+bool StockRace();
+}
+
 // The call at 834877B0 is already gated on Hybrid, icing eligibility and
 // goal-line crossing. Keep the guest's signals, whistle and faceoff handling.
 REX_EXTERN(__imp__sub_83487298);
 REX_HOOK_RAW(sub_83487298) {
   using nhl::icing::Decision;
   const auto decision = nhl::icing::Decide(Guest{base});
-  if (decision == Decision::Stock) return __imp__sub_83487298(ctx, base);
+  nhl::icing::LogRace(base, decision);
+  if (decision == Decision::Stock || nhl::icing::StockRace()) return __imp__sub_83487298(ctx, base);
 
   rex::CallFrame call(ctx);
   call.ctx.r1.u32 -= 0x70;
