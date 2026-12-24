@@ -25,6 +25,8 @@
 #   -Seed <n>         the match's seed on the fast path (default 1)
 #   -Classic          the old script: fixed waits, fresh cache, 15 s settle
 #   -PadSide Away|Home  (-Classic) the scripted pad controls a player on that team (it stays idle)
+#   -Intro            let the pre-game intro play instead of skipping it, a screenshot every
+#                     two seconds until live play (intro_001.png ...); not with -Classic
 #   -CpuVsCpu         explicitly centre the controller on the fast menu path and capture confirmation
 #   -LeaveRunning     return control and keep the match open after measurements
 #   -Affinity <hex>   logical processors the game may use while measured, a stand-in for a smaller
@@ -66,6 +68,7 @@ param(
     [ValidateSet("", "Away", "Home")][string]$PadSide = "",   # -Classic: the pad plays for that team instead of neither
     [switch]$FreshCache,
     [switch]$PauseMenu,
+    [switch]$Intro,
     [switch]$CpuVsCpu,
     [switch]$LeaveRunning,
     [uint32]$Seed = 1
@@ -232,8 +235,18 @@ if (-not $Classic) {
     # Skip the intro with A on fixed A ticks (dev_pad "tick"), so the game sees each press on
     # the same game state in every run; seed 1's opening faceoff comes at tick 332. A press
     # in live play would change the match, so none comes later.
-    Send @("tick 90 A", "tick 135 A", "tick 180 A")
-    PressUntil "" 0 150 { Live } "live play (intro skipped)"
+    if ($Intro) {
+        $script:introShot = 0
+        PressUntil "" 0 400 {
+            if (Live) { return $true }
+            Send @(("shot intro_{0:d3}" -f ++$script:introShot))
+            Start-Sleep -Milliseconds 1500
+            $false
+        } "live play (after the whole intro)"
+    } else {
+        Send @("tick 90 A", "tick 135 A", "tick 180 A")
+        PressUntil "" 0 150 { Live } "live play (intro skipped)"
+    }
 } else {
 # Boot time varies and the title ignores START until it is ready, so press it
 # every 6 s until the game is past the title: the title draws ~60 per frame,

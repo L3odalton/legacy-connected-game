@@ -12,6 +12,8 @@ param(
     [int]$Seconds = 60,
     [switch]$Perf,
     [switch]$FreshCache,
+    # With -Perf: leave V-Sync on, as a default install has it.
+    [switch]$VSync,
     [string]$Exe = "",
     [string]$GameRoot = "C:\Code\XBOXrecomp\work\install\NHL Legacy\xbox\game",
     [string]$Ffmpeg = "",
@@ -32,7 +34,7 @@ if ($Perf) {
     $vars += "NHL_FRAME_CSV=$(Join-Path $out 'frames.csv')"
     $bench.FpsCap = -1
     # V-Sync would hold the run at the refresh rate and hide the frame times being measured.
-    $vars += "NHL_VK_NO_VSYNC=1"
+    if (-not $VSync) { $vars += "NHL_VK_NO_VSYNC=1" }
 } else {
     $bench.FpsCap = 60
     $bench.PadMoves = if ($Pad) { (Resolve-Path $Pad).Path } else { Join-Path $PSScriptRoot "ref_pad.txt" }
