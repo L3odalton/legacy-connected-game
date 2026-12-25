@@ -56,7 +56,8 @@ public static class Fg {
 }
 '@
 $game = Get-Process nhllegacy -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exePath } | Select-Object -First 1
-if ($game -and $game.MainWindowHandle -ne [IntPtr]::Zero) {
+# Not on a locked PC: the key tap would only turn the monitors on.
+if (-not (Get-Process LogonUI -ErrorAction SilentlyContinue) -and $game -and $game.MainWindowHandle -ne [IntPtr]::Zero) {
     [Fg]::keybd_event(0x12, 0, 0, [UIntPtr]::Zero)   # Alt down
     [Fg]::keybd_event(0x12, 0, 2, [UIntPtr]::Zero)   # Alt up
     [Fg]::ShowWindow($game.MainWindowHandle, 9) | Out-Null   # SW_RESTORE

@@ -169,7 +169,8 @@ function RunOnce([string]$name) {
         } else {
             # Put the window in front: a background window gets throttled presents.
             $p.Refresh()
-            if ($p.MainWindowHandle -ne [IntPtr]::Zero) {
+            # Not on a locked PC: the key tap would only turn the monitors on.
+            if (-not (Get-Process LogonUI -ErrorAction SilentlyContinue) -and $p.MainWindowHandle -ne [IntPtr]::Zero) {
                 [MenuBenchFg]::keybd_event(0x12, 0, 0, [UIntPtr]::Zero)
                 [MenuBenchFg]::keybd_event(0x12, 0, 2, [UIntPtr]::Zero)
                 [MenuBenchFg]::SetForegroundWindow($p.MainWindowHandle) | Out-Null
