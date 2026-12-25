@@ -17,10 +17,10 @@ using namespace look;
 namespace {
 struct Volume { const char* id; const char* label; const char* key; int fallback; };
 constexpr int kMax = 10;
-constexpr Volume kVolumes[] = { { "v0", "Commentary", "volume_commentary", 7 }, { "v1", "Menu Music", "volume_menu_music", 7 },
-                                { "v2", "Arena Music", "volume_arena_music", 7 }, { "v3", "SFX", "volume_sfx", 7 },
-                                { "v4", "Crowd", "volume_crowd", 7 }, { "v5", "Arena Announcer", "volume_announcer", 7 },
-                                { "v6", "Goal Horn", "volume_goal_horn", 7 }, { "v7", "Period Horn", "volume_period_horn", kMax },
+constexpr Volume kVolumes[] = { { "v0", "Commentary", "volume_commentary", 8 }, { "v1", "Menu Music", "volume_menu_music", 5 },
+                                { "v2", "Arena Music", "volume_arena_music", 5 }, { "v3", "SFX", "volume_sfx", 8 },
+                                { "v4", "Crowd", "volume_crowd", 8 }, { "v5", "Arena Announcer", "volume_announcer", 8 },
+                                { "v6", "Goal Horn", "volume_goal_horn", 8 }, { "v7", "Period Horn", "volume_period_horn", kMax },
                                 { "v8", "Goal Songs", "volume_goal_songs", 7 }, { "v9", "Custom Music", "usermusic_gain", 7 } };
 constexpr int kCustom = (int)std::size(kVolumes) - 1;       // kept in dB
 

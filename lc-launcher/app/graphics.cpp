@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <iterator>
 #include <map>
+#include <string_view>
 #include <utility>
 
 #include "../ini.h"
@@ -41,6 +42,9 @@ const Setting kXMode = { "g0", "Display", "display_mode", { "Windowed", "Borderl
 const Setting kXRate = { "g2", "Frame rate", "fps_cap", { "Game default (30 / 60)", "60 fps", "120 fps", "144 fps", "165 fps", "240 fps", "Uncapped" },
                          { "0", "60", "120", "144", "165", "240", "-1" } };
 const Setting kXFilter = { "g6", "Texture filtering", "anisotropic", { "Off", "1x", "2x", "4x", "8x", "16x" }, { "0", "1", "2", "3", "4", "5" } };
+const Setting kXPlayers[] = { { "g25", "Player models", "player_models", { "Original", "Simple", "Detailed" }, { "0", "1", "2" } },
+                              { "g26", "Player ambient occlusion", "player_ssao", { "Original", "Off", "On" }, { "0", "1", "2" } },
+                              { "g27", "Player self shadows", "player_self_shadows", { "Original", "Off", "On" }, { "0", "1", "2" } } };
 const Setting kXCrowd = { "g10", "Crowd", "crowd", { "Full", "Empty seats", "Off" }, { "0", "1", "2" } };
 const Setting kXEffect = { "g11", "Scaling filter", "ffx_effect", { "Bilinear", "FSR 1", "CAS" }, { "bilinear", "fsr", "cas" } };
 const std::vector<const char*> kXScales = { "720p", "1080p", "1440p", "2160p" }, kXSizes = { "720p", "1080p", "1440p", "2160p" }, kXAa = { "Off", "SMAA" };
@@ -54,28 +58,40 @@ struct Hidden { const char* id; const char* label; int bit; };
 constexpr Hidden kXHidden[] = { { "g15", "Post effects", 1 }, { "g16", "Ice reflections", 2 }, { "g17", "Glass reflections", 4 }, { "g18", "Shadows", 8 },
                                 { "g19", "Coaches", 16 }, { "g20", "Camera flashes", 32 }, { "g21", "Particles", 64 } };
 
-// The presets of the game's menu (kGraphicsPresets, nhl_settings.h). The first is also what counts
-// where the file says nothing.
-const std::vector<const char*> kXPresets = { "Default", "Low", "Very Low" };
-constexpr int kXVeryLow = 2;          // picking it asks first: it takes things out of the picture
-constexpr const char* kXPresetKeys[] = { "render_1080p", "supersampling", "ffx_effect", "scene_aa", "shadow_softness", "anisotropic", "crowd", "perf_hide", "fps_cap", "scene_resolution", "scene_msaa" };
-constexpr const char* kXPreset[][std::size(kXPresetKeys)] = { { "0", "1", "bilinear", "1", "0", "5", "0", "0", "-1", "100", "1" },
-                                                              { "0", "1", "bilinear", "1", "0", "5", "0", "0", "-1", "100", "0" },
-                                                              { "0", "1", "bilinear", "1", "0", "5", "0", "70", "-1", "75", "0" } };
+// The presets of the game's menu (kGraphicsPresets, nhl_settings.h), in its order: a value for each key.
+constexpr const char* kXPresetKeys[] = { "render_1080p", "supersampling", "ffx_effect", "scene_aa", "shadow_softness", "anisotropic", "crowd", "perf_hide", "fps_cap",
+                                         "scene_resolution", "scene_msaa", "player_models", "player_ssao", "player_self_shadows" };
+struct Preset {
+    const char* name;
+    const char* values[std::size(kXPresetKeys)];
+    bool ask = false;       // picking it asks first: it takes things out of the picture
+};
+constexpr Preset kXPresets[] = { { "High", { "0", "2", "bilinear", "1", "0", "5", "0", "0", "-1", "100", "1", "0", "0", "0" } },
+                                 { "Default", { "0", "1", "bilinear", "1", "0", "5", "0", "0", "-1", "100", "1", "0", "0", "0" } },
+                                 { "Low", { "0", "1", "bilinear", "1", "0", "5", "0", "0", "-1", "100", "0", "0", "1", "1" } },
+                                 { "Very Low", { "0", "1", "bilinear", "1", "0", "5", "0", "70", "-1", "75", "0", "1", "1", "1" }, true } };
+constexpr const Preset& preset_named(std::string_view name)
+{
+    for (const Preset& p : kXPresets) if (name == p.name) return p;
+    throw "no such preset";
+}
+constexpr const Preset& kXDefault = preset_named("Default");       // also what counts where the file says nothing
+constexpr const Preset& kXVeryLow = preset_named("Very Low");
+static_assert(kXVeryLow.ask);
 // What the other keys count as.
 constexpr const char* kXDefaults[][2] = { { "display_mode", "1" }, { "vsync", "1" }, { "shadow_filter_linear", "1" }, { "four_officials", "0" },
                                           { "window_width", "1920" }, { "window_height", "1080" }, { "monitor", "0" },
                                           { "ffx_cas_sharpness", "" }, { "ffx_fsr_sharpness", "" } };     // "": not saved yet
 
 // Whether the file's settings are that preset, read as the game reads them.
-bool is_preset(std::map<std::string, std::string>& video, int preset)
+bool is_preset(std::map<std::string, std::string>& video, const Preset& preset)
 {
     auto yes = [](const std::string& v) { return v == "1" || v == "true"; };
     for (size_t k = 0; k < std::size(kXPresetKeys); k++) {
-        const std::string key = kXPresetKeys[k], now = video[key], want = kXPreset[preset][k];
+        const std::string key = kXPresetKeys[k], now = video[key], want = preset.values[k];
         if (key == "ffx_effect") { if (now != want) return false; }
         else if (key == "scene_aa" || key == "render_1080p" || key == "scene_msaa") { if (yes(now) != yes(want)) return false; }
-        else if (key == "supersampling") { if (atoi(now.c_str()) > 1 && !yes(video["render_1080p"])) return false; }
+        else if (key == "supersampling") { if (!yes(video["render_1080p"]) && std::max(atoi(now.c_str()), 1) != atoi(want.c_str())) return false; }
         else if (atoi(now.c_str()) != atoi(want.c_str())) return false;
     }
     return true;
@@ -105,7 +121,7 @@ void App::load_video()
     if (xbox_game) {
         const auto now = xbox::settings(dir);
         for (const auto& [key, value] : kXDefaults) video[key] = now.count(key) ? now.at(key) : value;
-        for (size_t k = 0; k < std::size(kXPresetKeys); k++) video[kXPresetKeys[k]] = now.count(kXPresetKeys[k]) ? now.at(kXPresetKeys[k]) : kXPreset[0][k];
+        for (size_t k = 0; k < std::size(kXPresetKeys); k++) video[kXPresetKeys[k]] = now.count(kXPresetKeys[k]) ? now.at(kXPresetKeys[k]) : kXDefault.values[k];
         if (!now.count("display_mode") && now.count("fullscreen")) video["display_mode"] = now.at("fullscreen") == "0" ? "0" : "1";   // a file from before there were three
         return;
     }
@@ -190,9 +206,9 @@ void App::draw_graphics(ImVec2 o, ImVec2 size)
         place(id, column);
     };
 
-    auto apply = [&](int preset) {
+    auto apply = [&](const Preset& preset) {
         std::vector<std::pair<const char*, const char*>> values;
-        for (size_t k = 0; k < std::size(kXPresetKeys); k++) values.push_back({ kXPresetKeys[k], kXPreset[preset][k] });
+        for (size_t k = 0; k < std::size(kXPresetKeys); k++) values.push_back({ kXPresetKeys[k], preset.values[k] });
         set_video(values);
     };
     if (view == View::VeryLow) {
@@ -239,11 +255,15 @@ void App::draw_graphics(ImVec2 o, ImVec2 size)
 
         card(left, nullptr, 1);
         column = 0;
-        int preset = (int)kXPresets.size() - 1;
-        while (preset >= 0 && !is_preset(video, preset)) preset--;
-        if (const int n = wide("g4", "Preset", preset < 0 ? "Custom" : kXPresets[preset], kXPresets, preset); n >= 0) {
-            if (n == kXVeryLow && preset != n) show(View::VeryLow, "no");
-            else apply(n);
+        int preset = -1;
+        std::vector<const char*> presets;
+        for (const Preset& x : kXPresets) {
+            if (is_preset(video, x)) preset = (int)presets.size();
+            presets.push_back(x.name);
+        }
+        if (const int n = wide("g4", "Preset", preset < 0 ? "Custom" : presets[preset], presets, preset); n >= 0) {
+            if (kXPresets[n].ask && preset != n) show(View::VeryLow, "no");
+            else apply(kXPresets[n]);
         }
 
         below("Frame rate", 2);
@@ -269,7 +289,7 @@ void App::draw_graphics(ImVec2 o, ImVec2 size)
                 set_video({ { "monitor", std::to_string(n).c_str() } });
         }
 
-        below("Image quality", 7 + sharpens);
+        below("Image quality", 7 + sharpens + (int)std::size(kXPlayers));
         // 1080p has a key of its own, which wins; the others are multiples of 720p.
         const int multiple = atoi(video["supersampling"].c_str());
         const int scale = yes(video["render_1080p"]) ? 1 : multiple == 2 || multiple == 3 ? multiple : 0;
@@ -307,6 +327,7 @@ void App::draw_graphics(ImVec2 o, ImVec2 size)
             text(r - ImVec2(size_of.x + 10 * S, size_of.y / 2), shown, 14, C.dim);
         }
         on_off("g7", "Soft shadows", "shadow_filter_linear", "1", "0");
+        for (const Setting& s : kXPlayers) choice(s);
         const float left_end = p.y;
 
         card(two ? left + ImVec2(w + gap, 0) : ImVec2(left.x, p.y + 24 * S), "Performance", 2 + (int)std::size(kXHidden));
