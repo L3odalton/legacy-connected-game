@@ -20,12 +20,13 @@ PS3 = ["NHLLegacy.exe", "SDL3.dll", "msvcp140.dll", "vcruntime140.dll", "vcrunti
 XBOX = ["xbox/nhllegacy.exe", "xbox/rexruntime.dll", "xbox/amd_fidelityfx_vk.dll",
         "xbox/msvcp140.dll", "xbox/msvcp140_atomic_wait.dll", "xbox/vcruntime140.dll", "xbox/vcruntime140_1.dll"]
 DIRS = ["ffmpeg", "licenses", "tools/ealayer3"]
+XBOX_DIRS = ["xbox/shader_seed"]
 
 
 def program_files(program, xbox):
     """(name in the zip, path) of every program file, always in the same order."""
     out = [(n, os.path.join(program, n)) for n in FILES + (XBOX if xbox else PS3)]
-    for d in DIRS:
+    for d in DIRS + (XBOX_DIRS if xbox else []):
         for base, dirs, names in os.walk(os.path.join(program, d)):
             dirs.sort()
             for n in sorted(names):

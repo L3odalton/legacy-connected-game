@@ -26,7 +26,7 @@ const char* const kFiles[] = { "NHLLegacy.exe", "shaders.bin", "SDL3.dll", "msvc
                                kXboxGame, "xbox/rexruntime.dll", "xbox/amd_fidelityfx_vk.dll", "xbox/msvcp140.dll",
                                "xbox/msvcp140_atomic_wait.dll", "xbox/vcruntime140.dll", "xbox/vcruntime140_1.dll",
                                "lcconnect.exe", kBuild, kNews };
-const char* const kDirs[] = { "ffmpeg", "licenses", "tools/ealayer3" };
+const char* const kDirs[] = { "ffmpeg", "licenses", "tools/ealayer3", "xbox/shader_seed" };
 
 struct Part { std::string name; uint64_t size; };
 

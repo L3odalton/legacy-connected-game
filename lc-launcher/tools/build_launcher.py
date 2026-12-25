@@ -1,12 +1,15 @@
 """Builds the one file the players of a server get: "NHL Legacy PS3.exe" for those who have the
 PS3 game, "NHL Legacy 360.exe" for those who have the Xbox 360 game. Each holds one build.
 
-    python tools/build_launcher.py [--ps3] [--xbox <folder>] [--dev] [--server <folder>] [--update <file.pkg>] [--game <folder>] [--out <folder>]
+    python tools/build_launcher.py [--ps3] [--xbox <folder> --seed <folder>] [--dev] [--server <folder>] [--update <file.pkg>] [--game <folder>] [--out <folder>]
 
 --ps3     build the PS3 launcher (also what happens when neither --ps3 nor --xbox is given)
 --xbox    build the Xbox 360 launcher; the folder is the one that build was built in and holds
           nhllegacy.exe, rexruntime.dll and amd_fidelityfx_vk.dll. For players that is its release
           build (rinkside: tools/build/_build_vk_opt.bat release, in out/build/win-amd64-vk-opt/release)
+--seed    Xbox 360: the shaders the game prepares at its first start (rinkside:
+          tools/e2e/shader_seed_capture.ps1), three files 454109EC.*. They hold the game's own
+          shader code: they go into the launcher, never into git
 --dev     take a dev build of the Xbox 360 game, for a test server: with it a player can switch on
           what is only for tests
 --server  the source of Legacy Connected, which the connection helper is built from
@@ -44,6 +47,7 @@ STAMP = os.path.join(PORT, "recompiled", "lift.stamp")
 PARTS_ZIP = "NHL-Legacy-Native_v1.0.5.zip"
 PARTS_URL = "https://github.com/csrpfivem/PS3NHLLegacyRecomp/releases/download/v1.0.5/" + PARTS_ZIP
 PARTS_SHA256 = "cd4ecf3fff882df63704774b6132b136d1ab7160fd3e99f526e9a116a1b0dc32"
+SEED = ("454109EC.xsh", "454109EC.fbo.vk.xpso", "454109EC.fbo.vk.xrtp")
 OURS = ("NHLLegacy.exe", "NHLLauncher.exe")
 
 # What the lifted code is made from, besides the EBOOT. A change in the first group means a
@@ -259,12 +263,15 @@ def main():
     a.add_argument("--game", action="append", default=[])
     a.add_argument("--ps3", action="store_true")
     a.add_argument("--xbox")
+    a.add_argument("--seed")
     a.add_argument("--dev", action="store_true")
     a.add_argument("--out", default=os.path.join(ROOT, "dist"))
     a = a.parse_args()
     ps3 = a.ps3 or not a.xbox
     if a.xbox:
         check_kind(os.path.join(a.xbox, "nhllegacy.exe"), a.dev)
+        if not a.seed or not all(os.path.isfile(os.path.join(a.seed, n)) for n in SEED):
+            sys.exit("--seed must name the folder with " + ", ".join(SEED))
     check_tools(a.server)
 
     say("Building the launcher")
@@ -286,7 +293,11 @@ def main():
         shutil.copy2(os.path.join(ROOT, "nhl", "build", "NHLLegacy.exe"), program)
         collect_shaders(program, a.game + installed_game())
     if a.xbox:
-        os.makedirs(os.path.join(program, "xbox"), exist_ok=True)
+        seed = os.path.join(program, "xbox", "shader_seed")
+        shutil.rmtree(seed, ignore_errors=True)
+        os.makedirs(seed)
+        for n in SEED:
+            shutil.copy2(os.path.join(a.seed, n), seed)
         for n in ("nhllegacy.exe", "rexruntime.dll", "amd_fidelityfx_vk.dll"):
             shutil.copy2(os.path.join(a.xbox, n), os.path.join(program, "xbox"))
         # Microsoft's runtime beside the game: the three files the other parts bring, and a fourth from this computer.

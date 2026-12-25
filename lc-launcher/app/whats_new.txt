@@ -1,3 +1,10 @@
+1.0.9 | 25 December 2026
+- NHL Legacy 360: the game prepares its graphics at the first start, for fewer stutters in the first matches.
+- NHL Legacy 360: button icons follow the controller you use, Xbox or PlayStation. Under Controller you can choose one.
+- NHL Legacy 360: play a friend by invitation, from Play Now and from GM Connected.
+- NHL Legacy 360: GM Connected follows the NHL's salary rules, and a 32-team league no longer stops at the all-star break.
+- Fixed in NHL Legacy 360: a new career could start with the salary cap of the career played before.
+
 1.0.8 | 25 December 2026
 - NHL Legacy 360: graphics presets High, Default, Low and Very Low.
 - NHL Legacy 360: new settings for 3D scene resolution, 2x MSAA, SMAA anti-aliasing, scaling filter and sharpness, window size, monitor, 2160p, and player models, ambient occlusion and self shadows.
