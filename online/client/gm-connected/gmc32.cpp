@@ -88,8 +88,8 @@ extern "C" void nhl_gmc32_note(uint32_t what, uint32_t a, uint32_t b) {
 // sub_82A731E0(r3 = kind): the front end makes its "series" (the teams and competitions its menus list,
 // *0x83BD9784) when a mode opens; GM Connected's is kind 5. Its NHL competition is written in code
 // (sub_82A1E910), so the mode has to be set before it is made.
-extern "C" void nhl_gmc32_series(uint32_t kind) {
-  nhl_season_reset();
+extern "C" void nhl_gmc32_series(PPCContext& ctx, uint8_t* base, uint32_t kind) {
+  nhl_season_reset(ctx, base);
   REXLOG_INFO("[gmc32] series kind {} (roster of 32: {})", kind, g_roster32);
   if (kind == kGmcSeries) {
     nhl_gmc32_offline = 0;

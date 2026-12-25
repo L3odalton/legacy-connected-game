@@ -11,18 +11,38 @@ every year it shows (`online/client/gm-connected/season_year.cpp`, sites: stage 
 | Moment | k |
 | --- | --- |
 | start | the season file's year |
-| a mode opens (`nhl_gmc32_series`) | the season file's year again: a league made now plays that season |
+| a career or GM Connected opens (`nhl_gmc32_series`) | the season file's year again: a league made now plays that season |
 | a GM Connected league is loaded (`sub_82B1B9D8`) | its state 110, which the server writes; the server's data is the same for every client |
-| a league without 110, or an offline save | from its date (state 0) and its season on the game's count (state 13): the same year or one apart = 0, so a career from before the season file keeps 2015-16; otherwise the difference |
+| a league without 110, or an offline save | the autumn its date's season began in - its season on the game's count (state 13), whatever season file is installed |
+| Play Now, a match online | unchanged: what the last league left, or the season file's year |
 
-The log names the season at each load (`[season] the league plays 2026-27 ...`). A season file made for this needs births,
-contract ends and calendar on the game's count and the weekdays of the real season, as the season builder writes them.
+**The autumn of a date** (`AutumnOf`, `online/client/gm-connected/season_count.h`). The game raises its count when tomorrow
+reaches the day at +20 of the league calendar (`sub_82BAB840`). `sub_82B3D030` makes that day October 2 (month 9, day 1,
+both from 0), or earlier: 4 days before the first game without a preseason, September 13 with one (state 41). A new league
+begins in September with its season already counted. So from October 2 on a date belongs to its own year's season, until
+June to the last year's, and between them the phase (state 2) tells: 1 and 2 are the new season's, 5 to 9 the old one's.
+A career that begins with the draft has the count 2014 and phase 5.
+
+**The salary cap of a new league** comes from defaults (`0x83A15268` floor and cap, `0x83BDC294` lowest, `0x83BDC290` rookie),
+which `sub_82B0BEC8` stores in its states 15 to 19 and Select Team shows. The game reads them from the table
+(`sub_82B5FAD8`) at the start and when a league is closed, then still with the closed league's year; `nhl_season_reset`
+reads them again when a mode opens. A loaded league takes its figures from its states (`sub_82B57ED0`).
+
+**In a match** two copies can have a different k: Play Now and a match online do not reset it. The same seeded Play Now match
+with k = 0, 1 and 11 had the same digests on every tick (`tools/e2e/determinism_check.ps1`, `tools/analysis/digest_compare.py`).
+By direct calls the simulation pass reaches no payroll hook and only one thing made from k: a player's age (`sub_829803E8`;
+`sub_82B0E070` rates by it). Birth year and date move by the same k, and without a league the date is 2015-09-15, so the age
+is the same for every k. Not measured: a match with online pros.
+
+The log names the season at each load (`[season] the league began in 2026-27 ...`) and the cap when a mode opens
+(`[season] a mode opens: ...`). A season file made for this needs births, contract ends and calendar on the game's count and
+the weekdays of the real season, as the season builder writes them. A year without a `cap` line has the last one's before it.
 
 ## Dates
 
 `sub_82E27EC0` (year, month, day -> day number, days since 1900) gets years of both kinds. The rule
-(`nhl_season_date_year`): a year before 2010 is a birthday; a year more than one behind the league's own date is on the
-game's count and moves by k; any other is a real one already. It holds for later seasons too, when the game's count
+(`DateYear`): a year before 2010 is a birthday; 2015 and a year more than one behind the league's own date are on the
+game's count and move by k; any other is a real one already. It holds for later seasons too, when the game's count
 itself reaches 2026. The league's first day (`bagm32.cpp`, `gmc_fixes.cpp`) moves by k through the same number.
 
 ## Places changed
@@ -100,8 +120,12 @@ The log has a line per club whenever its figures change: `[payroll] club 19: 23 
 
 ## Checks
 
+`tools/tests/test_season_count.ps1` has the arithmetic: the season of a date, the years of dates, the cap line of a year.
 `tools/e2e` has no rig for this. Seen in the game on 2026-12-25 with the 2026-27 season: Season, Be a GM and Be a Pro start on
 the right weekday with the season's schedule rows, contract columns 26-27 on, ages, the $104.0M cap, picks 2027 on; a new
 32-team GM Connected league advanced five periods with the scheduled number of games; a career saved without a season
 file still opens on 2015-16. A Be a GM career simulated through the draft (`2027 Rookie Draft`) and the summer into
-2027-28: cap $113.5M, picks 2028 on, a player drafted there shows draft year 2027.
+2027-28: cap $113.5M, picks 2028 on, a player drafted there shows draft year 2027. A 2026-27 career saved on January 15,
+2027 opens on that day in 2026-27 without a season file and with one of 2027, one that began with the June 2026 draft
+without a file. With the 2026 file a new career after a closed 2015-16 one has the $104.0M cap (the default was still 71.4M),
+with the 2027 file one after a closed 2026-27 one has 113.5M (was 104.0M).

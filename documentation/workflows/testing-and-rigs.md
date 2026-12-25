@@ -624,6 +624,7 @@ Compiled with clang and run directly; production source is included or linked un
 - `tools/tests/test_favorite_schedule.ps1` + `.cpp` (`-Live`): `shared/frontend/favorite_schedule.cpp` (parser, worker, cache, HTTP; times, club ids such as
   `Club("TOR") == 27`); `-Live` also fetches for ANA, TOR, SEA, VGK, UTA. Needs `third_party/rexglue-sdk/thirdparty/tomlplusplus/vendor` (so not in CI).
 - `tools/tests/test_pad_choice.ps1` + `.cpp`: which pad's button icons to show (`shared/input/pad_choice.h`) and what counts as a use of a pad (the SDK's `rex/input/pad_use.h`).
+- `tools/tests/test_season_count.ps1` + `.cpp`: which season a saved league plays in, the years of its dates and its salary cap line (`online/client/gm-connected/season_count.h`).
 - `tools/tests/test_build_kind.ps1` + `.cpp`: what the dev and the release build take from outside ([release-build.md](release-build.md)).
 - `tools/tests/test_settings_file.ps1` + `.cpp`: the writer of `nhl_enhancements.ini` (`shared/renderer/core/nhl_settings.h`): two threads saving at once, a file
   that cannot be read, cannot be replaced, or is held for a moment. Param `-Compiler`.

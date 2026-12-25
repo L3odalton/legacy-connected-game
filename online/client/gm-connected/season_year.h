@@ -22,13 +22,13 @@ inline uint32_t nhl_season_draft_year(uint32_t year, uint32_t birth) {
   return year != 2155 && birth && int32_t(year) - int32_t(birth) < 18 + nhl_season_k ? nhl_season_shown(year) : year;
 }
 
-// The front end opened a mode: a league made now plays the season in use.
-extern "C" void nhl_season_reset();
+struct PPCContext;
+// The front end opened a mode: a league made now plays the season in use, with its salary cap.
+void nhl_season_reset(PPCContext& ctx, uint8_t* base);
 
 // The season in use, read when the game's files are mounted. No file: the game's own season.
 void nhl_season_load(const std::filesystem::path& file);
 
-struct PPCContext;
 // A saved or GM Connected league is loaded (sub_82B1B9D8, r3 = a League): its own season from here on.
 // Only a GM Connected league has a state 110: offline that number belongs to something else.
 void nhl_season_league(PPCContext& ctx, uint8_t* base, uint32_t league, bool gm_connected);

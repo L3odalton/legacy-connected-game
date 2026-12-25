@@ -4,6 +4,7 @@
 
 #include "generated/default/nhllegacy_init.h"
 #include "online/client/gm-connected/payroll.h"
+#include "online/client/gm-connected/season_count.h"
 
 #include <rex/logging.h>
 
@@ -20,7 +21,7 @@ namespace {
 constexpr int32_t kFirst = 2015;             // the game's first season
 constexpr uint32_t kCalendar = 0x83BDC000;   // the league calendar (sub_82AF8BF0): today's day number at +16
 constexpr uint32_t kStates = 0x83BD7914;     // the league states' manager
-constexpr uint32_t kStateToday = 0, kStateYear = 13;
+constexpr uint32_t kStateToday = 0, kStatePhase = 2, kStateYear = 13;
 constexpr uint32_t kStateSeason = 110;       // legacy-connected: the league's first autumn (the game's own end at 105)
 
 struct Cap { int32_t year; uint32_t floor, cap, lowest, rookie; };
@@ -28,26 +29,10 @@ int32_t g_own = 0;  // the season file's
 std::vector<Cap> g_caps;
 std::array<uint32_t, 2> g_table;  // the floor and the cap as last read from the table
 
-int32_t YearOf(int32_t day) {
-  const int32_t z = day + 693901, era = z / 146097, doe = z - era * 146097;
-  const int32_t yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
-  const int32_t doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-  return yoe + era * 400 + (doy >= 306);
-}
-
 bool IsDay(int32_t day) { return day > 40000 && day < 73000; }  // 2009 .. 2099
 }  // namespace
 
-int32_t nhl_season_day_number(int32_t year, int32_t month0, int32_t day0) {
-  // days_from_civil (Howard Hinnant), 1900-01-01 = 0.
-  const int32_t m = month0 + 1, d = day0 + 1;
-  const int32_t y = year - (m <= 2);
-  const int32_t era = (y >= 0 ? y : y - 399) / 400;
-  const int32_t yoe = y - era * 400;
-  const int32_t doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
-  const int32_t doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-  return era * 146097 + doe - 693901;  // 693901: 1900-01-01 is day 0
-}
+int32_t nhl_season_day_number(int32_t year, int32_t month0, int32_t day0) { return nhl::season::DayNumber(year, month0, day0); }
 
 void nhl_season_load(const std::filesystem::path& file) {
   g_own = 0;
@@ -70,19 +55,31 @@ void nhl_season_load(const std::filesystem::path& file) {
   if (g_own) REXLOG_INFO("[season] the season in use is {}-{:02}, {} salary caps", kFirst + g_own, (kFirst + g_own + 1) % 100, g_caps.size());
 }
 
-extern "C" void nhl_season_reset() { nhl_season_k = g_own; }
+// A new league, and the screens before it, take the cap from the defaults sub_82B5FAD8 reads from the table (0x83A15268
+// floor and cap, 0x83BDC294 lowest, 0x83BDC290 rookie). The game fills them at the start and when a league is closed,
+// then still with the closed league's year: another season's career would leave its cap to the next league.
+REX_EXTERN(sub_82B5FAD8);
+void nhl_season_reset(PPCContext& ctx, uint8_t* base) {
+  constexpr uint32_t kDefaults = 0x83A15268, kLowest = 0x83BDC294;
+  const int32_t was_k = nhl_season_k;
+  nhl_season_k = g_own;
+  const uint32_t was = REX_LOAD_U32(kDefaults + 4);
+  if (!was) return;  // the game has not started that far
+  PPCContext call = ctx;
+  call.r1.u64 = ctx.r1.u32 - 0x100;
+  REX_STORE_U32(call.r1.u32, ctx.r1.u32);
+  sub_82B5FAD8(call, base);
+  if (g_own || was_k)
+    REXLOG_INFO("[season] a mode opens: {}-{:02}, salary cap {} to {}, lowest salary {} (the last league's year: {}, cap {})",
+                kFirst + g_own, (kFirst + g_own + 1) % 100, REX_LOAD_U32(kDefaults), REX_LOAD_U32(kDefaults + 4),
+                REX_LOAD_U32(kLowest), kFirst + was_k, was);
+}
 
-// The game mixes both kinds of year here: its data's (2015 on) and the year of a date it already has. The league's
-// date tells them apart: nothing asks for a date more than a year back, and the data's years are k behind.
 extern "C" uint32_t nhl_season_date_year(uint8_t* base, uint32_t year) {
-  const int32_t k = nhl_season_k, y = int32_t(year);
-  if (!k || y < 2010) return year;  // a birthday
-  int32_t now = kFirst + k;
-  if (const uint32_t calendar = REX_LOAD_U32(kCalendar)) {
-    const int32_t today = int32_t(REX_LOAD_U32(calendar + 16));
-    if (IsDay(today)) now = std::max(now, YearOf(today));
-  }
-  return y < now - 1 ? year + k : year;
+  if (!nhl_season_k) return year;
+  const uint32_t calendar = REX_LOAD_U32(kCalendar);
+  const int32_t today = calendar ? int32_t(REX_LOAD_U32(calendar + 16)) : 0;
+  return uint32_t(nhl::season::DateYear(int32_t(year), nhl_season_k, IsDay(today) ? today : 0));
 }
 
 REX_EXTERN(sub_82A22190);
@@ -108,20 +105,17 @@ void nhl_season_league(PPCContext& ctx, uint8_t* base, uint32_t league, bool gm_
     return (call.r3.u32 & 0xFF) ? int32_t(REX_LOAD_U32(out)) : int32_t(missing);
   };
   const int32_t named = gm_connected ? state(kStateSeason, REX_LOAD_U32(league + 4), 0) : 0;
-  const int32_t today = state(kStateToday, 0, 0), year = state(kStateYear, 0, kFirst);
+  const int32_t today = state(kStateToday, 0, 0), year = state(kStateYear, 0, kFirst), phase = state(kStatePhase, 0, 0);
   int32_t k = g_own;
   if (named >= kFirst && named < 2100) {
     k = named - kFirst;
   } else if (IsDay(today)) {
-    // A league from before the season file, or of another season: its date says how far it is from its own count.
-    // The date turns the year in January and the count in summer.
-    const int32_t apart = YearOf(today) - year;
-    k = apart <= 1 ? 0 : (apart == g_own || apart == g_own + 1) ? g_own : apart;
+    k = nhl::season::Offset(today, year, phase);  // whatever season file is installed now
   }
   static int32_t logged_k = -1, logged_year = 0;
   if (k != logged_k || year != logged_year)
-    REXLOG_INFO("[season] the league plays {}-{:02} (state 110: {}, day {}, the game's season {})", kFirst + k,
-                (kFirst + k + 1) % 100, named, today, year);
+    REXLOG_INFO("[season] the league began in {}-{:02} (state 110: {}, day {}, phase {}, the game's season {})", kFirst + k,
+                (kFirst + k + 1) % 100, named, today, phase, year);
   logged_k = k;
   logged_year = year;
   nhl_season_k = k;
@@ -133,9 +127,9 @@ void nhl_season_league(PPCContext& ctx, uint8_t* base, uint32_t league, bool gm_
 namespace {
 bool RealFigure(PPCContext& ctx, uint32_t row, int32_t season) {
   const int32_t year = kFirst + nhl_season_k + std::max(season, 0);
-  if (g_caps.empty() || year < g_caps.front().year) return false;
-  const Cap& c = g_caps[std::min<size_t>(year - g_caps.front().year, g_caps.size() - 1)];
-  const uint32_t value = row == 0 ? c.floor : row == 1 ? c.cap : row == 3 ? c.lowest : row == 4 ? c.rookie : 0;
+  const Cap* c = nhl::season::CapOf(g_caps, year);
+  if (!c) return false;
+  const uint32_t value = row == 0 ? c->floor : row == 1 ? c->cap : row == 3 ? c->lowest : row == 4 ? c->rookie : 0;
   if (value) ctx.r3.u64 = value;
   return true;
 }

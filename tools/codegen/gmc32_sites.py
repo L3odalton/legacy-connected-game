@@ -348,7 +348,7 @@ STAGES["K"] = STAGE_K
 
 # --- The mode switch: an offline league's set-up (its NHL list written in code) turns 32-team mode off. --------
 STAGE_MODE = [
-    before(0x82A731E0, "mflr r12", "nhl_gmc32_series(ctx.r3.u32);",
+    before(0x82A731E0, "mflr r12", "nhl_gmc32_series(ctx, base, ctx.r3.u32);",
            "the front end opens a mode: GM Connected's series (kind 5) and, with the 32-team roster, the offline "
            "modes' have 32 NHL teams"),
     before(0x82B28FB0, "mflr r12", "nhl_gmc32_setup(base, 0x82B28FB0, uint32_t(ctx.lr), ctx.r3.u32);",

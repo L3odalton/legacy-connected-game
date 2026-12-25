@@ -20999,7 +20999,7 @@ extern "C" REX_FUNC(sub_82A731E0) {
 	REX_FUNC_PROLOGUE();
 	uint32_t ea{};
 	// [gmc32] the front end opens a mode: GM Connected's series (kind 5) and, with the 32-team roster, the offline modes' have 32 NHL teams
-	nhl_gmc32_series(ctx.r3.u32);
+	nhl_gmc32_series(ctx, base, ctx.r3.u32);
 	// mflr r12
 	ctx.r12.u64 = ctx.lr;
 	// bl 0x8289d8b4
@@ -62955,7 +62955,7 @@ loc_82B5F544:
 	return;
 }
 
-extern "C" REX_FUNC(sub_82B5F620) {
+extern "C" REX_FUNC(gmc32_sub_82B5F620) {
 	REX_FUNC_PROLOGUE();
 	uint32_t ea{};
 	// mflr r12
@@ -65710,7 +65710,7 @@ loc_82B6AE48:
 	return;
 }
 
-extern "C" REX_FUNC(sub_82B6DF90) {
+extern "C" REX_FUNC(gmc32_sub_82B6DF90) {
 	REX_FUNC_PROLOGUE();
 	uint32_t ea{};
 	// mflr r12

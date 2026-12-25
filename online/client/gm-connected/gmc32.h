@@ -25,7 +25,8 @@ extern "C" void nhl_gmc32_note(uint32_t what, uint32_t a, uint32_t b);
 
 // The front end makes its "series" of kind `kind` (sub_82A731E0): GM Connected's turns the mode on, and so
 // does an offline mode's when the roster has 32 teams.
-extern "C" void nhl_gmc32_series(uint32_t kind);
+struct PPCContext;
+extern "C" void nhl_gmc32_series(PPCContext& ctx, uint8_t* base, uint32_t kind);
 
 // A league is set up (sub_82B28FB0 / sub_82B3DFC8; `lr` its caller, `league` its r3): logged with its teams.
 extern "C" void nhl_gmc32_setup(uint8_t* base, uint32_t function, uint32_t lr, uint32_t league);
