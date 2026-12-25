@@ -1,0 +1,34 @@
+#pragma once
+
+// The volumes of nhl_enhancements.ini: the seven of the game's own Volume Settings screen, and
+// three the game has none for. The file is the one place they are kept: what the launcher or the
+// F1 menu saves there is written into the game's settings whenever the game applies them, and a
+// change in the game's own screen is saved to the file. A key that is not in the file leaves the
+// game's setting as it is.
+
+namespace nhl::volumes {
+
+enum Volume {
+  kCommentary,
+  kMenuMusic,
+  kArenaMusic,
+  kSfx,
+  kCrowd,
+  kAnnouncer,
+  kGoalHorn,
+  kPeriodHorn,   // the game plays it at one level: 10 is that level
+  kGoalSongs,    // the season's (goal_horn.cpp); on top of the arena music
+  kCustomMusic,  // the player's own playlists; on top of the menu or arena music
+  kCount
+};
+inline constexpr int kMax = 10;
+
+const char* Name(Volume v);  // as the game writes it
+int Get(Volume v);           // 0..kMax: the file's, else what counts without it
+void Set(Volume v, int level, bool save);  // live: the game takes it over at its next frontend update
+
+// Linear gain of the PCM handed to the game (user_music.cpp).
+float GoalSongGain();
+float CustomMusicGain();
+
+}  // namespace nhl::volumes

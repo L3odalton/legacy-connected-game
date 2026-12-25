@@ -55,6 +55,7 @@
 #include "shared/frontend/favorite_schedule.h"
 #include "online/client/profile/name_tags.h"
 #include "shared/performance/perf_mode.h"
+#include "shared/media/volumes.h"
 #include "online/client/social/voice.h"
 #include "online/client/match/forfeit.h"
 #include "online/client/match/vote_kick.h"
@@ -232,6 +233,35 @@ void RowEnd() {
 
 // How wide the switch is (rinkside::Toggle), for RowBegin.
 float ToggleWidth() { return std::round(std::round(ImGui::GetFontSize() * 1.5f) * 1.68f); }
+
+// A volume: a slider that applies as it moves and is saved when let go (set: value, save).
+template <class Set>
+void VolumeRow(const char* label, const char* help, const char* id, int value, int max, const char* format, Set set) {
+  char widest[16];
+  std::snprintf(widest, sizeof(widest), format, max);
+  const float value_w = ImGui::CalcTextSize(widest).x + rinkside::Px(10.0f);
+  RowBegin(label, help, rinkside::Px(220.0f) + value_w);
+  ImGui::SetNextItemWidth(rinkside::Px(220.0f));
+  int v = value;
+  // In the menu's look: a pill track and a round red handle.
+  const rinkside::Palette& pal = rinkside::P();
+  ImGui::PushStyleColor(ImGuiCol_FrameBg, pal.ground3);
+  ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, pal.ground3);
+  ImGui::PushStyleColor(ImGuiCol_FrameBgActive, pal.ground3);
+  ImGui::PushStyleColor(ImGuiCol_SliderGrab, pal.red);
+  ImGui::PushStyleColor(ImGuiCol_SliderGrabActive, pal.red);
+  ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, rinkside::Px(20.0f));
+  ImGui::PushStyleVar(ImGuiStyleVar_GrabRounding, rinkside::Px(20.0f));
+  ImGui::PushStyleVar(ImGuiStyleVar_GrabMinSize, rinkside::Px(22.0f));
+  if (ImGui::SliderInt(id, &v, 0, max, "", ImGuiSliderFlags_AlwaysClamp)) set(v, false);
+  if (ImGui::IsItemDeactivatedAfterEdit()) set(v, true);
+  ImGui::PopStyleVar(3);
+  ImGui::PopStyleColor(5);
+  ImGui::SameLine(0, rinkside::Px(10.0f));
+  ImGui::AlignTextToFramePadding();
+  ImGui::Text(format, v);
+  RowEnd();
+}
 
 // The height a person row's buttons line up at (PersonBegin sets it).
 float g_person_buttons_y = 0;
@@ -1331,6 +1361,16 @@ void NhlEnhancementsDialog::DrawGeneralTab() {
     }
     RowEnd();
   }
+
+  // As in the game's own Volume Settings, and what that has no slider for (shared/media/volumes.h).
+  rinkside::Section("Audio");
+  for (int i = 0; i < nhl::volumes::kCount; ++i) {
+    const auto volume = nhl::volumes::Volume(i);
+    ImGui::PushID(i);
+    VolumeRow(nhl::volumes::Name(volume), nullptr, "##volume", nhl::volumes::Get(volume), nhl::volumes::kMax, "%d",
+              [volume](int v, bool save) { nhl::volumes::Set(volume, v, save); });
+    ImGui::PopID();
+  }
 }
 
 // The question before the Very Low preset. True once, when the player confirms; Esc or B cancels.
@@ -2111,35 +2151,10 @@ void NhlEnhancementsDialog::DrawVoiceTab() {
         nhl::voice::SetInputDevice(pick == 0 ? std::string() : mics[size_t(pick - 1)]);
       RowEnd();
     }
-    // Volumes: sliders that apply as they move and are saved when let go.
-    auto volume_row = [](const char* label, const char* help, const char* id, int value, auto set) {
-      const float value_w = ImGui::CalcTextSize("200%").x + rinkside::Px(10.0f);
-      RowBegin(label, help, rinkside::Px(220.0f) + value_w);
-      ImGui::SetNextItemWidth(rinkside::Px(220.0f));
-      int v = value;
-      // In the menu's look: a pill track and a round red handle.
-      const rinkside::Palette& pal = rinkside::P();
-      ImGui::PushStyleColor(ImGuiCol_FrameBg, pal.ground3);
-      ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, pal.ground3);
-      ImGui::PushStyleColor(ImGuiCol_FrameBgActive, pal.ground3);
-      ImGui::PushStyleColor(ImGuiCol_SliderGrab, pal.red);
-      ImGui::PushStyleColor(ImGuiCol_SliderGrabActive, pal.red);
-      ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, rinkside::Px(20.0f));
-      ImGui::PushStyleVar(ImGuiStyleVar_GrabRounding, rinkside::Px(20.0f));
-      ImGui::PushStyleVar(ImGuiStyleVar_GrabMinSize, rinkside::Px(22.0f));
-      if (ImGui::SliderInt(id, &v, 0, 200, "", ImGuiSliderFlags_AlwaysClamp)) set(v, false);
-      if (ImGui::IsItemDeactivatedAfterEdit()) set(v, true);
-      ImGui::PopStyleVar(3);
-      ImGui::PopStyleColor(5);
-      ImGui::SameLine(0, rinkside::Px(10.0f));
-      ImGui::AlignTextToFramePadding();
-      ImGui::Text("%d%%", v);
-      RowEnd();
-    };
-    volume_row("Voice chat volume", "How loud the other players are.", "##voice_vol", nhl::voice::Volume(),
-               [](int v, bool save) { nhl::voice::SetVolume(v, save); });
-    volume_row("Microphone volume", "How loud you are to the others.", "##voice_mic", nhl::voice::MicVolume(),
-               [](int v, bool save) { nhl::voice::SetMicVolume(v, save); });
+    VolumeRow("Voice chat volume", "How loud the other players are.", "##voice_vol", nhl::voice::Volume(), 200, "%d%%",
+              [](int v, bool save) { nhl::voice::SetVolume(v, save); });
+    VolumeRow("Microphone volume", "How loud you are to the others.", "##voice_mic", nhl::voice::MicVolume(), 200, "%d%%",
+              [](int v, bool save) { nhl::voice::SetMicVolume(v, save); });
     RowBegin("Mute microphone", "F7 mutes or unmutes it too.", ToggleWidth());
     bool mic_muted = nhl::voice::MicMuted();
     if (rinkside::Toggle("##voice_mic_mute", &mic_muted)) nhl::voice::SetMicMuted(mic_muted);
