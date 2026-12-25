@@ -199,7 +199,8 @@ Header-only helpers in namespace `nhl`. The file is `nhl_enhancements.ini` next 
 (`SettingsPath()` uses `rex::filesystem::GetExecutableFolder()`), plain `key=value` lines, no sections.
 `LoadSettings()` reads the whole file into a `std::map` (last value wins, strips `\r`); `SaveSetting(key, value)` is a
 read-modify-write of the whole file (other keys preserved; keys written back in sorted order), written to
-`nhl_enhancements.ini.tmp` and renamed over the ini; it skips the save when the file exists but can't be opened (so a
+a temporary file (`nhl_enhancements.ini.<random>.tmp`) and renamed over the ini, one save at a time in the process
+(`tools/tests/test_settings_file.ps1`); it skips the save when the file exists but still can't be opened after 50 ms (so a
 read during the launcher's write can't drop every other key), and strips line breaks from keys and values. Typed readers:
 `LoadInt(key, fallback, lo, hi)` (out of range returns fallback), `LoadBool` (`1` or `true`), `LoadString`,
 `LoadDouble`. Every `Load*` re-reads the file (no cache).
@@ -234,10 +235,10 @@ Used from: `NhllegacyApp::OnPreSetup` (reads at launch), the overlay (writes on 
 | `ffx_effect` | `bilinear` (default) / `cas` / `fsr` / ... | restart | Upscaling (only when SDK has `REX_HAS_FIDELITYFX_SDK`) | Present-time FidelityFX effect. The F1 menu offers `bilinear`, `fsr`, `cas`. |
 | `ffx_cas_sharpness`, `ffx_fsr_sharpness` | double | restart | - | Sharpness cvars `present_cas_additional_sharpness`, `present_fsr_sharpness_reduction`. |
 | `grade_enable`, `grade_exposure`, `grade_contrast`, `grade_saturation`, `grade_brightness`, `grade_temperature`, `grade_tint`, `grade_tonemap` | bool + doubles; identity defaults 0/1/1/0/0/0/0 | copied to `present_grade_*` cvars at launch only if `grade_enable`; sliders set them live | F1 Developer > Color grade | Color grade compute pass (section 7). With the current SDK build the cvars are not consumed, so this has no visible effect. |
-| `volume_commentary`, `volume_menu_music`, `volume_arena_music`, `volume_sfx`, `volume_crowd`, `volume_announcer`, `volume_goal_horn` | 0..10; not in the file: the game's own setting (8, the two music volumes 5, unless changed there) | live (`nhl::volumes::Set`) | F1 General > Audio; the game's Volume Settings; launcher | The game's seven volumes (`shared/media/volumes.cpp`). The file wins at every apply, and a change in the game's screen is saved to it. `NHL_VOLUMES` overrides. |
-| `volume_period_horn` | 0..10, default 10 (the game's level) | live | F1 General > Audio; launcher | The period horn, on top of the SFX volume (measured: silent with SFX at 0). |
-| `volume_goal_songs` | 0..10, default 7 (+12 dB, 2 dB a step, 0 silent) | live | F1 General > Audio; launcher | The season's goal horn files (`goal_horn.cpp`), on top of the arena music. |
-| `usermusic_gain` | dB, default 12 (0..18 in steps of 2, -60 silent) | live | F1 General > Audio; launcher | The player's own playlists, on top of the menu or arena music. Not in the file: `NHL_USERMUSIC_GAIN`. |
+| `volume_commentary`, `volume_menu_music`, `volume_arena_music`, `volume_sfx`, `volume_crowd`, `volume_announcer`, `volume_goal_horn` | 0..10; not in the file: the game's own setting (8, the two music volumes 5, unless changed there) | live from F1 and the game's screen (`nhl::volumes::Set`); from the launcher at the next start | F1 General > Audio; the game's Volume Settings; launcher | The game's seven volumes (`shared/media/volumes.cpp`). The file wins at every apply, and a change in the game's screen is saved to it. `NHL_VOLUMES` overrides. |
+| `volume_period_horn` | 0..10, default 10 (the game's level) | live from F1; from the launcher at the next start | F1 General > Audio; launcher | The period horn, on top of the SFX volume (measured: silent with SFX at 0). |
+| `volume_goal_songs` | 0..10, default 7 (+12 dB, 2 dB a step, 0 silent) | live from F1; from the launcher at the next start | F1 General > Audio; launcher | The season's goal horn files (`goal_horn.cpp`), on top of the arena music. |
+| `usermusic_gain` | dB, default 12 (0..18 in steps of 2, -60 silent) | live from F1; from the launcher at the next start | F1 General > Audio; launcher | The player's own playlists, on top of the menu or arena music. Not in the file: `NHL_USERMUSIC_GAIN`. |
 | `discord_presence` | bool, default on | restart | F1 Profile > Show on Discord | Discord Rich Presence ([game/frontend-and-assets.md](game/frontend-and-assets.md) 7.1). `NHL_DISCORD` overrides. |
 | `show_fps` | bool, default on | live | Counter FPS; F2 | |
 | `show_ping` | bool, default on | live | Counter | Ping line (the server, or the other player in a peer-to-peer match). |

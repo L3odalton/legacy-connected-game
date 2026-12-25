@@ -638,19 +638,24 @@ class NhllegacyApp : public rex::ReXApp {
       nhl::hang::Start();
       nhl::dev::StartWatch(gs->memory()->TranslateVirtual<uint8_t*>(0));
     }
-#if defined(NHL_HAVE_VULKAN_BACKEND)
-    // Text as fine as the picture (1.5x: glyphs at 2x, scaled down). Not before here: the
-    // graphics card may not have got the scale that was asked for.
-    if (std::getenv("NHL_VK_BACKEND")) {
-      nhl::hires_text::SetScale(Render1080pRequested() ? 2 : REXCVAR_GET(draw_resolution_scale_x));
-    }
-#endif
     nhl::fast_boot::Start();
     // Custom Audio from NHL_MUSIC_DIR, and the season's goal horns.
     nhl::user_music::Install(game_data_root() / "_mods" / "goal_horns");
     nhl::discord_presence::Start();  // Discord Rich Presence (off with the setting)
     // Mods' patches on data (offline/mods/mods.h): the image is in guest memory, the game has not started.
     if (auto* memory = runtime()->memory()) nhl::mods::ApplyDataPatches(memory->TranslateVirtual<uint8_t*>(0));
+  }
+
+  // The game's thread is made and not started yet.
+  void OnPostLaunchModule(rex::system::XThread*) override {
+#if defined(NHL_HAVE_VULKAN_BACKEND)
+    // Text as fine as the picture (1.5x: glyphs at 2x, scaled down). Not before here: the graphics
+    // thread writes back the scale the card got, and the SDK has just waited for that thread to
+    // read its stored shaders, which it does after its setup.
+    if (std::getenv("NHL_VK_BACKEND")) {
+      nhl::hires_text::SetScale(Render1080pRequested() ? 2 : REXCVAR_GET(draw_resolution_scale_x));
+    }
+#endif
   }
 
   void OnPostSetup() override {

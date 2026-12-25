@@ -15,6 +15,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstdlib>
+#include <map>
 #include <mutex>
 #include <string>
 
@@ -151,14 +152,16 @@ void AdoptSettings(uint8_t* base) {
   const uint32_t settings = REX_LOAD_U32(kSettingsPointer);
   if (!settings) return;
   Load();
+  std::map<std::string, std::string> changes;
   for (int v = 0; v < kCount; ++v) {
     if (kEntries[v].setting < 0 || g_level[v] != kUnset) continue;
     const int value = REX_LOAD_U8(settings + kSettingBytes + kEntries[v].setting);
     if (value > kMax || value == kEntries[v].fallback) continue;
     g_level[v] = value;
-    nhl::SaveSetting(kEntries[v].key, std::to_string(value));
+    changes[kEntries[v].key] = std::to_string(value);
     REXLOG_INFO("[volumes] {} is {} in the profile", kEntries[v].key, value);
   }
+  if (!changes.empty()) nhl::SaveSettings(changes);  // one write for all of them
 }
 
 // The file's values into the game's settings: sub_829FE078(settings, index, value, keep).
@@ -169,13 +172,13 @@ void WriteSettings(PPCContext& ctx, uint8_t* base) {
   for (int v = 0; v < kCount; ++v) {
     const int index = kEntries[v].setting, level = g_level[v];
     if (index < 0 || level == kUnset || REX_LOAD_U8(settings + kSettingBytes + index) == level) continue;
-    PPCContext call = ctx;
-    call.r3.u64 = settings;
-    call.r4.u64 = uint32_t(index);
-    call.r5.u64 = uint32_t(level);
-    call.r6.u64 = 1;
+    rex::CallFrame call(ctx);  // gives the float mode back, which the game compares with its own copy
+    call.ctx.r3.u64 = settings;
+    call.ctx.r4.u64 = uint32_t(index);
+    call.ctx.r5.u64 = uint32_t(level);
+    call.ctx.r6.u64 = 1;
     t_writing = true;
-    __imp__sub_829FE078(call, base);
+    __imp__sub_829FE078(call.ctx, base);
     t_writing = false;
   }
 }
@@ -185,15 +188,14 @@ void ApplyPeriodHorn(PPCContext& ctx, uint8_t* base, uint32_t mixer) {
   Load();
   const int level = g_level[kPeriodHorn];
   if (level == kUnset) return;
-  PPCContext call = ctx;
-  call.r3.u64 = kPeriodHornVariable;
-  __imp__sub_82D81EB0(call, base);
-  const int tuned = call.r3.s32;
-  call = ctx;
-  call.r3.u64 = mixer;
-  call.r4.u64 = kPeriodHornVariable;
-  call.r5.s64 = tuned * level / kMax;
-  __imp__sub_82D81440(call, base);
+  rex::CallFrame call(ctx);
+  call.ctx.r3.u64 = kPeriodHornVariable;
+  __imp__sub_82D81EB0(call.ctx, base);
+  const int tuned = call.ctx.r3.s32;
+  call.ctx.r3.u64 = mixer;
+  call.ctx.r4.u64 = kPeriodHornVariable;
+  call.ctx.r5.s64 = tuned * level / kMax;
+  __imp__sub_82D81440(call.ctx, base);
 }
 
 }  // namespace
@@ -217,10 +219,8 @@ extern "C" REX_FUNC(sub_82D8B4F0) {
   g_apply = false;
   AdoptSettings(base);
   WriteSettings(ctx, base);
-  const PPCContext entry = ctx;
   __imp__sub_82D8B4F0(ctx, base);
-  PPCContext after = entry;
-  ApplyPeriodHorn(after, base, mixer);
+  ApplyPeriodHorn(ctx, base, mixer);
   // What the game now holds, read back: factors, and the horns' values of 32767.
   REXLOG_INFO(
       "[volumes] applied: commentary {:.2f} menu {:.2f} arena {:.2f} sfx {:.2f} crowd {:.2f} announcer {:.2f} "
@@ -234,10 +234,8 @@ extern "C" REX_FUNC(sub_82D8B4F0) {
 // Sets every sound variable to its tuned value.
 extern "C" REX_FUNC(sub_82D8B290) {
   const uint32_t mixer = ctx.r3.u32;
-  const PPCContext entry = ctx;
   __imp__sub_82D8B290(ctx, base);
-  PPCContext after = entry;
-  ApplyPeriodHorn(after, base, mixer);
+  ApplyPeriodHorn(ctx, base, mixer);
 }
 
 namespace nhl::volumes {
@@ -245,8 +243,8 @@ namespace nhl::volumes {
 void Pump(PPCContext& ctx, uint8_t* base) {
   if (!g_apply.load(std::memory_order_relaxed)) return;
   if (!REX_LOAD_U32(kMixerPointer)) return;  // no sound yet: the game applies them itself
-  PPCContext call = ctx;
-  sub_82D8C9C0(call, base);
+  rex::CallFrame call(ctx);
+  sub_82D8C9C0(call.ctx, base);
 }
 
 }  // namespace nhl::volumes
