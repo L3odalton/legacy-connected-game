@@ -251,6 +251,8 @@ void Start() {
   // The first pictures of a forced kind are right from the start; a pad's kind is known once the
   // window has it.
   g_playstation.store(Setting() == kPlayStation);
+  static constexpr const char *kNames[] = {"automatic", "Xbox", "PlayStation"};
+  REXLOG_INFO("[ps-buttons] button icons: {}", kNames[Setting()]);
   std::thread(Follow).detach();
 }
 

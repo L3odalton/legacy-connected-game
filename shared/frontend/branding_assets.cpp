@@ -1278,8 +1278,10 @@ std::vector<Bytes> MenuTexels(const Bytes &big) {
     if (texture.size() < 96 || Word(texture, 0) != 0x58505232) continue;
     const Layout layout = Describe(texture);
     const size_t size = size_t(layout.pitch) * ((layout.h + 31) & ~31u) * 4;
-    if (layout.format != kArgb || layout.max_level || size > texture.size() - 96)
-      throw std::runtime_error("texture not in one plain 8888 level");
+    if (layout.format != kArgb || layout.max_level || size > texture.size() - 96) {
+      out.emplace_back();  // one that stays as it was
+      continue;
+    }
     out.emplace_back(texture.begin() + 96, texture.begin() + 96 + size);
   }
   return out;

@@ -16,7 +16,7 @@ namespace nhl::dev_pad {
 // X_ERROR code to return to the guest.
 bool GetState(uint32_t user_index, rex::input::X_INPUT_STATE* out, uint32_t* result);
 
-// A pad is scripted, so the real ones do not count; and what kind of pad it stands for ("kind"), with
+// A pad is scripted and no real one plays along, so the real ones do not count; and what kind of pad it stands for ("kind"), with
 // its uses found the way the SDK's drivers find them.
 bool AnyScripted();
 bool GetPadUse(uint32_t user_index, rex::input::PadUse* out);

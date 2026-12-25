@@ -531,7 +531,17 @@ bool Enabled(uint32_t user) {
 
 }  // namespace
 
-bool AnyScripted() { return Enabled(0) || Enabled(1); }
+// The real controller plays along on pad 0 (NHL_DEV_PAD_REAL=1, "real on").
+static bool MergesReal() {
+  static const bool from_env = [] {
+    const char* v = std::getenv("NHL_DEV_PAD_REAL");
+    return v && *v && *v != '0';
+  }();
+  const int set = g_real.load(std::memory_order_relaxed);
+  return set < 0 ? from_env : set != 0;
+}
+
+bool AnyScripted() { return (Enabled(0) || Enabled(1)) && !MergesReal(); }
 
 bool GetPadUse(uint32_t user_index, rex::input::PadUse* out) {
   if (!Enabled(user_index)) return false;
@@ -578,10 +588,6 @@ bool GetState(uint32_t user_index, rex::input::X_INPUT_STATE* out, uint32_t* res
   const Scripted& pad = g_pads[user_index];
   auto* is = static_cast<rex::input::InputSystem*>(
       REX_KERNEL_STATE()->emulator()->input_system());
-  static const bool merge_real = [] {
-    const char* v = std::getenv("NHL_DEV_PAD_REAL");
-    return v && *v && *v != '0';
-  }();
   // With two test copies (NHL_INPUT_FOCUS=1) the real controller reaches only the
   // copy in front, as without the dev pad (shared/input/input_block.cpp).
   static const bool needs_focus = [] {
@@ -597,9 +603,7 @@ bool GetState(uint32_t user_index, rex::input::X_INPUT_STATE* out, uint32_t* res
   }
 #endif
   rex::input::X_INPUT_STATE real{};
-  const int real_override = g_real.load(std::memory_order_relaxed);
-  const bool merge = real_override < 0 ? merge_real : real_override != 0;
-  if (user_index != 0 || !merge || !focused || is->GetState(0, &real) != kXErrorSuccess)
+  if (user_index != 0 || !MergesReal() || !focused || is->GetState(0, &real) != kXErrorSuccess)
     std::memset(&real, 0, sizeof(real));
   std::memset(out, 0, sizeof(*out));
   uint16_t tick_button = pad.tick_button.load();
