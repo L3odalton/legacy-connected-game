@@ -94,7 +94,7 @@ Check 'the log has frame rates' ($text -match '\[nhl-vk-fps\] fps=')
 Check "a picture, $colours colours of 3072 points: $picture" ($colours -gt 50)
 # What each switch leaves in the log when it works.
 $traces = [ordered]@{ 'NHL_DEV_PAD, scripted input' = '\[dev-pad\] mark forbidden'; 'NHL_FPS_CAP' = '\[frame-pacing\] cap 57 '
-                      'NHL_LOG_ASSET_OPENS' = '\[db-open\]'; 'nhllegacy.toml' = 'Loaded config: ' }
+                      'NHL_LOG_ASSET_OPENS' = '\[asset-open\]'; 'nhllegacy.toml' = 'Loaded config: ' }
 foreach ($t in $traces.GetEnumerator()) {
     if ($Dev) { Check "works: $($t.Key)" ($text -match $t.Value) } else { Check "no effect: $($t.Key)" ($text -notmatch $t.Value) }
 }
