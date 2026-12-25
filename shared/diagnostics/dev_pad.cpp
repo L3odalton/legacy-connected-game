@@ -423,6 +423,15 @@ void Run(const std::string& line) {
     nhl::online::TestInvite(kind == "league" ? InviteKind::League : kind == "game" ? InviteKind::LeagueGame
                                                                                    : InviteKind::Friendly,
                             name, seconds, league);
+  } else if (cmd == "VIEWMENU") {  // Menu pressed while View is held: the F1 menu
+    g_pads[t_user].buttons |= 0x0020;
+    Bump();
+    Hold(200);
+    g_pads[t_user].buttons |= 0x0010;
+    Bump();
+    Hold(200);
+    g_pads[t_user].buttons &= uint16_t(~0x0030);
+    Bump();
   } else if (cmd == "picker") {
     nhl::online::OpenInvites();
   } else if (cmd == "LT" || cmd == "RT") {

@@ -767,6 +767,7 @@ bool LeftStickInvites() {
 }
 
 bool HasInviteSession() {
+  if (std::getenv("NHL_ONLINE_FRIENDS")) return true;  // rigs: the picker as in a game's setup
   std::lock_guard lock(g_live_mutex);
   return g_presence_session != 0 && g_sessions.count(g_presence_session) != 0;
 }
