@@ -490,20 +490,22 @@ so that picture stays. The scene's 2x MSAA is a setting of its own.
 
 Presets (`nhl::kGraphicsPresets`, `shared/renderer/core/nhl_settings.h`); the overlay shows Custom for any other mix:
 
-| Key | Default | Low | Very Low |
-|---|---|---|---|
-| `render_1080p`, `supersampling` | 0, 1 | 0, 1 | 0, 1 |
-| `ffx_effect` | bilinear | bilinear | bilinear |
-| `scene_aa` | 1 | 1 | 1 |
-| `shadow_softness` | 0 | 0 | 0 |
-| `anisotropic` | 5 (16x) | 5 (16x) | 5 (16x) |
-| `crowd` | 0 (full) | 0 (full) | 0 (full) |
-| `perf_hide` | 0 | 0 | 70 (ice reflections, glass reflections, particles) |
-| `fps_cap` | -1 (uncapped) | -1 (uncapped; the console cap holds goal scenes and replays at 30) | -1 (uncapped) |
-| `scene_resolution` | 100 | 100 | 75 |
-| `scene_msaa` | 1 | 0 | 0 |
-| `player_models` | 0 (original) | 0 (original) | 1 (simple) |
-| `player_ssao`, `player_self_shadows` | 0 (original) | 1 (off) | 1 (off) |
+| Key | High | Default | Low | Very Low |
+|---|---|---|---|---|
+| `render_1080p`, `supersampling` | 0, 2 (1440p) | 0, 1 | 0, 1 | 0, 1 |
+| `ffx_effect` | bilinear | bilinear | bilinear | bilinear |
+| `scene_aa` | 1 | 1 | 1 | 1 |
+| `shadow_softness` | 0 | 0 | 0 | 0 |
+| `anisotropic` | 5 (16x) | 5 (16x) | 5 (16x) | 5 (16x) |
+| `crowd` | 0 (full) | 0 (full) | 0 (full) | 0 (full) |
+| `perf_hide` | 0 | 0 | 0 | 70 (ice reflections, glass reflections, particles) |
+| `fps_cap` | -1 (uncapped) | -1 (uncapped) | -1 (uncapped; the console cap holds goal scenes and replays at 30) | -1 (uncapped) |
+| `scene_resolution` | 100 (no effect at 1440p) | 100 | 100 | 75 |
+| `scene_msaa` | 1 (no effect at 1440p) | 1 | 0 | 0 |
+| `player_models` | 0 (original) | 0 (original) | 0 (original) | 1 (simple) |
+| `player_ssao`, `player_self_shadows` | 0 (original) | 0 (original) | 1 (off) | 1 (off) |
+
+High is Default with the internal render at 1440p, which needs a restart. Radeon RX 9070 XT: median 416 fps in play.
 
 Low contains only what gained more than the measurement's noise of 3 fps on a Radeon with two compute units, and of that only
 what the picture does not suffer much from. Live matches at 1280x720, median fps in play / in goal scenes and replays:

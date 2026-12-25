@@ -1434,7 +1434,7 @@ void NhlEnhancementsDialog::DrawGraphicsTab() {
   bool reload = false;
   rinkside::Section("Graphics");
   {
-    static const char* const kPresets[] = {"Default", "Low", "Very Low", "Custom"};
+    static const char* const kPresets[] = {"High", "Default", "Low", "Very Low", "Custom"};
     // The rows below (and the launcher) change the settings too: look again every second.
     static int preset = nhl::kPresetCustom;
     static double next_look = 0.0;
