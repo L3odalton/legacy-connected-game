@@ -14,6 +14,7 @@
 #include "imgui_internal.h"
 #include "look.h"
 #include "pages.h"
+#include "plat.h"
 #include "xbox.h"
 
 using namespace look;
@@ -39,8 +40,6 @@ constexpr const char* kDefaults[][2] = { { "fullscreen", "1" }, { "render_scale"
 // The Xbox 360 build: its own file and names (xbox.h); what the file does not say is the build's default.
 // Labels, values and order are those of the game's own menu (rinkside, nhl_overlay.cpp), so each shows what the other saved.
 const Setting kXMode = { "g0", "Display", "display_mode", { "Windowed", "Borderless", "Fullscreen" }, { "0", "1", "2" } };
-const Setting kXRate = { "g2", "Frame rate", "fps_cap", { "Game default (30 / 60)", "60 fps", "120 fps", "144 fps", "165 fps", "240 fps", "Uncapped" },
-                         { "0", "60", "120", "144", "165", "240", "-1" } };
 const Setting kXFilter = { "g6", "Texture filtering", "anisotropic", { "Off", "1x", "2x", "4x", "8x", "16x" }, { "0", "1", "2", "3", "4", "5" } };
 const Setting kXPlayers[] = { { "g25", "Player models", "player_models", { "Original", "Simple", "Detailed" }, { "0", "1", "2" } },
                               { "g26", "Player ambient occlusion", "player_ssao", { "Original", "Off", "On" }, { "0", "1", "2" } },
@@ -104,6 +103,18 @@ int sharpness(const std::string& effect, const std::string& cas, const std::stri
     const double v = effect == "cas" ? atof(cas.c_str()) : 1 - (fsr.empty() ? .2 : atof(fsr.c_str())) / 2;
     return (int)std::lround(std::min(1., std::max(0., v)) * 100);
 }
+
+// The frame rates the game's menu offers (FpsCapChoices and FpsCapName, nhl_settings.h): with the
+// monitor's own where the list has none next to it. The system may say it one too low, 59 for 59.94.
+std::vector<int> frame_rates(int refresh)
+{
+    std::vector<int> all = { 0, 30, 40, 60, 90, 120, 144, 165, 240, -1 };
+    if (refresh < 24 || refresh > 500) return all;
+    for (const int n : all) if (n > 0 && std::abs(n - refresh) <= 1) return all;
+    all.insert(std::find_if(all.begin() + 1, all.end(), [&](int n) { return n < 0 || n > refresh; }), refresh);
+    return all;
+}
+std::string rate_name(int n) { return n == 0 ? "Game default (30 / 60)" : n < 0 ? "Uncapped" : std::to_string(n) + " fps"; }
 
 // Which of the values it is; -1: one that was written by hand.
 int index_of(const Setting& s, const std::string& v)
@@ -230,6 +241,13 @@ void App::draw_graphics(ImVec2 o, ImVec2 size)
     columns_begin();
     const ImVec2 left = at + ImVec2(0, 48 * S);
     if (xbox_game) {
+        // The monitor's rate, looked up again from time to time: the player can change it meanwhile.
+        static int refresh = 0, refresh_of = -1;
+        static double refresh_at = 0;
+        if (const int monitor = atoi(video["monitor"].c_str()); monitor != refresh_of || ImGui::GetTime() > refresh_at + 2) {
+            refresh = plat::refresh_rate(refresh_of = monitor);
+            refresh_at = ImGui::GetTime();
+        }
         int displays = 0;
         SDL_free(SDL_GetDisplays(&displays));
         const bool windowed = video["display_mode"] == "0", monitors = displays > 1 || video["monitor"] != "0", sharpens = video["ffx_effect"] != "bilinear";
@@ -267,7 +285,15 @@ void App::draw_graphics(ImVec2 o, ImVec2 size)
         }
 
         below("Frame rate", 2);
-        choice(kXRate);
+        const std::vector<int> rates = frame_rates(refresh);
+        std::vector<std::string> rate_names;
+        for (const int n : rates) rate_names.push_back(rate_name(n));
+        std::vector<const char*> rate_list;
+        for (const std::string& n : rate_names) rate_list.push_back(n.c_str());
+        const int cap = atoi(video["fps_cap"].c_str());
+        const auto known_rate = std::find(rates.begin(), rates.end(), cap);
+        if (const int n = wide("g2", "Frame rate", rate_name(cap), rate_list, known_rate == rates.end() ? -1 : int(known_rate - rates.begin())); n >= 0)
+            set_video({ { "fps_cap", std::to_string(rates[n]).c_str() } });
         on_off("g3", "V-Sync", "vsync", "1", "0");
 
         below("Display", 1 + windowed + monitors);

@@ -42,6 +42,9 @@ void reveal(const fs::path& file);                 // shows it in the file manag
 bool first(const fs::path& exe);
 bool knocked();
 void raise(int pid);
+// The refresh rate of a monitor, counted as the Xbox 360 build's setting counts them: 0 is the
+// main one, from 1 on the system's list. 0 when it says none.
+int refresh_rate(int monitor);
 // SDL says 0 for every program started without a console window; the system knows better.
 int exit_code(int pid, int sdl);
 bool start(const fs::path& exe, const std::vector<std::string>& args, const fs::path& cwd);

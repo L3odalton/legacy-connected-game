@@ -300,6 +300,24 @@ void raise(int pid)
     }, pid);
 }
 
+int refresh_rate(int monitor)
+{
+    struct Search { int left; std::wstring name; } s = { monitor, {} };
+    if (monitor > 0)
+        EnumDisplayMonitors(nullptr, nullptr, [](HMONITOR m, HDC, LPRECT, LPARAM p) -> BOOL {
+            Search& s = *(Search*)p;
+            if (--s.left) return TRUE;
+            MONITORINFOEXW i = {};
+            i.cbSize = sizeof i;
+            if (GetMonitorInfoW(m, &i)) s.name = i.szDevice;
+            return FALSE;
+        }, (LPARAM)&s);
+    DEVMODEW mode = {};
+    mode.dmSize = sizeof mode;
+    if (!EnumDisplaySettingsExW(s.name.empty() ? nullptr : s.name.c_str(), ENUM_CURRENT_SETTINGS, &mode, 0)) return 0;
+    return mode.dmDisplayFrequency > 1 ? (int)mode.dmDisplayFrequency : 0;     // 0 and 1: the hardware's own, whatever that is
+}
+
 bool start(const fs::path& exe, const std::vector<std::string>& args, const fs::path& cwd)
 {
     std::wstring cmd = L"\"" + exe.wstring() + L"\"";
