@@ -4,6 +4,7 @@
 #include "shared/filesystem/loose_tree_device.h"
 #include "offline/mods/mods.h"
 #include "online/client/gm-connected/gmc32.h"
+#include "online/client/gm-connected/season_year.h"
 
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -560,6 +561,7 @@ bool LooseTreeDevice::Initialize() {
                 g_mods_added);
   // The 32-team roster (tools/content/bagm32_roster.py) marks itself: offline leagues then get 32 NHL teams.
   nhl_gmc32_roster(std::filesystem::is_regular_file(mods_root() / "db" / "teams32.txt", ec));
+  nhl_season_load(mods_root() / "season" / "season.txt");
   return true;
 }
 

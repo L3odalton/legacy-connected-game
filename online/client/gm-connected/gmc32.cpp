@@ -10,6 +10,7 @@
 // NHL_GMC32=1 / 0 forces it (dev).
 
 #include "online/client/gm-connected/gmc32.h"
+#include "online/client/gm-connected/season_year.h"
 #ifndef NHL_OFFLINE_ONLY
 #include "online/client/network/online.h"
 #endif
@@ -88,6 +89,7 @@ extern "C" void nhl_gmc32_note(uint32_t what, uint32_t a, uint32_t b) {
 // *0x83BD9784) when a mode opens; GM Connected's is kind 5. Its NHL competition is written in code
 // (sub_82A1E910), so the mode has to be set before it is made.
 extern "C" void nhl_gmc32_series(uint32_t kind) {
+  nhl_season_reset();
   REXLOG_INFO("[gmc32] series kind {} (roster of 32: {})", kind, g_roster32);
   if (kind == kGmcSeries) {
     nhl_gmc32_offline = 0;
@@ -140,6 +142,7 @@ extern "C" void nhl_gmc32_limit_records(uint8_t* base, uint32_t vector, uint32_t
 REX_EXTERN(__imp__sub_82B1B9D8);
 extern "C" REX_FUNC(sub_82B1B9D8) {
   const uint32_t league = ctx.r3.u32;
+  nhl_season_league(ctx, base, league, nhl_gmc32 && !nhl_gmc32_offline);  // its dates and ages are made from here on
   __imp__sub_82B1B9D8(ctx, base);
   if (nhl_gmc32 && !nhl_gmc32_offline) return;  // GM Connected: the service's teams
   const uint32_t count = REX_LOAD_U32(league + 16), first = count ? REX_LOAD_U32(league + 20) : 1;

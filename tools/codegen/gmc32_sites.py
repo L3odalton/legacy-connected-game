@@ -1081,3 +1081,41 @@ STAGES["performance"] = [
           "  ctx.r5.u64 -= skip * ctx.r11.u64;\n"
           "}", "batch long runs of identical player weight adjustments"),
 ]
+
+# --- Stage SEASON: the league's own years (online/client/gm-connected/season_year.h, documentation/game/season-year.md) -----
+# The data stays on the game's count (its first season is 2015); sub_82E27EC0 makes every date nhl_season_k years later.
+# First the places that show or give out a year of the data, then those that hold a date's year against the data.
+STAGES["season"] = [
+    before(0x82974C90, "mflr r12", "ctx.r3.s64 = ctx.r3.s32 + nhl_season_k;", "an age: the birth year, to a date's year"),
+    after(0x829D0444, "subf r11,r10,r11", "ctx.r11.s64 = ctx.r11.s32 - nhl_season_k;", "an age with its fraction"),
+    after(0x82A7A8D0, "addi r3,r10,2015", "ctx.r3.s64 = ctx.r3.s32 + nhl_season_k;", "GetSeasonYear"),
+    before(0x82AD6328, "lis r11,-32252", "ctx.r3.s64 = ctx.r3.s32 + nhl_season_k;", "GetCurrentSeasonYearRangeForLeague"),
+    before(0x82AB5290, "mr r31,r3", "ctx.r3.s64 = ctx.r3.s32 + nhl_season_k;", "GetSalaryCapYearStrings"),
+    after(0x82AAD4F0, "addi r11,r3,1", "ctx.r11.s64 = ctx.r11.s32 + nhl_season_k;", "GetTeamMatchIDByDate: past the season"),
+    before(0x82AAD510, "cmpw cr6,r30,r3", "ctx.r3.s64 = ctx.r3.s32 + nhl_season_k;", "GetTeamMatchIDByDate: its last year"),
+    before(0x82A9E2E4, "bl 0x83076ea8", "ctx.r5.u64 = nhl_season_shown(ctx.r5.u32);\nctx.r6.u64 = ctx.r5.u32 + 1;",
+           "an award's winners: a season"),
+    before(0x82A9E4A4, "bl 0x83076ea8", "ctx.r5.u64 = nhl_season_shown(ctx.r5.u32);\nctx.r6.u64 = ctx.r5.u32 + 1;",
+           "an award's winners: a season"),
+    before(0x82A7660C, "bl 0x83076ea8", "ctx.r5.u64 = nhl_season_shown(ctx.r5.u32);\nctx.r6.u64 = ctx.r5.u32 + 1;",
+           "an award's winner: his season"),
+    before(0x829DC94C, "bl 0x82659a98", "ctx.r6.u64 = nhl_season_shown(ctx.r6.u32);\nctx.r7.u64 = ctx.r6.u32 + 1;",
+           "a player's statistics: a season"),
+    # Draft picks (year, round, team in one number: sub_82976B18) and a player's own draft.
+    after(0x829712A0, "lwz r31,152(r1)", "ctx.r31.u64 = nhl_season_shown(ctx.r31.u32);", "a draft pick: its year"),
+    after(0x829713E8, "lwz r7,164(r1)", "ctx.r7.u64 = nhl_season_shown(ctx.r7.u32);", "a draft pick, short: its year"),
+    after(0x829CB730, "lwz r11,84(r1)", "ctx.r11.u64 = nhl_season_shown(ctx.r11.u32);", "a draft pick in a list: its year"),
+    after(0x82AA6DE8, "lwz r6,88(r1)", "ctx.r6.u64 = nhl_season_shown(ctx.r6.u32);", "a draft pick in the trade lists: its year"),
+    after(0x82B91970, "lwzx r7,r31,r11", "ctx.r7.u64 = nhl_season_shown(ctx.r7.u32);", "draft picks in a phone call: their year"),
+    after(0x82976484, "lhz r27,108(r3)", "ctx.r27.u64 = nhl_season_draft_year(ctx.r27.u32, REX_LOAD_U16(ctx.r3.u32 + 90));",
+          "a player's draft in a sentence"),
+    after(0x829E3888, "lhz r5,112(r31)", "ctx.r5.u64 = nhl_season_draft_year(ctx.r5.u32, REX_LOAD_U16(ctx.r31.u32 + 94));",
+          "a player's draft year"),
+    # A date's year held against the data's.
+    after(0x829CF24C, "lwz r5,84(r1)", "ctx.r5.s64 = ctx.r5.s32 - nhl_season_k;", "a player's statistics: this season's"),
+    before(0x82B1E3BC, "addi r11,r3,2015", "ctx.r29.s64 = ctx.r29.s32 - nhl_season_k;", "a day's events: the season's first year"),
+    after(0x82B1EA64, "lwz r11,84(r1)", "ctx.r11.s64 = ctx.r11.s32 - nhl_season_k;", "a calendar's rotation of opponents"),
+    after(0x82B3C664, "lwz r11,92(r1)", "ctx.r11.s64 = ctx.r11.s32 - nhl_season_k;", "the first season's calendar"),
+    after(0x82B44F28, "lwz r11,104(r1)", "ctx.r11.s64 = ctx.r11.s32 - nhl_season_k;", "a simulated game: the season's tables"),
+    after(0x82BAD280, "lwz r4,80(r1)", "ctx.r4.s64 = ctx.r4.s32 - nhl_season_k;", "a new league's first season"),
+]

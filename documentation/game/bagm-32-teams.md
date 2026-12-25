@@ -199,8 +199,8 @@ showed Anaheim and Montreal, and the game crashed on the way to the ice (`sub_82
 - Careers made before Stage Y keep their keys: one whose Vancouver / Victoria players wrapped onto Anaheim loads
   with the 40-player guard, but "Play Next Game" stays greyed (a player's save: Ottawa 67's, Memorial Cup, May 2015).
 - No All-Star game in a 32-team league: its teams would come from Seattle's and Vegas's slots.
-- The salary cap stays the game's (Puck Peak's stage X sets the real 2026-27 cap for real-dollar contracts; this
-  roster's contracts are on the game's scale). The years shown stay 2015-16 (as in GM Connected).
+- The years shown and the salary cap follow the season file when one is installed ([season-year](season-year.md)). This
+  roster alone has none: 2015-16, the game's cap, contracts on the game's scale.
 - Team Select, before a league is made, shows Seattle's and Vegas's AHL affiliate as "Free Agents": the roster's
   affiliate field cannot hold 234 / 235. In the league they have Coachella Valley and Henderson.
 - Saved rosters (Roster Management saves) made before changed layout (the calendar rows and the rights field):

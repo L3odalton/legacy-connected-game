@@ -24,6 +24,7 @@
 #include <rex/system/function_dispatcher.h>
 #include <rex/types.h>
 
+#include "online/client/gm-connected/season_year.h"
 #include "generated/default/nhllegacy_init.h"
 #include "online/client/gm-connected/gmc32.h"
 #include "online/client/gm-connected/gmc_perf.h"
@@ -231,20 +232,9 @@ void GmcTraceAdvance(uint8_t* base, uint32_t info, bool after);  // gmc_trace.cp
 namespace {
 constexpr uint32_t kCalendar = 0x83BDC000;  // the league calendar (sub_82AF8BF0)
 constexpr uint32_t kToday = 16;
-// The day a new GM Connected league begins (online/matchserver/gmconnected.py: its state 0, 2015-09-26).
-constexpr uint32_t kLeagueStart = 42271;
-
-// Days from 1900-01-01 (the game's day numbers: 2015-09-11 is 42256) to a date.
-int32_t DayNumber(int32_t year, int32_t month0, int32_t day0) {
-  // days_from_civil (Howard Hinnant), 1900-01-01 = 0.
-  const int32_t m = month0 + 1, d = day0 + 1;
-  const int32_t y = year - (m <= 2);
-  const int32_t era = (y >= 0 ? y : y - 399) / 400;
-  const int32_t yoe = y - era * 400;
-  const int32_t doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
-  const int32_t doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-  return era * 146097 + doe - 693901;  // 693901: 1900-01-01 is day 0
-}
+// The day a new GM Connected league begins: September 26 of its first autumn (online/matchserver/gmconnected.py: its
+// state 0, 2015-09-26).
+uint32_t LeagueStart() { return uint32_t(nhl_season_day_number(2015 + nhl_season_k, 8, 25)); }
 }  // namespace
 
 // A new league's date until its first advance (see sub_831D0FF8): a guess, which that advance
@@ -259,7 +249,7 @@ extern "C" REX_FUNC(sub_831746E0) {
     const int32_t year = int32_t(REX_LOAD_U32(info + 84)), month = int32_t(REX_LOAD_U32(info + 80)),
                   day = int32_t(REX_LOAD_U32(info + 76));
     if (year > 1900 && month >= 0 && month < 12 && day >= 0 && day < 31) {
-      const int32_t today = DayNumber(year, month, day);
+      const int32_t today = nhl_season_day_number(int32_t(nhl_season_date_year(base, uint32_t(year))), month, day);
       REX_STORE_U32(calendar + kToday, uint32_t(today));
       REXLOG_INFO("[gmc] advance: the new league's date set to {} ({}-{}-{})", today, year, month + 1, day + 1);
     }
@@ -361,6 +351,7 @@ extern "C" REX_FUNC(sub_82A5C4D0) {
 REX_EXTERN(__imp__sub_82E27EC0);
 extern "C" REX_FUNC(sub_82E27EC0) {
   const uint32_t out = ctx.r3.u32, lr = uint32_t(ctx.lr);
+  ctx.r4.u64 = nhl_season_date_year(base, ctx.r4.u32);  // the season's calendar (season_year.cpp)
   __imp__sub_82E27EC0(ctx, base);
   if (lr != 0x83175874) return;
   const uint32_t calendar = REX_LOAD_U32(kCalendar);
@@ -398,9 +389,9 @@ REX_EXTERN(__imp__sub_831D0FF8);
 extern "C" REX_FUNC(sub_831D0FF8) {
   if (const uint32_t calendar = REX_LOAD_U32(kCalendar);
       calendar && int32_t(REX_LOAD_U32(calendar + kToday)) == -1) {
-    REX_STORE_U32(calendar + kToday, kLeagueStart);
-    g_guessed_today = kLeagueStart;
-    REXLOG_INFO("[gmc] the new league has no date yet: day {} until its first advance", kLeagueStart);
+    g_guessed_today = LeagueStart();
+    REX_STORE_U32(calendar + kToday, g_guessed_today);
+    REXLOG_INFO("[gmc] the new league has no date yet: day {} until its first advance", g_guessed_today);
   }
   __imp__sub_831D0FF8(ctx, base);
 }

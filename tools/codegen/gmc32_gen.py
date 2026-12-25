@@ -142,6 +142,7 @@ def main():
             "",
             '#include "generated/default/nhllegacy_init.h"',
             '#include "online/client/gm-connected/gmc32.h"',
+            '#include "online/client/gm-connected/season_year.h"',
             '#include "online/client/gm-connected/gmc_perf.h"',
             '#include "offline/mods/mods.h"',
             "",

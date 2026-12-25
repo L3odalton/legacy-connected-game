@@ -935,7 +935,7 @@ are unchanged.
 | Function | What it is | What the hook changes |
 |---|---|---|
 | `sub_831746E0` (r3, r4 = league info; period start day/month/year at info +76/+80/+84) | one league advance: plays the league from its date (calendar `*0x83BDC000`, u32 +16) to the end of the period, fails unless the date then equals the next period's start. Calls `gmc32_sub_831746E0` | when the date is -1 (new league) or equals the guessed date (`g_guessed_today`), sets it from the info's period start (`DayNumber`) so the first advance no longer fails and restores; calls `GmcTraceAdvance` before/after |
-| `sub_82E27EC0` (out, year, month, day) | makes a day number; the call at `0x83175870` (return address `lr == 0x83175874`, the only case the hook acts on) is the advance's "period start" compare | after the original, writes the league's current date into `out` so the end-of-advance check holds (the server's date/period are authoritative) |
+| `sub_82E27EC0` (out, year, month, day) | makes a day number; the call at `0x83175870` (return address `lr == 0x83175874`, the only case the hook acts on) is the advance's "period start" compare | after the original, writes the league's current date into `out` so the end-of-advance check holds (the server's date/period are authoritative). Before it, the year moves to the league's real season ([season-year](../game/season-year.md)) |
 | `sub_831D0FF8` (a player read from a league reply) | per-player reader | if the league has no date (-1), sets it to `kLeagueStart` = 42271 (2015-09-26) and `g_guessed_today`, so ages are not in the millions before the first advance |
 | `sub_82B1FAC8` (player record, mode) | works out a player's overall from the first rating set (+130) and position/style weights (`sub_82A66610`, `sub_82A66948`) | if it returns 0 and the record's +130 byte is 1..63, keeps the league's sent overall |
 | `sub_82A57778` (weights, count, total) -> index | simulation weighted pick | total <= 0: no draw (returns 0); index kept below `count`; after 32 identical results in a row picks the next candidate (fixes an endless puck-carrier pick, `sub_82989A78`, and a divide by zero in `sub_82A57670`) |
@@ -1085,8 +1085,8 @@ and the warning from `GmcLogFailureCallback` run independently. Log prefix `[gmc
 
 See the [client source map](../../online/client/README.md) for the related roster and invite handlers. GM Connected specifics: `IsLeagueService(sockaddr)`
 (port 80 and the configured server IP), `LeagueTarget` (in the `NetDll_connect` hook: a port-80 connect to loopback
-or to no address goes to the configured server instead, because the game's DirtySock remap to the XLSP site could be
-lost after timed-out requests; the game's sockaddr is restored after the call),
+or to no address goes to the configured server instead, also when that server is a loopback address itself (the
+helper's), because the game's DirtySock remap to the XLSP site could be lost after timed-out requests or a game; the game's sockaddr is restored after the call),
 `LeagueHeaders()` adds `X-RinkSide-Xuid: <xuid>`, `X-RinkSide-Gmc: 32` and, if the environment variable
 `NHL_ONLINE_TICKET` is set, `X-RinkSide-Ticket`. The `NetDll_send` hook splices them after the request line of every
 request on a league socket (`g_league_sockets`, `IsRequestStart`: a first line `GET|POST|PUT|DELETE|HEAD /... HTTP/1.x`)
