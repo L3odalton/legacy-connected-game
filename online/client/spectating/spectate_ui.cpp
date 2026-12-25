@@ -22,6 +22,7 @@
 #include "online/client/profile/account.h"
 #include "online/client/spectating/observer.h"
 #include "online/client/spectating/spectate_ui_assets.h"
+#include "shared/input/ps_buttons.h"
 
 namespace nhl::spectate_ui {
 namespace {
@@ -252,7 +253,7 @@ bool JoinCardNow(JoinCard* out) {
     switch (seats.state) {
       case V::kAsked:
         out->title = "Asking for " + seat(seats.asked) + "...";
-        out->lines = {"BACK  Cancel"};
+        out->lines = {nhl::ps_buttons::Words("BACK  Cancel")};
         break;
       // The same words for both: which joiner Blaze has announced is nothing to a player.
       case V::kHeld:
@@ -262,7 +263,7 @@ bool JoinCardNow(JoinCard* out) {
         break;
       case V::kRefused:
         out->title = "That position is no longer open";
-        out->lines = {"BACK  Choose another"};
+        out->lines = {nhl::ps_buttons::Words("BACK  Choose another")};
         break;
       case V::kNone:
         if (seats.full && joining) {

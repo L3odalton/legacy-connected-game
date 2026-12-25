@@ -14,6 +14,7 @@
 #include "shared/app/language.h"
 #include "offline/rosters/roster_upgrade.h"
 #include "shared/diagnostics/dev_pad.h"
+#include "shared/input/ps_buttons.h"
 #include "shared/diagnostics/crash_report.h"
 #include "shared/diagnostics/hang_watchdog.h"
 #include "shared/diagnostics/dev_watch.h"
@@ -651,6 +652,7 @@ class NhllegacyApp : public rex::ReXApp {
       nhl::hang::Start();
       nhl::dev::StartWatch(gs->memory()->TranslateVirtual<uint8_t*>(0));
     }
+    nhl::ps_buttons::Start();
     nhl::fast_boot::Start();
     // Custom Audio from NHL_MUSIC_DIR, and the season's goal horns.
     nhl::user_music::Install(game_data_root() / "_mods" / "goal_horns");

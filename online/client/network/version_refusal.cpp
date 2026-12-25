@@ -28,6 +28,8 @@
 #include <chrono>
 #include <cstring>
 #include <iterator>
+#include <string>
+#include <unordered_map>
 #include <utility>
 
 #include <rex/hook.h>
@@ -38,6 +40,7 @@
 #include "generated/default/nhllegacy_init.h"
 #include "online/client/network/rs_texts.h"
 #include "online/client/spectating/midjoin.h"
+#include "shared/input/ps_buttons.h"
 
 namespace {
 
@@ -174,19 +177,39 @@ extern "C" REX_FUNC(sub_826EF6F8) {
   __imp__sub_826EF6F8(ctx, base);
 }
 
+// Guest copy of a line with a PlayStation pad's button names, made once; 0 when it names none.
+uint32_t PlayStationWordsVa(uint8_t *base, uint32_t at) {  // front end thread
+  static std::unordered_map<std::string, uint32_t> made;
+  std::string line;
+  while (const char c = char(REX_LOAD_U8(at + uint32_t(line.size())))) line += c;
+  const auto [it, fresh] = made.try_emplace(line, 0);
+  if (fresh) {
+    const std::string words = nhl::ps_buttons::PlayStationWords(line);
+    if (words != line) it->second = GuestText(words.c_str(), words.size() + 1);
+  }
+  return it->second;
+}
+
 // The looked-up text (r3 = its string; +0 the characters) to the scripts: the English text when
-// the localizer found nothing (empty, or the key itself).
+// the localizer found nothing (empty, or the key itself). The lines that name buttons (RS_SPEC_LEGEND,
+// RS_LEGEND_<n>) name those of the pad in use; the scripts look them up again every second.
 extern "C" REX_FUNC(sub_826EAF48) {
   const uint32_t string = ctx.r3.u32;
   const uint32_t text = g_text >= 0 ? REX_LOAD_U32(string) : 0;
-  if (!text || (REX_LOAD_U8(text) && !GuestEquals(base, text, nhl::online::kRsTexts[g_text].key)) || !EnglishVa(g_text)) {
+  uint32_t shown = text;
+  if (text && (!REX_LOAD_U8(text) || GuestEquals(base, text, nhl::online::kRsTexts[g_text].key)) && EnglishVa(g_text)) {
+    static bool said[std::size(nhl::online::kRsTexts)] = {};
+    if (!std::exchange(said[g_text], true))
+      REXLOG_INFO("[texts] {} is not in this install's text files: English", nhl::online::kRsTexts[g_text].key);
+    shown = EnglishVa(g_text);
+  }
+  if (text && nhl::ps_buttons::PlayStationPad() && std::strstr(nhl::online::kRsTexts[g_text].key, "_LEGEND"))
+    if (const uint32_t words = PlayStationWordsVa(base, shown)) shown = words;
+  if (shown == text) {
     __imp__sub_826EAF48(ctx, base);
     return;
   }
-  static bool said[std::size(nhl::online::kRsTexts)] = {};
-  if (!std::exchange(said[g_text], true))
-    REXLOG_INFO("[texts] {} is not in this install's text files: English", nhl::online::kRsTexts[g_text].key);
-  REX_STORE_U32(string, EnglishVa(g_text));
+  REX_STORE_U32(string, shown);
   __imp__sub_826EAF48(ctx, base);
   REX_STORE_U32(string, text);  // the string frees its own buffer later
 }

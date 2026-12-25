@@ -34,6 +34,9 @@
 //                       NHL_DEV_PAD_REAL=1 does from the start: a rig hands a person the
 //                       copy in front (NHL_INPUT_FOCUS=1) for what a script cannot play,
 //                       such as a shootout that would otherwise never end
+//   kind xbox | playstation | other | none
+//                       from now on this pad is a newly plugged in one of that kind, or is unplugged
+//                       (for the button icons only: shared/input/ps_buttons.cpp). Xbox at the start
 // NHL_DEV_PAD2=<command file> is the same for pad 1 (a second controller on this PC; never merged
 // with a real one).
 // Unset = pass-through.
@@ -96,6 +99,9 @@ struct Scripted {
   std::atomic<uint32_t> tick_from{0}, tick_to{0};
 };
 Scripted g_pads[2];
+// What the drivers keep for a real pad (rex/input/pad_use.h).
+std::mutex g_use_mutex;
+rex::input::PadUseTracker g_uses[2];
 thread_local uint32_t t_user = 0;  // the pad this worker thread plays
 // "real on|off": -1 = NHL_DEV_PAD_REAL decides, else 0 / 1.
 std::atomic<int> g_real{-1};
@@ -432,6 +438,14 @@ void Run(const std::string& line) {
     Hold(200);
     g_pads[t_user].buttons &= uint16_t(~0x0030);
     Bump();
+  } else if (cmd == "kind") {
+    using rex::input::PadKind;
+    std::string kind;
+    in >> kind;
+    std::lock_guard<std::mutex> lock(g_use_mutex);
+    if (kind == "none") g_uses[t_user] = {};
+    else g_uses[t_user].Connect(kind == "playstation" ? PadKind::kPlayStation : kind == "xbox" ? PadKind::kXbox : PadKind::kUnknown, 0, 0);
+    REXLOG_INFO("[dev-pad] pad {} is now: {}", t_user, kind);
   } else if (cmd == "picker") {
     nhl::online::OpenInvites();
   } else if (cmd == "LT" || cmd == "RT") {
@@ -504,6 +518,10 @@ void Worker(uint32_t user) {
 bool Enabled(uint32_t user) {
   static const auto start = [](uint32_t u) {
     if (CommandFile(u).empty()) return false;
+    {
+      std::lock_guard<std::mutex> lock(g_use_mutex);
+      g_uses[u].Connect(rex::input::PadKind::kXbox, 0, 0);
+    }
     std::thread(Worker, u).detach();
     return true;
   };
@@ -512,6 +530,15 @@ bool Enabled(uint32_t user) {
 }
 
 }  // namespace
+
+bool AnyScripted() { return Enabled(0) || Enabled(1); }
+
+bool GetPadUse(uint32_t user_index, rex::input::PadUse* out) {
+  if (!Enabled(user_index)) return false;
+  std::lock_guard<std::mutex> lock(g_use_mutex);
+  *out = g_uses[user_index].use;
+  return out->connected;
+}
 
 bool Connected(uint32_t user_index) { return user_index == 1 && Enabled(1); }
 
@@ -593,6 +620,10 @@ bool GetState(uint32_t user_index, rex::input::X_INPUT_STATE* out, uint32_t* res
   out->gamepad.thumb_ly = axis(real.gamepad.thumb_ly, pad.ly.load());
   out->gamepad.thumb_rx = axis(real.gamepad.thumb_rx, pad.rx.load());
   out->gamepad.thumb_ry = axis(real.gamepad.thumb_ry, pad.ry.load());
+  {
+    std::lock_guard<std::mutex> lock(g_use_mutex);
+    if (g_uses[user_index].use.connected) g_uses[user_index].Update(out->gamepad);
+  }
   *result = kXErrorSuccess;
   return true;
 }
