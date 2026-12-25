@@ -4,6 +4,7 @@
 #include <cstring>
 #include <fstream>
 #include <iterator>
+#include <set>
 #include <sstream>
 #include <functional>
 #include <thread>
@@ -180,20 +181,63 @@ std::string text_of(const fs::path& p)
     std::ifstream f(p, std::ios::binary);
     return std::string(std::istreambuf_iterator<char>(f), {});
 }
+
+// A folder whose files go over the game.
+struct Layer {
+    fs::path root;
+    const char* only = "";      // of a mod: this folder in it
+};
+
+std::vector<fs::path> files_of(const Layer& l)
+{
+    std::vector<fs::path> out;
+    std::error_code ec;
+    for (fs::recursive_directory_iterator it(l.root / l.only, ec), end; !ec && it != end; it.increment(ec))
+        if (it->is_regular_file(ec) && it->path() != l.root / "season.id") out.push_back(it->path());
+    return out;
+}
 }  // namespace
+
+std::vector<std::string> parts_on(const fs::path& dir, bool online)
+{
+    if (!online && active_roster(dir.wstring()) != kServerRoster) return {};
+    std::set<std::string> on;
+    std::istringstream in(text_of(parts(dir) / "server.txt"));
+    for (std::string l; std::getline(in, l);) on.insert(l);
+    if (!online) on.insert("season");
+    std::vector<std::string> out;
+    for (const char* p : { "season", "goal_horns", "scoreboard" })
+        if (on.count(p)) out.push_back(p);
+    return out;
+}
 
 std::string prepare(const fs::path& dir, bool online, std::ostream& log)
 {
     std::error_code ec;
     const fs::path mods = game(dir) / "_mods", list = mods / "lc-files.txt";
     const std::string roster = online ? std::string(kServerRoster) : active_roster(dir.wstring());
-    // What goes over the game: the season (online, and offline with the server's roster), then
-    // the soundtrack with the player's songs.
-    std::vector<fs::path> from;
-    if (roster == kServerRoster) from.push_back(season(dir));
-    from.push_back(dir / "xbox" / "trax");
-    std::string key = "1";
-    for (const fs::path& f : from) key += "|" + plat::utf8(f) + "=" + text_of(f / "season.id");
+    // The mods that are on, the last one wins a file. Online none is: the game plays online only
+    // without mods. Of the mods that bring a roster only the chosen one.
+    std::vector<std::string> on;
+    if (!online)
+        for (const ModInfo& m : list_mods(dir.wstring()))
+            if (m.enabled && (!m.roster || m.name == roster)) on.insert(on.begin(), m.name);
+
+    std::string key = "2";
+    std::vector<Layer> from;
+    for (const std::string& p : parts_on(dir, online)) {
+        from.push_back({ parts(dir) / p });
+        key += "|" + p + "=" + text_of(parts(dir) / p / "season.id");
+    }
+    // The game takes a mod's files from its own folder, but these two only from here.
+    for (const std::string& n : on)
+        for (const char* d : { "season", "goal_horns" }) {
+            const Layer l = { xbox_mod_content(game(dir) / "mods" / fs::u8path(n)), d };
+            for (const fs::path& f : files_of(l))
+                key += "|" + plat::utf8(f) + "=" + std::to_string(fs::file_size(f, ec)) + "," + std::to_string(fs::last_write_time(f, ec).time_since_epoch().count());
+            from.push_back(l);
+        }
+    from.push_back({ dir / "xbox" / "trax" });
     key += "|" + text_of(dir / "data" / "trax_cache" / "built.txt");
     key = std::to_string(std::hash<std::string>{}(key));
 
@@ -205,30 +249,32 @@ std::string prepare(const fs::path& dir, bool online, std::ostream& log)
         while (std::getline(in, line)) if (!line.empty()) laid.push_back(line);
         if (have != key || laid.empty()) {
             for (const std::string& rel : laid) fs::remove(mods / fs::u8path(rel), ec);
+            std::map<std::string, fs::path> files;      // by its place; the last layer wins
+            for (const Layer& l : from)
+                for (const fs::path& f : files_of(l)) files[plat::utf8(f.lexically_relative(l.root))] = f;
             laid.clear();
-            for (const fs::path& root : from)
-                for (fs::recursive_directory_iterator it(root, ec), end; !ec && it != end; it.increment(ec)) {
-                    if (!it->is_regular_file(ec) || it->path().filename() == "season.id") continue;
-                    const fs::path rel = it->path().lexically_relative(root), to = mods / rel;
-                    fs::create_directories(to.parent_path(), ec);
-                    fs::remove(to, ec);
-                    fs::create_hard_link(it->path(), to, ec);       // the same drive: no second copy
-                    if (ec) fs::copy_file(it->path(), to, fs::copy_options::overwrite_existing, ec);
-                    if (ec) return "cannot write " + plat::utf8(to);
-                    laid.push_back(plat::utf8(rel));
-                }
-            std::ofstream out(list, std::ios::binary | std::ios::trunc);
-            out << key << "\n";
-            for (const std::string& rel : laid) out << rel << "\n";
-            if (!out) return "cannot write " + plat::utf8(list);
+            for (const auto& [rel, f] : files) laid.push_back(rel);
+            fs::create_directories(mods, ec);
+            auto note = [&](const std::string& first) {
+                std::ofstream out(list, std::ios::binary | std::ios::trunc);
+                out << first << "\n";
+                for (const std::string& rel : laid) out << rel << "\n";
+                out.close();
+                return !out.fail();
+            };
+            // Listed before they are there: one that is broken off leaves nothing behind.
+            if (!note("unfinished")) return "cannot write " + plat::utf8(list);
+            for (const auto& [rel, f] : files) {
+                const fs::path to = mods / fs::u8path(rel);
+                fs::create_directories(to.parent_path(), ec);
+                fs::remove(to, ec);
+                fs::create_hard_link(f, to, ec);       // the same drive: no second copy
+                if (ec) fs::copy_file(f, to, fs::copy_options::overwrite_existing, ec);
+                if (ec) return "cannot write " + plat::utf8(to);
+            }
+            if (!note(key)) return "cannot write " + plat::utf8(list);
         }
     }
-    // The game's own list of mods that are on; its last line wins a file. Online none is: the
-    // game plays online only without mods. Of the mods that bring a roster only the chosen one.
-    std::vector<std::string> on;
-    if (!online)
-        for (const ModInfo& m : list_mods(dir.wstring()))
-            if (m.enabled && (!m.roster || m.name == roster)) on.insert(on.begin(), m.name);
     fs::create_directories(game(dir) / "mods", ec);
     {
         std::ofstream out(game(dir) / "mods" / "enabled.txt", std::ios::binary | std::ios::trunc);
@@ -236,7 +282,9 @@ std::string prepare(const fs::path& dir, bool online, std::ostream& log)
         for (const std::string& n : on) out << n << "\n";
         if (!out) return "cannot write the list of mods";
     }
-    log << (online ? "online: " : "offline: ") << laid.size() << " files over the game, " << on.size() << " mods\n";
+    log << (online ? "online: " : "offline: ");
+    for (const std::string& p : parts_on(dir, online)) log << p << ", ";
+    log << laid.size() << " files over the game, " << on.size() << " mods\n";
     return "";
 }
 }  // namespace xbox

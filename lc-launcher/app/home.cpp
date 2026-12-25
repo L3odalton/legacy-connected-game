@@ -1,6 +1,6 @@
 // The start page, the sign-in and everything between the Play button and the game: the
 // account (lcconnect status, link, claim, signout), the launcher's own update (lcconnect
-// launcher), the season the server plays (lcconnect season) and the connection the game runs over (lcconnect itself).
+// launcher), the season the server plays (lcconnect season, parts) and the connection the game runs over (lcconnect itself).
 #include <SDL3/SDL.h>
 
 #include <algorithm>
@@ -387,15 +387,31 @@ void App::update_over()
 
 // ---- the season ------------------------------------------------------------------
 
-// The helper's season command: the Xbox 360 build gets the season in its own form and folder.
+// The helper's season command; the Xbox 360 build gets what the server has in its own form and in parts.
 std::vector<std::string> App::season_args(bool load)
 {
-    std::vector<std::string> a = { "season" };
+    const bool x360 = xbox::installed(dir);
+    std::vector<std::string> a = { x360 ? "parts" : "season" };
     if (load) a.push_back("-load");
     a.insert(a.end(), { "-watch-stdin", "-server", server });
-    if (xbox::installed(dir)) a.insert(a.end(), { "-build", "xbox", "-dir", plat::utf8(xbox::season(dir)) });
-    else a.insert(a.end(), { "-dir", plat::utf8(dir / "data" / "season") });
+    a.insert(a.end(), { "-dir", plat::utf8(x360 ? xbox::parts(dir) : dir / "data" / "season") });
     return a;
+}
+
+void App::take_content(const std::string& line)
+{
+    content = field_of(line, "parts");
+    if (content.empty()) content = "season";
+}
+
+// What is loaded, as the page names it: "season 2026-27", "goal horns, scoreboard".
+std::string App::content_name() const
+{
+    std::string out;
+    std::istringstream in(content);
+    for (std::string p; std::getline(in, p, ',');)
+        out += (out.empty() ? "" : ", ") + (p == "season" ? "season " + season_name(year) : p == "goal_horns" ? "goal horns" : p);
+    return out;
 }
 
 // Is the server's season here? The player loads another one with the big button.
@@ -404,6 +420,11 @@ void App::look_season()
     if (season.on()) return;
     problem.clear();
     season_reply.clear();
+    // Before there were parts the whole content was one folder; what is in it need not be loaded again.
+    if (std::error_code ec; fs::exists(dir / "xbox" / "season", ec) && !fs::exists(xbox::parts(dir), ec)) {
+        fs::create_directories(xbox::parts(dir), ec);
+        fs::rename(dir / "xbox" / "season", xbox::parts(dir) / "season", ec);
+    }
     if (!helper(season, season_args(false), "season.log")) season_done();
 }
 
@@ -426,6 +447,7 @@ void App::season_done()
     if (field_of(season_reply, "linked") == "true" && field_of(season_reply, "error").empty()) {
         link = Link::In;
         year = atoi(field_of(season_reply, "year").c_str());
+        take_content(season_reply);
         season_there = field_of(season_reply, "update") == "true";
         season_size = atof(field_of(season_reply, "size").c_str());
         if (season_there) return;
@@ -581,7 +603,7 @@ void App::poll_home()
     while (season.line(l)) {
         if (l.empty()) continue;
         season_reply = l;
-        if (const std::string d = field_of(l, "done"); !d.empty()) { load = atof(d.c_str()); year = atoi(field_of(l, "year").c_str()); }
+        if (const std::string d = field_of(l, "done"); !d.empty()) { load = atof(d.c_str()); year = atoi(field_of(l, "year").c_str()); take_content(l); }
     }
     if (season.ended(code)) season_done();
     while (newer.line(l)) {
@@ -783,13 +805,13 @@ void App::draw_play(ImVec2 o, ImVec2 size)
     bool bad = true;
     const double done = !updating ? load : placing ? kLoadShare + (1 - kLoadShare) * program_frac * busy() : update_load * kLoadShare;
     if (updating) { say = "Updating, " + std::to_string((int)(done * 100)) + "%"; bad = false; }
-    else if (loading) { say = "Downloading season " + season_name(year) + ", " + std::to_string((int)(load * 100)) + "%"; bad = false; }
+    else if (loading) { say = "Downloading " + content_name() + ", " + std::to_string((int)(load * 100)) + "%"; bad = false; }
     else if (old) say = "This launcher is out of date. Download the new one.";
     else if (lost) say = std::string(kServer) + " is not reachable.";
     else if (!problem.empty()) say = problem;
     else if (crashed) say = "The game crashed.";
     else if (offer) { say = "Version " + newer_version + " is available."; bad = false; }
-    else if (fetch) { say = "Season " + season_name(year) + ", " + megabytes(season_size); bad = false; }
+    else if (fetch) { say = content_name() + ", " + megabytes(season_size); say[0] = (char)toupper(say[0]); bad = false; }
     if (say.empty()) return;
     if (updating || loading) { y -= 26 * S; look::progress(ImVec2(x, y), w, done); y += 6 * S; }
     const float room = size.x - 80 * S;

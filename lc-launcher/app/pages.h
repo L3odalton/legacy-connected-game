@@ -131,6 +131,7 @@ private:
     double load = -1;               // of the season; below 0: nothing is loading
     bool season_there = false;      // the server has another season than the one here
     double season_size = 0;         // what of it is still to load, in bytes
+    std::string content;            // what is loaded of the server's parts: "season,goal_horns"; the PS3 build's is always "season"
     double update_load = -1;        // of the launcher's update, the same way
 
     bool to_update = false;         // it is to be put in place as soon as nothing else works
@@ -291,6 +292,8 @@ private:
     bool turned_away(const std::string& code, bool playing);
     void look_season();
     std::vector<std::string> season_args(bool load);
+    void take_content(const std::string& line);
+    std::string content_name() const;
     void get_season();
     void season_done();
     void play();
