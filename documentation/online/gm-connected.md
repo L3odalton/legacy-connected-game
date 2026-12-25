@@ -949,6 +949,11 @@ are unchanged.
 | `sub_82B5F560` (SalaryCapManager, r4 = team) | works out a club's salary cap record again; the roster clean-up `sub_829A8808` calls it for any club key below 32 | does nothing for a club without a record. Clubs outside the NHL's system have keys -1 to -24: when one of their players retired, the game wrote up to 8 KB in front of the table, over the league's event list (`*0x83BDCAB0`) among others, and crashed when the league was next loaded or left (`sub_82BB5D60`). Offline franchises too |
 | `sub_82A2ED68` (r4 year, r5 round-1 order, r6 later rounds' order, r7 team count) | posts a draft order; the draft is made by `sub_82B741E8` | `FillOrder` logs each order and fills empty or duplicate places with the missing teams (an unfilled place wrote past a table and crashed) |
 
+After an online league game the menus go back to the league's hub: `WithLeagueHubAfterGame`
+(`shared/frontend/branding_assets.cpp`) changes 11 bytes of `fe/ion/game/pods/flowcontrolhandlers.big`, whose
+script opened the hub only after an offline league game. Not yet seen in a game. It needs the player still in the league,
+which an invite accepted through error 9 ends (`sub_8313C780`, above).
+
 Exported/shared: `g_guessed_today` (global), `GmcTraceAdvance`, `GmcTracePositions`, `GmcLogFailureCallback` (the last
 three are defined in `gmc_trace.cpp`).
 
