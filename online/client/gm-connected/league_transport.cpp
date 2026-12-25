@@ -114,14 +114,15 @@ void NoteLeagueRead(uint32_t socket) {
 // player's own PC: refused in 2 s, three times, then "This RinkSide server is currently not
 // available (error: connection)", on every league and on Create, until a restart (seen in the
 // game's memory: an empty remap table; rig: clearing the entry gives exactly that). The league
-// service is never on the player's PC unless the server is: a port-80 connect to loopback (or
-// to no address) goes to the server.
+// service is never at that stand-in: a port-80 connect to loopback (or to no address) goes to the
+// server, which is itself a loopback address when the helper relays it.
 uint32_t LeagueTarget(const uint8_t* sa) {
   uint32_t ip;
   std::memcpy(&ip, sa + 4, 4);
   const uint16_t port = uint16_t((sa[2] << 8) | sa[3]);
-  if (port != 80 || !IsLoopbackOrAny(ip) || IsLoopbackOrAny(Cfg().server)) return 0;
-  return Cfg().server;
+  const uint32_t server = Cfg().server;
+  if (port != 80 || !IsLoopbackOrAny(ip) || !server || ip == server) return 0;
+  return server;
 }
 
 // sendto/connect: also log the destination (guest sockaddr_in: be16 family,
