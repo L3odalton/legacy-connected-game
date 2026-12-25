@@ -57,6 +57,9 @@ std::optional<std::vector<uint8_t>> Rewrap(const std::vector<uint8_t>& old_file,
 // team rights field than `current`'s: a roster saved before the 32-team roster.
 bool IsOlderLayout(const std::vector<uint8_t>& db, const std::vector<uint8_t>& current);
 
+// True when `db` names players on the PWHL layout's 20 bits (14 before: the game's own roster and a season built on it).
+bool OnPwhlLayout(const std::vector<uint8_t>& db);
+
 // `old_db` on `current`'s layout (the result is current.size() bytes), or nullopt when it
 // cannot be done (unreadable, a table holds more rows than the game has room for, ...).
 // `why`: the reason on failure, what the farm clubs got on success.

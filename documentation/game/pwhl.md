@@ -92,6 +92,11 @@ Checked on the saves on the dev PC (host harness with miniz): roster 2,456,120 /
 4,074,882 -> 4,119,030; Be a GM 4,579,240 / 4,579,952 -> 4,624,100; Be a Pro 5,537,624 -> 5,581,772; each converts
 again to itself (unchanged) and rejects a flipped byte.
 
+Nothing is converted when the roster in use is not on the PWHL layout (`roster_upgrade::OnPwhlLayout`: its player ids
+have 14 bits, not 20): a season made from the game's own database (`_mods/db`) keeps the game's layout, and so do the
+saves made with it. Until 2026-12-25 every one of them was converted at the next start and then "damaged"; the
+original is in `<user data>/save-backups/<profile>/`.
+
 A pre-32-team roster save never reaches the converter: the 32-team upgrade rebuilds it from the roster the game holds,
 so on the PWHL roster it comes out on the PWHL layout already (the player's own teams and players, no PWHL clubs), and
 the converter leaves it unchanged. The upgrade writes the 4 bytes after the roster as `DB DB DB DB`, as the game does

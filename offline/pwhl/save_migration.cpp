@@ -9,6 +9,7 @@
 #include "generated/default/nhllegacy_init.h"
 
 #include "offline/pwhl/save_convert.h"
+#include "offline/rosters/roster_upgrade.h"
 #include "offline/rosters/save_migration.h"
 #include "shared/runtime/guest_memory.h"
 #include "shared/rosters/guest_roster.h"
@@ -22,6 +23,12 @@ REX_EXTERN(sub_82BB6EE0);  // (source, size, out, out size) -> bytes inflated (L
 REX_EXTERN(sub_82BB6E18);  // (source, size, out, out size) -> bytes deflated (the roster save's)
 namespace nhl::saves {
 void ConvertSavesForPwhl(PPCContext& ctx, uint8_t* base) {
+  const auto current = nhl::rosters::ExportRosterSave(ctx, base);
+  // A season built on the game's own roster keeps the old layout, and the game reads saves only on its roster's.
+  if (!nhl::roster_upgrade::OnPwhlLayout(current)) {
+    REXLOG_INFO("[pwhl] the roster in use is not on the PWHL layout: saves are left as they are");
+    return;
+  }
   constexpr uint32_t kBuffer = 24u << 20;  // the converter's limit is 20 MB
   const uint32_t in = GuestAlloc(kBuffer), out = GuestAlloc(kBuffer);
   struct Free {
@@ -53,7 +60,6 @@ void ConvertSavesForPwhl(PPCContext& ctx, uint8_t* base) {
     const uint32_t n = guest(sub_82BB6E18, size, capacity);
     return n && n <= capacity ? std::vector<uint8_t>(base + out, base + out + n) : std::vector<uint8_t>();
   };
-  const auto current = nhl::rosters::ExportRosterSave(ctx, base);
   const uint32_t roster_section = current.empty() ? 0 : uint32_t(current.size()) + 4;
   if (const int n = nhl::pwhl::ConvertSaves(inflate, deflate, roster_section))
     REXLOG_INFO("[pwhl] {} save(s) converted to the PWHL layout", n);

@@ -557,6 +557,14 @@ bool IsOlderLayout(const std::vector<uint8_t>& db, const std::vector<uint8_t>& c
   return ox->fields[kRights].bits < oy->fields[kRights].bits;
 }
 
+bool OnPwhlLayout(const std::vector<uint8_t>& db) {
+  std::vector<uint8_t> bytes = db;
+  Db d;
+  if (!Parse(bytes, d, nullptr)) return false;
+  Table* bio = d.find(kBio);
+  return bio && bio->fields.count("zIBw") && bio->fields["zIBw"].bits >= 20;
+}
+
 std::optional<std::vector<uint8_t>> UpgradeRoster(const std::vector<uint8_t>& old_db,
                                                   const std::vector<uint8_t>& current, std::string* why) {
   std::vector<uint8_t> old = old_db, game = current, out = current;
