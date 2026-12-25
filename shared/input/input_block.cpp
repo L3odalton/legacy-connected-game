@@ -28,6 +28,7 @@
 
 #include "shared/renderer/core/nhl_input_gate.h"
 #include <chrono>
+#include <mutex>
 
 #include "shared/diagnostics/dev_pad.h"
 #include "online/client/profile/konami.h"
@@ -36,6 +37,7 @@
 #include "shared/diagnostics/menu_probe.h"
 #include "online/client/netplay/netplay.h"
 #include "shared/input/pad_tuning.h"
+#include "shared/input/view_menu.h"
 #include "online/client/spectating/midjoin.h"
 #include "online/client/spectating/observer.h"
 #include "online/client/network/online.h"
@@ -120,6 +122,33 @@ uint32_t SystemGetState(uint32_t user_index, rex::input::X_INPUT_STATE* out) {
   return c.result;
 }
 
+// View + Menu opens the F1 menu; the game gets neither (shared/input/view_menu.h). `at`: when this
+// copy of the pad was read (Now's ticks); another thread may hold a newer one.
+void TakeViewMenu(uint32_t user_index, rex::input::X_INPUT_STATE* state, int64_t at) {
+  static std::mutex mutex;
+  static nhl::ViewMenuFilter filters[4];
+  static bool was_held[4];
+  const uint32_t user = user_index & 3;
+  static const int64_t per_ms = [] {
+    LARGE_INTEGER f;
+    QueryPerformanceFrequency(&f);
+    return int64_t(f.QuadPart / 1000);
+  }();
+  std::lock_guard lock(mutex);
+  bool held = false;
+  state->gamepad.buttons = filters[user].Next(uint16_t(state->gamepad.buttons), at / per_ms, &held);
+  // A new packet number with each change, so the game sees it.
+  state->packet_number = uint32_t(state->packet_number) + filters[user].changes();
+  if (held == was_held[user]) return;
+  was_held[user] = held;
+  if (held) {
+    nhl::g_view_menu_presses.fetch_add(1, std::memory_order_relaxed);
+    nhl::g_view_menu_held.fetch_or(1u << user, std::memory_order_relaxed);
+  } else {
+    nhl::g_view_menu_held.fetch_and(~(1u << user), std::memory_order_relaxed);
+  }
+}
+
 // The game is handed a right-stick press ("Invite Friends" in an online lobby):
 // its friends-list call that follows opens the invite list (online/client).
 // A left-stick press on an online game-setup screen (Team Play / EASHL side select,
@@ -181,6 +210,7 @@ u32 NhlXamInputGetState(u32 user_index, u32 flags,
     // player would (focus aside: test copies run in the background).
     if (nhl::dev_pad::GetState(actual_user_index, dst, &result)) {
       if (result == kXErrorSuccess) nhl::pad_tuning::Apply(actual_user_index, dst);
+      if (result == kXErrorSuccess) TakeViewMenu(actual_user_index, dst, Now());
       // Only mixed-input rigs opt in. Normal scripted runs isolate each pad.
       static const bool mixed = std::getenv("NHL_DEV_PAD_KBM") != nullptr;
       if (mixed) nhl::menu_kbm::Apply(actual_user_index, &result, dst);
@@ -204,6 +234,8 @@ u32 NhlXamInputGetState(u32 user_index, u32 flags,
   if (input_state && result == kXErrorSuccess) {
     rex::input::X_INPUT_STATE* dst = input_state;
     nhl::pad_tuning::Apply(actual_user_index, dst);
+    const int64_t read_at = actual_user_index < 4 ? t_state[actual_user_index].at : 0;
+    TakeViewMenu(actual_user_index, dst, read_at ? read_at : Now());
     nhl::menu_kbm::FilterButtons(dst);
   }
   // Keyboard and mouse in the menus: added to controller 1 (a keyboard alone counts as one).
