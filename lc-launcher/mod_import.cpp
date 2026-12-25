@@ -9,7 +9,8 @@
 // which installs as mods\26-27Extras (USRDIR + roster\SYS-DATA) and
 // mods\26-27Extras - Bright Ice (Upscaled Faceoff Circles).
 //
-// An Xbox 360 mod is a folder as the game reads it (xbox_mod_content) and is installed as it is.
+// An Xbox 360 mod is a folder as the game reads it (xbox_mod_content) and is installed as it is. A
+// file for the server is one too: this build's files are in its xbox folder, or at its top.
 #include "installer.h"
 
 #include <windows.h>
@@ -123,18 +124,12 @@ void unzip(const fs::path& zip, const fs::path& dir, Progress& pr)
     if (!err.empty()) throw std::runtime_error(err);
 }
 
-// [NHL-LC] .rar and .7z -> dir, with the tar that comes with Windows.
-void unpack(const fs::path& file, const fs::path& dir, Progress& pr)
+// [NHL-LC] Runs a program that unpacks something, to its end.
+void run_unpacker(const std::wstring& exe, std::wstring cmd, Progress& pr)
 {
-    wchar_t sys[MAX_PATH];
-    GetSystemDirectoryW(sys, MAX_PATH);
-    const std::wstring tar = std::wstring(sys) + L"\\tar.exe";
-    std::wstring cmd = L"tar.exe -xf \"" + file.wstring() + L"\" -C \"" + dir.wstring() + L"\"";
-    std::error_code ec;
-    fs::create_directories(dir, ec);
     STARTUPINFOW si = { sizeof si };
     PROCESS_INFORMATION pi = {};
-    if (!CreateProcessW(tar.c_str(), cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) throw std::runtime_error("cannot unpack it");
+    if (!CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) throw std::runtime_error("cannot unpack it");
     DWORD code = 1;
     while (WaitForSingleObject(pi.hProcess, 100) == WAIT_TIMEOUT)
         if (pr.cancel && *pr.cancel) { TerminateProcess(pi.hProcess, 1); WaitForSingleObject(pi.hProcess, 5000); }
@@ -143,6 +138,16 @@ void unpack(const fs::path& file, const fs::path& dir, Progress& pr)
     CloseHandle(pi.hProcess);
     if (pr.cancel && *pr.cancel) throw std::runtime_error("cancelled");
     if (code) throw std::runtime_error("cannot unpack it");
+}
+
+// [NHL-LC] .rar and .7z -> dir, with the tar that comes with Windows.
+void unpack(const fs::path& file, const fs::path& dir, Progress& pr)
+{
+    wchar_t sys[MAX_PATH];
+    GetSystemDirectoryW(sys, MAX_PATH);
+    std::error_code ec;
+    fs::create_directories(dir, ec);
+    run_unpacker(std::wstring(sys) + L"\\tar.exe", L"tar.exe -xf \"" + file.wstring() + L"\" -C \"" + dir.wstring() + L"\"", pr);
 }
 
 // [NHL-LC] The name a roster has in the game, else that of its folder; "" when that is only a number.
@@ -317,7 +322,7 @@ bool is_xbox_mod(const fs::path& dir)
 {
     std::error_code ec;
     if (fs::is_regular_file(dir / "mod.json", ec)) return true;
-    for (const char* d : { "files", "db", "fe", "rendering", "audio", "sfx", "movies", "cs", "ai" })
+    for (const char* d : { "files", "db", "fe", "rendering", "audio", "sfx", "movies", "cs", "ai", "goal_horns" })
         if (fs::is_directory(dir / d, ec)) return true;
     return false;
 }
@@ -331,6 +336,18 @@ bool looks_xbox(const fs::path& root)
     for (const fs::path& d : at)
         if (fs::is_directory(d / "files", ec) || fs::is_regular_file(d / "mod.json", ec) || fs::is_regular_file(d / "db" / "nhlng.db", ec)) return true;
     return false;
+}
+
+// The folder with this build's files in one made for the server, "" in any other.
+fs::path server_file(const fs::path& root)
+{
+    std::vector<fs::path> at = folders_in(root);
+    if (at.size() != 1) at.clear();
+    at.push_back(root);
+    std::error_code ec;
+    for (const fs::path& d : at)
+        if (fs::is_directory(d / "xbox", ec) && is_xbox_mod(d / "xbox")) return d / "xbox";
+    return {};
 }
 
 bool has_ps3_parts(const fs::path& root)
@@ -364,12 +381,15 @@ std::string run_xbox(const fs::path& inst, const fs::path& src, Progress& pr, st
         if (packed) unpack(src, root, pr);
         else unzip(src, root, pr);
     }
+    const fs::path name = dir ? src.filename() : src.stem();
+    const fs::path served = server_file(root);
+    if (!served.empty()) root = served;     // the rest of it is for the server and the PS3 build
     if (has_ps3_parts(root)) throw std::runtime_error("This mod is for the PS3 game.");
 
     // The drop is a mod or holds them; an archive often has one folder around that.
     std::vector<std::pair<fs::path, fs::path>> found;    // source folder, name
     if (is_xbox_mod(root)) {
-        found.push_back({ root, dir ? src.filename() : src.stem() });
+        found.push_back({ root, name });
     } else {
         std::vector<fs::path> in = folders_in(root);
         if (in.size() == 1 && !is_xbox_mod(in[0])) in = folders_in(in[0]);
@@ -418,6 +438,14 @@ std::string run_xbox(const fs::path& inst, const fs::path& src, Progress& pr, st
             m.roster |= roster;
             if (!roster && !rel.empty() && *rel.begin() != ".." && (content != from || rel.has_parent_path())) m.files++;
             pr.add(n);
+        }
+        // The 3D textures of a season come in pieces.
+        const fs::path in = content == from ? out : out / content.lexically_relative(from);
+        if (fs::is_regular_file(in / "parts" / "index", ec)) {
+            run_unpacker((inst / "lcconnect.exe").wstring(), L"lcconnect.exe unpack -dir \"" + in.wstring() + L"\"", pr);
+            m.files = 0;
+            for (auto it = fs::recursive_directory_iterator(in, ec); it != fs::recursive_directory_iterator(); it.increment(ec))
+                m.files += it->is_regular_file(ec) && it->path() != in / "db" / "nhlng.db";
         }
         built.push_back(m);
     }

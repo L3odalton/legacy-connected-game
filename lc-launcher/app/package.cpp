@@ -301,7 +301,7 @@ std::string uninstall(const fs::path& dir, bool keep)
         fs::remove(dir / f, ec);
         if (ec) return plat::utf8(f.filename()) + " is in use. Close the game and try again.";
     }
-    std::vector<const char*> dirs = { "data", "game", "logs", "xbox/logs" };
+    std::vector<const char*> dirs = { "data", "game", "logs", "xbox/logs", "xbox/parts", "xbox/trax" };
     // The Xbox 360 build's mods lie in its game folder.
     if (keep) {
         std::vector<fs::path> parts;

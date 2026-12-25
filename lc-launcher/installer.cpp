@@ -935,7 +935,7 @@ bool has_server_roster(const std::wstring& install_dir)
 {
     std::error_code ec;
     const fs::path inst = install_dir;
-    return fs::is_regular_file(xbox_build(install_dir) ? inst / "xbox" / "season" / "db" / "nhlng.db"
+    return fs::is_regular_file(xbox_build(install_dir) ? inst / "xbox" / "parts" / "season" / "db" / "nhlng.db"
                                                        : inst / "data" / "season" / "roster" / "SYS-DATA", ec);
 }
 
