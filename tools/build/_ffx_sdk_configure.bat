@@ -19,7 +19,21 @@ if exist "%BLD%\CMakeCache.txt" (
 :: hot paths (documentation/archive/current-status.md: dense gameplay is draw-submission/CPU bound).
 :: -march=x86-64-v3 is a PORTABLE floor (AVX2/BMI/MOVBE, no SSE4a) — see
 :: commit 49e6650; do NOT use -march=native (SSE4a EXTRQ #UD on Intel).
+:: PGO of the runtime: a profile captured by tools\e2e\sdk_pgo_capture.ps1 steers inlining and layout of
+:: the Release config (NHL_PGO=0 configures without it). It is used under a name with its hash, so that a
+:: new profile changes the flags and every source is compiled again.
+set "PGO_FILE="
+if not "%NHL_PGO%"=="0" if exist "%~dp0pgo\rexruntime.profdata" (
+  for /f %%h in ('powershell -NoProfile -Command "(Get-FileHash '%~dp0pgo\rexruntime.profdata').Hash.Substring(0,12)"') do set "PGO_HASH=%%h"
+)
+if defined PGO_HASH (
+  if not exist "%BLD%" mkdir "%BLD%"
+  copy /y "%~dp0pgo\rexruntime.profdata" "%BLD%\rexruntime-%PGO_HASH%.profdata" >nul || exit /b 1
+  set "PGO_FILE=%BLD:\=/%/rexruntime-%PGO_HASH%.profdata"
+)
+if defined PGO_FILE (echo [sdk] PGO profile %PGO_HASH%) else (echo [sdk] no PGO profile)
 cmake -S "%REXGLUE_SDK_SRC%" -B "%BLD%" ^
+  "-DREXGLUE_PROFILE_USE=%PGO_FILE%" ^
   -G "Ninja Multi-Config" ^
   -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ ^
   "-DCMAKE_C_FLAGS=-march=x86-64-v3 -flto=thin" "-DCMAKE_CXX_FLAGS=-march=x86-64-v3 -flto=thin" ^

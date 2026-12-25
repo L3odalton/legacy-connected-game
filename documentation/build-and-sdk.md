@@ -29,6 +29,7 @@ The build has three stages, in this order:
 | Dev build of the game | `tools/build/_game_ffx_build.bat` -> `out/build/win-amd64-vk-ffx/nhllegacy.exe` |
 | Optimized build | `tools/build/_build_vk_opt.bat configure`, then `tools/build/_build_vk_opt.bat` -> `out/build/win-amd64-vk-opt` |
 | PGO profile | `tools/build/_build_vk_pgogen.bat`, `tools/e2e/pgo_capture.ps1` -> `tools/build/pgo/nhllegacy.profdata`, used by the optimized build |
+| PGO profile of the runtime | `tools/build/_ffx_sdk_pgogen.bat`, `tools/e2e/sdk_pgo_capture.ps1` -> `tools/build/pgo/rexruntime.profdata`, used by `_ffx_sdk_configure.bat` |
 | Build caches and the junction "view" | `tools/build/build_view.ps1`, `tools/build/_env.bat` (`RINKSIDE_CACHE_DIR`, `RINKSIDE_BUILD_VIEW`), `documentation/workflows/build-speed.md` |
 | CMake options and the source list | `CMakeLists.txt` (`NHLLEGACY_SOURCES`, `NHLLEGACY_VULKAN_BACKEND`, ...) |
 | Precompiled header and its exceptions | `CMakeLists.txt` last block (`_nhl_no_pch_regex`), `shared/app/pch_fixup.h`, `documentation/workflows/build-speed-src.md` |
@@ -222,6 +223,14 @@ game data. CMake (`NHLLEGACY_PGO_PROFILE`) decides at configure time:
 - the profile's `.id` file (clang major version, names and sizes of the generated sources) does not match: a warning, and the
   profile is still used. Clang checks each function's control-flow hash and drops the counts of changed ones, which
   are then built as without a profile. Recapture after a codegen change or a clang upgrade.
+
+The runtime (`rexruntime.dll`) has a profile of its own, `tools/build/pgo/rexruntime.profdata`: `_ffx_sdk_configure.bat`
+hands it to the SDK as `REXGLUE_PROFILE_USE`, for the DLL's own sources in the Release config. Not for the static
+libraries: the game links some of them too, and ThinLTO refuses two profiles in one link (conflicting `ProfileSummary`).
+To capture it: a normal SDK build first (its export list is reused, `REXGLUE_EXPORTS_DEF`), `_ffx_sdk_pgogen.bat`, then
+`tools\e2e\sdk_pgo_capture.ps1 -GameRoot <game>` with `llvm-profdata` in the PATH (three headless matches, about 6 minutes),
+then configure and build the SDK again. A stale profile only costs speed, as above. 2026-12-25 (Ryzen, RX 9070 XT, traces,
+three interleaved runs): GPU command thread CPU per frame -11 % to -14 %, pictures and match unchanged.
 
 Static functions are named without their source path (`-static-func-full-module-prefix=false` in both builds), so a profile
 fits any checkout and the build view. PGO is given to the game target only, not to the vendored libraries. It changes

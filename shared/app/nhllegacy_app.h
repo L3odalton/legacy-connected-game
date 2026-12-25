@@ -21,6 +21,7 @@
 #include "online/client/social/discord_presence.h"
 #include "shared/performance/frame_pacing.h"
 #include "shared/diagnostics/headless.h"
+#include "shared/diagnostics/runtime_pgo.h"
 #include "shared/media/shader_seed.h"
 #include "shared/media/user_music.h"
 #include "shared/frontend/modern_teams.h"
@@ -969,6 +970,7 @@ class NhllegacyApp : public rex::ReXApp {
       }).detach();
     }
 #endif
+    nhl::pgo::WriteRuntimeProfileOnRequest();
     // Stage B of the Overall-formula hunt (overall_weights_dump.h). With
     // NHL_DUMP_OVERALL_WEIGHTS set, the image is already mapped into guest
     // memory by Setup, so scan it for the gCardOverallWeights_* anchors +

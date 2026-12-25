@@ -108,6 +108,8 @@ set it before launching. Context for the probes is in [probes-and-diagnostics.md
 | `NHL_DISCORD_APP_ID` | Discord application id for Rich Presence (else asked from the match server, `/api/discord/app`) | `online/client/social/discord_presence.cpp` |
 | `NHL_DISCORD_LOG` | `1`: log each Rich Presence activity and Discord's replies (`[discord]`) | `online/client/social/discord_presence.cpp` |
 | `NHL_DEV_OVERLAYS` | `1` keeps the SDK developer overlays (F3 debug, F4 settings, backtick console) and shows the overlay's Developer page | `app.h`, `shared/renderer/core/nhl_overlay.cpp` |
+| `NHL_LIMIT_SPIN_US` | `<n>`: the frame limiter spins for the last n us before a flip (1500 = as it was). Unset: as long as this PC's timer wakes late, 100 to 1500 us | `shared/performance/frame_pacing.cpp` |
+| `NHL_PGO_RUNTIME_DUMP` | `<path>`: with an instrumented `rexruntime.dll`, writes its profile and exits once this file exists (`tools/e2e/sdk_pgo_capture.ps1`) | `shared/diagnostics/runtime_pgo.cpp` |
 | `NHL_CPU_SAMPLE` / `NHL_CPU_SAMPLE_SECONDS` / `NHL_CPU_SAMPLE_STACKS` / `NHL_CPU_SAMPLE_LONG` | Built-in CPU sampler (delay s / window s, default 20 / stack thread names, default `GPU Commands` / keep only game frames of at least this many ms) | `shared/diagnostics/cpu_sampler.cpp` |
 | `NHL_PGO_DUMP_AFTER` | PGO builds only (`NHL_PGO_INSTRUMENT`): seconds, then write the profile and hard exit | `app.h` |
 | `NHL_PGO_DUMP_FILE` | PGO builds only: write the profile and hard exit once this file exists (`tools/e2e/pgo_capture.ps1`) | `app.h` |

@@ -10,14 +10,56 @@ bias of 07 is one of them. An input added to SamplerParameters belongs into "set
 Depends on: 07 (scene_mip_bias_).
 Patch: rexglue-lc-12-cpu-time.patch
 ---
+ CMakeLists.txt                                  | 22 +++++++++++--
  include/rex/graphics/vulkan/command_processor.h |  5 +++
  include/rex/graphics/vulkan/texture_cache.h     | 16 ++++++++-
  include/rex/ui/vulkan/upload_buffer_pool.h      |  5 ++-
  src/graphics/vulkan/command_processor.cpp       | 99 ++++++++++++++++++++++++++++++++++++++++++++++++++-----
  src/graphics/vulkan/texture_cache.cpp           | 39 +++++++++++++++++++---
+ src/system/CMakeLists.txt                       |  7 +++-
  src/ui/vulkan/vulkan_upload_buffer_pool.cpp     | 11 ++++---
- 6 files changed, 154 insertions(+), 21 deletions(-)
+ 8 files changed, 179 insertions(+), 25 deletions(-)
 
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 603eb7d2b75d..2d53f4efee86 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -172,9 +172,13 @@ configure_file(
+ )
+ 
+ # Output directories (multi-config appends /<Config>/ automatically)
+-set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${REXGLUE_ROOT}/out/${REX_PLATFORM}")
+-set(CMAKE_LIBRARY_OUTPUT_DIRECTORY "${REXGLUE_ROOT}/out/${REX_PLATFORM}")
+-set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY "${REXGLUE_ROOT}/out/${REX_PLATFORM}")
++# REXGLUE_OUTPUT_DIR: a second build (the instrumented one for PGO) must not overwrite the first.
++if(NOT REXGLUE_OUTPUT_DIR)
++    set(REXGLUE_OUTPUT_DIR "${REXGLUE_ROOT}/out/${REX_PLATFORM}")
++endif()
++set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${REXGLUE_OUTPUT_DIR}")
++set(CMAKE_LIBRARY_OUTPUT_DIRECTORY "${REXGLUE_OUTPUT_DIR}")
++set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY "${REXGLUE_OUTPUT_DIR}")
+ 
+ # Sanitizer support for debugging memory corruption and undefined behavior
+ if(REXGLUE_ENABLE_SANITIZERS)
+@@ -211,6 +215,18 @@ add_subdirectory(src/kernel)
+ add_subdirectory(src/codegen)
+ add_subdirectory(src/rexglue)
+ 
++# Profile-guided optimization of the runtime, Release only. Not for the static libraries, which are
++# installed too: a program with a profile of its own can't link them then (ThinLTO: conflicting
++# ProfileSummary).
++if(REXGLUE_PROFILE_USE)
++    foreach(_target rexcore rexfilesystem rexui rexinput rexaudio rexgraphics rexruntime)
++        target_compile_options(${_target} PRIVATE "$<$<CONFIG:Release>:-fprofile-use=${REXGLUE_PROFILE_USE}>"
++            "$<$<CONFIG:Release>:SHELL:-mllvm -static-func-full-module-prefix=false>"
++            "$<$<CONFIG:Release>:-Wno-profile-instr-unprofiled>"
++            "$<$<CONFIG:Release>:-Wno-profile-instr-out-of-date>")
++    endforeach()
++endif()
++
+ # Add tests subdirectory if tests are enabled
+ if(REXGLUE_BUILD_TESTS)
+     enable_testing()
 diff --git a/include/rex/graphics/vulkan/command_processor.h b/include/rex/graphics/vulkan/command_processor.h
 index bdf16fabfc0a..dd1e1a434c52 100644
 --- a/include/rex/graphics/vulkan/command_processor.h
@@ -385,6 +427,24 @@ index a71988bfeb3c..0be5f90b5d47 100644
      TextureKey depth_key;
      uint8_t depth_swizzled_signs;
      BindingInfoFromFetchConstant(fetch, depth_key, &depth_swizzled_signs);
+diff --git a/src/system/CMakeLists.txt b/src/system/CMakeLists.txt
+index 168b1142ccaa..f0945ad099e3 100644
+--- a/src/system/CMakeLists.txt
++++ b/src/system/CMakeLists.txt
+@@ -49,7 +49,12 @@ add_library(rex::runtime ALIAS rexruntime)
+ add_library(rex::system ALIAS rexruntime)
+ add_library(rex::kernel ALIAS rexruntime)
+ 
+-set_target_properties(rexruntime PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS TRUE)
++if(REXGLUE_EXPORTS_DEF)
++    # The instrumented build for PGO: the list of a normal build, as the counters can't be exported.
++    target_link_options(rexruntime PRIVATE "LINKER:/DEF:${REXGLUE_EXPORTS_DEF}")
++else()
++    set_target_properties(rexruntime PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS TRUE)
++endif()
+ 
+ target_include_directories(rexruntime PUBLIC
+     $<BUILD_INTERFACE:${REXGLUE_ROOT}/include>
 diff --git a/src/ui/vulkan/vulkan_upload_buffer_pool.cpp b/src/ui/vulkan/vulkan_upload_buffer_pool.cpp
 index 771019aca17a..294ee21632a4 100644
 --- a/src/ui/vulkan/vulkan_upload_buffer_pool.cpp
