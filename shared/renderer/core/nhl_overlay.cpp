@@ -138,6 +138,10 @@ ImFont* g_front_bold = nullptr;
 ImFont* g_front_caption = nullptr;
 ImFont* g_front_display = nullptr;
 ImFont* g_front_matchup = nullptr;
+// The text of the menu without RinkSide's services (nhl_quick_menu.inc), from 1080 lines on.
+ImFont* g_quick_regular = nullptr;
+ImFont* g_quick_bold = nullptr;
+constexpr float kQuickBakeSize = 42.0f;
 constexpr float kBoldBakeSize = 56.0f;
 
 // The menu is laid out for a 1080p window and grows with taller ones.
@@ -516,9 +520,11 @@ void NhlEnhancementsDialog::DrawFpsCounter(ImGuiIO& io) {
   const bool graph = show_fps_ && hud_graph_;
   if (lines.empty() && !graph) return;
 
-  ImFont* font = ImGui::GetFont();
-  const float size = ImGui::GetFontSize();
-  const float gap = 2.0f, margin = 12.0f, pad = hud_box_ ? 7.0f : 0.0f;
+  // Read from a sofa too: it grows with the screen, 20 pixels at 1080 lines.
+  const float k = std::max(io.DisplaySize.y / 1080.0f, 0.6f), size = std::round(20.0f * k);
+  ImFont* font = size <= 23.0f || !g_quick_regular ? g_menu_font : g_quick_regular;
+  if (!font) font = ImGui::GetFont();
+  const float gap = 2.0f * k, margin = 12.0f * k, pad = hud_box_ ? 7.0f * k : 0.0f;
   float width = 0.0f, height = 0.0f;
   for (const Line& l : lines) {
     width = std::max(width, font->CalcTextSizeA(size, FLT_MAX, 0.0f, l.text.c_str()).x);
@@ -537,14 +543,14 @@ void NhlEnhancementsDialog::DrawFpsCounter(ImGuiIO& io) {
   ImDrawList* draw = ImGui::GetBackgroundDrawList();
   if (hud_box_) {
     draw->AddRectFilled(ImVec2(x0, y0), ImVec2(x0 + width + pad * 2, y0 + height + pad * 2),
-                        IM_COL32(10, 14, 20, 150), 6.0f);
+                        IM_COL32(10, 14, 20, 150), 6.0f * k);
   }
   float y = y0 + pad;
   for (const Line& l : lines) {
     // Lines line up on the side of the screen edge they sit against.
     const float w = font->CalcTextSizeA(size, FLT_MAX, 0.0f, l.text.c_str()).x;
     const float x = right ? x0 + pad + width - w : x0 + pad;
-    if (!hud_box_) draw->AddText(font, size, ImVec2(x + 1.0f, y + 1.0f), IM_COL32(0, 0, 0, 190), l.text.c_str());
+    if (!hud_box_) draw->AddText(font, size, ImVec2(x + k, y + k), IM_COL32(0, 0, 0, 190), l.text.c_str());
     draw->AddText(font, size, ImVec2(x, y), l.color, l.text.c_str());
     y += size + gap;
   }
@@ -1291,6 +1297,8 @@ void NhlEnhancementsDialog::AddFonts(ImFontAtlas* atlas) {
   g_front_caption = ResourceFont(atlas, 10218, 22.f);
   g_front_display = ResourceFont(atlas, 10218, 44.f);
   g_front_matchup = ResourceFont(atlas, 10218, 88.f);
+  g_quick_regular = ResourceFont(atlas, 10212, kQuickBakeSize);
+  g_quick_bold = ResourceFont(atlas, 10213, kQuickBakeSize);
   // An exe without them (an older resource file): Segoe UI.
   ImFontConfig config;
   config.OversampleH = 2;
@@ -1302,6 +1310,8 @@ void NhlEnhancementsDialog::AddFonts(ImFontAtlas* atlas) {
   };
   if (!g_menu_font) g_menu_font = system_font("C:\\Windows\\Fonts\\segoeui.ttf", kMenuFontSize);
   if (!g_menu_semibold) g_menu_semibold = system_font("C:\\Windows\\Fonts\\seguisb.ttf", kMenuFontSize);
+  if (!g_quick_regular) g_quick_regular = system_font("C:\\Windows\\Fonts\\segoeui.ttf", kQuickBakeSize);
+  if (!g_quick_bold) g_quick_bold = system_font("C:\\Windows\\Fonts\\seguisb.ttf", kQuickBakeSize);
   if (!g_menu_bold) g_menu_bold = system_font("C:\\Windows\\Fonts\\segoeuib.ttf", kBoldBakeSize);
   if (!g_menu_semibold) g_menu_semibold = g_menu_font;
   if (!g_menu_bold) g_menu_bold = g_menu_semibold;
