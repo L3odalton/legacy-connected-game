@@ -411,7 +411,7 @@ Gotchas: the native profile always stores a real team; virtual ids exist only in
 
 ## 5. `shared/app/language.h/.cpp` (`nhl::language`)
 
-Remembers the boot language picker choice in `<user_data_root>/language.txt` (a single id 0-7; `kLanguages = 8`). API: `Initialize`, `Remembered()`, `Remember(bool on)` (off = delete the file so the picker returns; on = store the current one; used by the F1 menu "Ask at launch").
+Answers the boot language picker "no" and sets the language in `<user_data_root>/language.txt` (a single id 0-7), English without the file. The launcher writes it. API: `Initialize`.
 
 Hooks (UI only):
 - `sub_826F2EC8` = ION_Platform.GetShowLanguageSelection (the original asks the service, vtable +24 = `sub_82AAD2C8`). If a language is stored, calls the platform's SetLanguage service (`sub_8299F578`, vtable +52, platform object at `0x83D9447C`) and returns Apt false (`0x83D93714`) so the picker is skipped.

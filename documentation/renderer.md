@@ -797,7 +797,6 @@ order, each row is a `RowBegin(label, help, control_width, restart)` / `RowEnd()
 | Menu | Full-screen menu | toggle | `fullscreen_menu` |
 | Menu | Menu size | 80/90/100/110/125 % | `menu_scale` |
 | Menu | Position | Reset button | clears `menu_x/y/w/h`, recentres |
-| Language | Ask at launch | toggle | `nhl::language::Remember(!ask)` (`shared/app/language.h`) |
 | Chat | Theme | Dark/Light/Like the menu | `chat_theme`, `SetChatLook` |
 | Chat | Chat size | 80..125 % | `chat_scale`, `SetChatLook` |
 | Chat | Pop-up messages | toggle | `ShowChatPopups` (`chat_hidden`) |

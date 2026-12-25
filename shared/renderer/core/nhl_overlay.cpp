@@ -49,7 +49,6 @@
 #include "shared/input/menu_kbm.h"
 #include "online/client/network/online.h"
 #include "shared/performance/frame_pacing.h"
-#include "shared/app/language.h"
 #include "shared/app/quit_dialog.h"
 #include "online/client/match/live_score.h"
 #include "shared/diagnostics/menu_probe.h"
@@ -1405,15 +1404,6 @@ void NhlEnhancementsDialog::DrawGeneralTab() {
       nhl::SaveMenuPlace(menu_place_);
       menu_display_[0] = 0.0f;  // centred at the normal size from the next frame
     }
-    RowEnd();
-  }
-
-  rinkside::Section("Language");
-  {
-    bool ask = !nhl::language::Remembered();
-    RowBegin("Ask at launch", "On: the game asks for the language at the next launch. Off: it keeps the last one.",
-             ToggleWidth());
-    if (rinkside::Toggle("##ask_language", &ask)) nhl::language::Remember(!ask);
     RowEnd();
   }
 

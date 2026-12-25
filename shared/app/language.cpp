@@ -6,10 +6,9 @@
 // (sub_826F53D0), which only switches the loaded string table (fe\loc\nhl_*.db):
 // nothing keeps it, so every launch starts in English again.
 //
-// So the pick is stored in <user data>\language.txt, and while it is there the
-// picker is answered "no" and the stored language is set instead (the same
-// service call as the picker's own). Deleting the file, or the RinkSide menu's
-// "Ask at launch", brings the picker back.
+// So the picker is always answered "no", and the language in
+// <user data>\language.txt, which the launcher writes, is set instead (the same
+// service call as the picker's own). Without the file it is English.
 #include "shared/app/language.h"
 
 #include <atomic>
@@ -31,8 +30,7 @@ constexpr uint32_t kAptArgs = 0x83D953E0;   // ... and its values
 constexpr int kLanguages = 8;               // the service ignores ids from 8 up
 
 std::filesystem::path g_file;
-std::atomic<int> g_saved{-1};    // the stored pick, -1 for none
-std::atomic<int> g_current{-1};  // the language in use, -1 until set
+std::atomic<int> g_saved{0};  // the language to start in; 0 is English
 
 void Store(int id) {
   if (g_file.empty() || id < 0 || id >= kLanguages || g_saved.exchange(id) == id) return;
@@ -49,16 +47,6 @@ void Initialize(const std::filesystem::path& user_root) {
   if (id >= 0 && id < kLanguages) g_saved = id;
 }
 
-bool Remembered() { return g_saved >= 0; }
-
-void Remember(bool on) {
-  if (on) return Store(g_current);
-  g_saved = -1;
-  std::error_code ec;
-  std::filesystem::remove(g_file, ec);
-  REXLOG_INFO("[language] forgotten: the picker shows at the next launch");
-}
-
 }  // namespace nhl::language
 
 using namespace nhl::language;
@@ -67,14 +55,13 @@ using namespace nhl::language;
 REX_HOOK_RAW(sub_826F2EC8) {
   const int id = g_saved;
   const uint32_t service = REX_LOAD_U32(kPlatform);
-  if (id < 0 || !service) return __imp__sub_826F2EC8(ctx, base);
+  if (!service) return __imp__sub_826F2EC8(ctx, base);
   rex::CallFrame call(ctx);
   call.ctx.r1.u32 -= 0x70;
   call.ctx.r3.u32 = service;
   call.ctx.r4.u32 = uint32_t(id);
   sub_8299F578(call.ctx, base);  // the service's SetLanguage (vtable +52)
-  g_current = id;
-  REXLOG_INFO("[language] language {} from {}: picker skipped", id, g_file.string());
+  REXLOG_INFO("[language] language {}: picker skipped", id);
   ctx.r3.u64 = REX_LOAD_U32(kAptFalse);
 }
 
@@ -86,6 +73,5 @@ REX_HOOK_RAW(sub_826F53D0) {
   sub_8247AE78(call.ctx, base);  // the Apt value as an int
   const int id = call.ctx.r3.s32;
   __imp__sub_826F53D0(ctx, base);
-  g_current = id;
   Store(id);
 }
