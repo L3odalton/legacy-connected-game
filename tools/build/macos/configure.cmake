@@ -45,6 +45,7 @@ set_source_files_properties(shared/app/macos/social.mm shared/app/macos/chat_acc
 add_executable(nhllegacy shared/app/macos/main.cpp
     shared/app/macos/frame_pacing.cpp
     shared/performance/perf_mode.cpp
+    shared/performance/player_models.cpp
     shared/app/macos/social.mm
     shared/app/macos/chat_account.mm
     online/client/social/chat.cpp

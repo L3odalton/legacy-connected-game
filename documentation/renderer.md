@@ -221,6 +221,8 @@ Used from: `NhllegacyApp::OnPreSetup` (reads at launch), the overlay (writes on 
 | `scene_msaa` | bool, default on | live | Graphics > 2x MSAA | Off: the 3D scene has one sample at the 720p render (section 3.5; Low preset). |
 | `perf_hide` | bits, default 0 | live (`nhl::perf::SetHidden`); Coaches marked Restart (cached lists) | Performance > item toggles | Hidden cosmetic items (section 3.2). `NHL_PERF_HIDE` overrides. The officials bit (128) is ignored here. |
 | `four_officials` | bool, default off | live (`nhl::perf::SetHidden`) | Performance > Four officials | Two referees and two linesmen. `NHL_FOUR_OFFICIALS` and `NHL_PERF_HIDE` override. |
+| `player_models` | 0 original (default), 1 simple, 2 detailed | live (`nhl::player_models::Set`) | Graphics > Player models | Section 3.2.1. `NHL_PLAYER_MODELS` overrides. |
+| `player_ssao`, `player_self_shadows` | 0 original (default), 1 off, 2 on | live | Graphics > Player ambient occlusion, Player self shadows | Section 3.2.1. `NHL_PLAYER_SSAO`, `NHL_PLAYER_SELF_SHADOWS` override. |
 | `window_width`, `window_height` | 640..7680, 360..4320; default 1920x1080 | live via `set_window_size`; at launch | Render resolution; launcher | Windowed size. The guest renders at 1280x720, 1920x1080 (`render_1080p`) or 2560x1440 (`supersampling=2`) and is scaled to it. `NHL_VK_WINDOW` overrides. |
 | `fullscreen` | bool | legacy; written by `SaveDisplayMode` | launcher (with `display_mode`) | Older single flag. |
 | `display_mode` | 0 windowed, 1 borderless, 2 fullscreen (exclusive) | live (`set_display_mode`) | Display; F11 | `enum DisplayMode`. Falls back to `fullscreen` if absent. `NHL_VK_FULLSCREEN` overrides. |
@@ -342,6 +344,25 @@ its 720p size, so packing, eviction, metrics, layout and texture coordinates are
   `NHL_HIDE_LR=<hex,...>` hides any call site, to see what it draws.
 * Not covered: bench players (no bench-only draw scope found; the character bins mix bench and on-ice players) and the
   stadium's 2D crowd cards (`crowd2d`, `sub_836AE4A8` only binds materials).
+
+#### 3.2.1 Player models, their ambient occlusion and self shadows (`shared/performance/player_models.{h,cpp}`)
+
+Read from the lifted code; not yet run (2026-12-25).
+
+* The game draws players in play with the `_0` meshes and shader `lod1`, and in replays, goal scenes and cut-ins with the `_2`
+  meshes (4 to 5 times the triangles) and `lod0`. Only `lod0` uses the ambient occlusion and the self-shadow maps, and the
+  render script draws both only out of play.
+* Models: once per frame `sub_8361FA70` fills a table (renderer + 340) with {mesh LOD, material LOD} for 44 characters.
+  "Simple" turns {2, 3} into {1, 2}, "Detailed" the other way round. Untouched: bench ({1, 1}, {0, 1}), scenes with their
+  own lights ({2, 6}), fights and the create zone. All three meshes of a part are always loaded.
+* Passes: `sub_8273E498` executes the script's `ifnot`. For `is_in_gameplay`, first check of a pair self shadows, second ambient
+  occlusion, it is shown the wanted value during that one call. Where self shadows are skipped, every character's shadow map
+  index is set to -1, the game's "none", so that `lod0` does not read the maps of the last close-up.
+* With "Simple", both passes cost time for nothing in close-ups; with the original or simple models "On" shows nothing in play.
+* Log: `[player-models]` when the scene or what is drawn in it changes, if a setting is not the original or with
+  `NHL_PLAYER_MODELS_LOG=1`. The counts are entries of the table, not characters on screen.
+* Determinism: only the renderer's own table and indices are written, and the script value during the one call.
+  Check: `tools\e2e\determinism_check.ps1 -Env2 "NHL_PLAYER_MODELS=2;NHL_PLAYER_SSAO=2;NHL_PLAYER_SELF_SHADOWS=2"`.
 
 ---
 
@@ -763,6 +784,8 @@ order, each row is a `RowBegin(label, help, control_width, restart)` / `RowEnd()
 | Image quality | Texture filtering | Off,1x..16x | cvar `anisotropic_override`, key `anisotropic` |
 | Image quality | Anti-aliasing | Off / SMAA | cvar `skip_guest_fxaa`, key `fxaa` |
 | Image quality | Soft shadows | toggle | cvar `shadow_filter_linear` |
+| Image quality | Player models | Original / Simple / Detailed | `nhl::player_models`, key `player_models` (section 3.2.1) |
+| Image quality | Player ambient occlusion, Player self shadows | Original / Off / On | keys `player_ssao`, `player_self_shadows` (section 3.2.1) |
 | Performance | Crowd | Full / Empty seats / Off | `nhl::perf::SetCrowdMode`, key `crowd` (section 3.2) |
 | Performance | Post effects, Ice reflections, Glass reflections, Shadows, Coaches, Camera flashes, Particles, Four officials | toggles (on = shown) | `nhl::perf::SetHidden`, keys `perf_hide` and `four_officials` (off by default) (section 3.2) |
 
