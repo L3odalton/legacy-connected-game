@@ -58,7 +58,7 @@ constexpr Hidden kXHidden[] = { { "g15", "Post effects", 1 }, { "g16", "Ice refl
 // where the file says nothing.
 const std::vector<const char*> kXPresets = { "Default", "Low", "Very Low" };
 constexpr int kXVeryLow = 2;          // picking it asks first: it takes things out of the picture
-constexpr const char* kXPresetKeys[] = { "render_1080p", "supersampling", "ffx_effect", "fxaa", "shadow_softness", "anisotropic", "crowd", "perf_hide", "fps_cap", "scene_resolution", "scene_msaa" };
+constexpr const char* kXPresetKeys[] = { "render_1080p", "supersampling", "ffx_effect", "scene_aa", "shadow_softness", "anisotropic", "crowd", "perf_hide", "fps_cap", "scene_resolution", "scene_msaa" };
 constexpr const char* kXPreset[][std::size(kXPresetKeys)] = { { "0", "1", "bilinear", "1", "0", "5", "0", "0", "-1", "100", "1" },
                                                               { "0", "1", "bilinear", "1", "0", "5", "0", "0", "-1", "100", "0" },
                                                               { "0", "1", "bilinear", "1", "0", "5", "0", "70", "-1", "75", "0" } };
@@ -74,7 +74,7 @@ bool is_preset(std::map<std::string, std::string>& video, int preset)
     for (size_t k = 0; k < std::size(kXPresetKeys); k++) {
         const std::string key = kXPresetKeys[k], now = video[key], want = kXPreset[preset][k];
         if (key == "ffx_effect") { if (now != want) return false; }
-        else if (key == "fxaa" || key == "render_1080p" || key == "scene_msaa") { if (yes(now) != yes(want)) return false; }
+        else if (key == "scene_aa" || key == "render_1080p" || key == "scene_msaa") { if (yes(now) != yes(want)) return false; }
         else if (key == "supersampling") { if (atoi(now.c_str()) > 1 && !yes(video["render_1080p"])) return false; }
         else if (atoi(now.c_str()) != atoi(want.c_str())) return false;
     }
@@ -197,7 +197,7 @@ void App::draw_graphics(ImVec2 o, ImVec2 size)
     };
     if (view == View::VeryLow) {
         p = at + ImVec2(0, 52 * S);
-        p.y += text(p, "Very Low lowers the 3D resolution and turns off reflections and particles.", 14, C.text, Font::Regular, std::min(room, 760 * S)).y + 20 * S;
+        p.y += text(p, "Very Low lowers the 3D resolution and edge smoothing, and turns off reflections and particles.", 14, C.text, Font::Regular, std::min(room, 760 * S)).y + 20 * S;
         const float bw = button_width("Use Very Low"), bh = 32 * S;
         if (button("yes", p, ImVec2(bw, bh), "Use Very Low", Kind::Primary)) {
             apply(kXVeryLow);
@@ -298,8 +298,8 @@ void App::draw_graphics(ImVec2 o, ImVec2 size)
             if (const int n = wide("g14", "Sharpness", std::to_string(percent) + "%", kXSharp, percent % 10 ? -1 : percent / 10); n >= 0) set_sharpness(n * 10);
         }
         choice(kXFilter);
-        const int aa = yes(video["fxaa"]);
-        if (const int n = wide("g5", "Anti-aliasing", kXAa[aa], kXAa, aa); n >= 0) set_video({ { "fxaa", n ? "1" : "0" } });
+        const int aa = yes(video["scene_aa"]);
+        if (const int n = wide("g5", "Anti-aliasing", kXAa[aa], kXAa, aa); n >= 0) set_video({ { "scene_aa", n ? "1" : "0" } });
         if (scale == 0) on_off("g24", "2x MSAA", "scene_msaa", "1", "0");
         else {          // only the 720p render can do without it
             const char* shown = yes(video["scene_msaa"]) ? "On" : "Off";
