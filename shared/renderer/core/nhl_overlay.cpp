@@ -349,6 +349,7 @@ NhlEnhancementsDialog::NhlEnhancementsDialog(rex::ui::ImGuiDrawer* drawer,
   // Escape asks "Quit the game?", as the PS3 build does. With this menu open it closes the menu,
   // and in the chat box it leaves the box.
   rex::ui::RegisterBind("bind_nhl_quit", "Escape", "Quit the game (asks first)", [this] {
+    if (card_shown_ || nhl::online::InvitePickerOpen()) return;
     if (visible_ || setup_open_ || nhl::g_chat_typing.load(std::memory_order_relaxed)) return;
     REXLOG_INFO("[overlay] Escape: quit dialog");
     nhl::RequestQuit();
@@ -364,7 +365,7 @@ NhlEnhancementsDialog::NhlEnhancementsDialog(rex::ui::ImGuiDrawer* drawer,
   });
   show_fps_ = nhl::LoadShowFps(/*fallback=*/false);
   theme_ = nhl::LoadMenuTheme();
-  full_menu_ = nhl::LoadBool("fullscreen_menu", false);
+  full_menu_ = !PlainMenu() && nhl::LoadBool("fullscreen_menu", false);  // RinkSide's
   // Rigs that drive the RinkSide menu (tools/e2e/otp_match.ps1, three_humans.ps1) share one exe
   // folder and its ini: NHL_FULLSCREEN_MENU=1|0 sets the menu for this copy only.
   if (const char* v = std::getenv("NHL_FULLSCREEN_MENU"); v && *v) full_menu_ = *v == '1';
@@ -631,6 +632,7 @@ void NhlEnhancementsDialog::FeedGamepadNav(ImGuiIO& io, const PadState& pad) {
 // mouse is over one of RinkSide's own windows (ImGui only sees the keyboard and mouse while the game
 // window has focus).
 #include "shared/renderer/core/nhl_frontend.inc"
+#include "shared/renderer/core/nhl_quick_menu.inc"
 
 static int ScorebugClub(std::string_view abbreviation) {
   // The scorebug's short forms of the clubs list's abbreviations.
@@ -795,15 +797,7 @@ void NhlEnhancementsDialog::OnDraw(ImGuiIO& io) {
   PadState pad;
   if (poll_pad_) {
     pad = poll_pad_();
-    const bool guide = (pad.buttons & kPadGuide) != 0;
-    if (guide && !prev_guide_) {
-      visible_ = !visible_;
-      REXLOG_INFO("[overlay] menu {} by the Guide button", visible_ ? "open" : "shut");  // rigs
-      if (!visible_) {
-        confirm_exit_ = false;  // reset the exit confirm when closing
-      }
-    }
-    prev_guide_ = guide;
+    ToggleByPad(pad);
   }
   // ImGui discards queued gamepad events unless the backend reports a pad.
   if (pad.connected) {
@@ -882,6 +876,7 @@ void NhlEnhancementsDialog::OnDraw(ImGuiIO& io) {
     FrontCanvas editor{*front_art_};
     DrawLobbyForm(editor,eligible ? form : online::RoomForm::None,pad.buttons & ~previous_buttons_,front_.user,front || !eligible);
   }
+  if (visible_) card_shown_ = false;
   const bool prompt = editing || (!visible_ && (DrawInvitePicker(io, pad) || DrawInvitePrompt(io, pad)));
   // These shortcuts belong only to recognized interactive pages. Reserve
   // them at the guest input boundary before the first press can leak through.
@@ -975,6 +970,7 @@ void NhlEnhancementsDialog::OnDraw(ImGuiIO& io) {
   }
   was_visible_ = visible_;
   if (!visible_) return;
+  if (PlainMenu()) return DrawPlainMenu(io, pad, opened);
   const bool game_invite_waiting = nhl::online::Enabled() && nhl::online::PendingInvite(nullptr);
 
   // Enable + feed gamepad navigation while the menu is open so it is fully
@@ -1139,8 +1135,8 @@ void NhlEnhancementsDialog::TrackMenuPlace(const ImGuiIO& io, float bar_bottom) 
 }
 
 void NhlEnhancementsDialog::ApplyTheme() {
-  bool dark = theme_ == nhl::kMenuDark;
-  if (theme_ == nhl::kMenuSystem) {
+  bool dark = theme_ == nhl::kMenuDark || PlainMenu();
+  if (!dark && theme_ == nhl::kMenuSystem) {
     // Checked every few seconds: switching Windows' theme shows on the next open.
     if (ImGui::GetTime() - system_checked_ > 5.0) {
       system_dark_ = SystemPrefersDark();
@@ -1978,6 +1974,7 @@ void NhlEnhancementsDialog::DrawInviteCard(ImGuiIO& io, const std::string& from,
 // shows as a small card that takes no input; only the keyboard answers it (F3
 // accepts, F4 declines; Enter is chat's), or the F1 menu's Friends tab.
 bool NhlEnhancementsDialog::DrawInvitePrompt(ImGuiIO& io, const PadState& pad) {
+  if (PlainMenu()) return DrawPlainInvite(io, pad);
   static bool answered = false;   // waiting for the buttons to be let go
   static uint16_t prev = 0xFFFF;  // a button held when the invite arrives doesn't answer it
   std::string from, what;
@@ -2024,6 +2021,7 @@ bool NhlEnhancementsDialog::DrawInvitePrompt(ImGuiIO& io, const PadState& pad) {
 // B / Esc closes. The game gets no controller input while it shows, nor until the
 // closing button is let go (B would leave the lobby).
 bool NhlEnhancementsDialog::DrawInvitePicker(ImGuiIO& io, const PadState& pad) {
+  if (PlainMenu()) return DrawPlainPicker(io, pad);
   static bool closing = false;    // waiting for the buttons to be let go
   static uint16_t prev = 0xFFFF;  // a button held when it opens does nothing
   static int selected = 0, first = 0;

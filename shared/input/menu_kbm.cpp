@@ -199,6 +199,11 @@ void RequestArena(bool enable) { g_request_arena.store(enable, std::memory_order
 namespace { std::atomic<int> g_menu_repeat{1}; }
 void SetMenuRepeat(int n) { g_menu_repeat.store(n < 1 ? 1 : n, std::memory_order_relaxed); }
 int MenuRepeat() { return g_menu_repeat.load(std::memory_order_relaxed); }
+static std::atomic<long long> g_league_loading{0};  // since when (NowMs), 0 not
+bool LeagueLoading() {
+  const long long since = g_league_loading.load(std::memory_order_relaxed);
+  return since && NowMs() - since < 60'000;
+}
 bool ArenaRequested() { return g_request_arena.load(std::memory_order_relaxed) && MatchLoading()==MatchPhase::Intro; }
 void PresentArena(bool ready) { g_present_arena.store(ready, std::memory_order_relaxed); }
 bool ArenaVisible() { return g_present_arena.load(std::memory_order_relaxed) && ArenaRequested(); }
@@ -292,9 +297,11 @@ void OnAssetOpen(const char* path, size_t size) {
     if (has("matchupintro") && has(".vp6")) g_match_phase = MatchPhase::Intro;
     else if (has("overlay_0.big")) g_match_phase = MatchPhase::Scoreboard;
     else if (has("modeentry.big") || has("nhlmainmenubackground.big") ||
-             has("nhlsideselectscreen.big") || has("roomlistscreen.big") || has("onlinepostgame.big"))
+             has("mudhubscreen.big") || has("nhlsideselectscreen.big") || has("roomlistscreen.big") || has("onlinepostgame.big"))
       g_match_phase = MatchPhase::None;
   }
+  if (has("mudhubloadingscreen.big")) g_league_loading = NowMs();
+  else if (has(".big") && (has("\\screens\\") || has("/screens/") || has("nhlmainmenubackground"))) g_league_loading = 0;
   if (Boot() != BootScreen::Finished) {
     if (has("languageselect.big")) g_boot = BootScreen::Language;
     if (has("01_legal.big")) g_boot = BootScreen::Legal;

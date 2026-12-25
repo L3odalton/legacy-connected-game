@@ -268,7 +268,7 @@ void WriteFriend(uint8_t* item, const Friend& f) {
   std::memcpy(item + 0x08, f.name.data(), std::min<size_t>(f.name.size(), 15));
   StoreBE32(item + 0x18, f.online ? kFriendOnline | kFriendPlaying | kFriendJoinable : 0);
   StoreBE32(item + 0x24, f.online ? kTitleId : 0);
-  static const char presence[] = "Playing RinkSide";
+  static const char presence[] = "NHL Legacy";
   if (f.online) {
     StoreBE32(item + 0x40, uint32_t(sizeof(presence)));
     for (size_t i = 0; i < sizeof(presence); ++i) StoreBE16(item + 0x44 + i * 2, uint8_t(presence[i]));
@@ -736,6 +736,22 @@ void InviteToGame(uint64_t xuid) {
   }
   SendInvite(xuid, id);
   MarkFriendGame();
+}
+
+void RefreshFriends() {
+  static std::atomic<bool> busy{false};
+  if (!Cfg().enabled && !std::getenv("NHL_ONLINE_FRIENDS")) return;
+  if (busy.exchange(true)) return;
+  InviteWorker([] {  // waits for the server's answer
+    std::vector<Friend> list = FriendList();
+    std::stable_partition(list.begin(), list.end(), [](const Friend& f) { return f.online; });
+    {
+      std::lock_guard lock(g_live_mutex);
+      g_picker_friends = std::move(list);
+      g_picker_loaded = true;
+    }
+    busy = false;
+  });
 }
 
 void CloseInvitePicker() { g_picker_open.store(false); }

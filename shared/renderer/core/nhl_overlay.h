@@ -25,6 +25,7 @@
 #include <rex/ui/imgui_dialog.h>
 
 #include "shared/renderer/core/nhl_tunable_store.h"
+#include "shared/renderer/core/quick_menu_view.h"
 #include "online/client/network/online.h"
 
 namespace nhl::ui {
@@ -143,6 +144,15 @@ class NhlEnhancementsDialog : public rex::ui::ImGuiDialog {
   bool DrawInvitePicker(ImGuiIO& io, const PadState& pad);
   void DrawGamePopupList(ImGuiIO& io, const std::vector<nhl::online::InviteFriend>& friends,
                          bool loaded, int selected, int first);
+  // Without RinkSide's services (nhl_quick_menu.inc): the menu with Friends and Settings, the invite
+  // card and the friend picker, instead of the pages and prompts above.
+  static bool PlainMenu();
+  quick::Canvas QuickCanvas(ImGuiIO& io);
+  void ToggleByPad(const PadState& pad);
+  bool DrawPlainInvite(ImGuiIO& io, const PadState& pad);
+  bool DrawPlainPicker(ImGuiIO& io, const PadState& pad);
+  void DrawPlainMenu(ImGuiIO& io, const PadState& pad, bool opened);
+  bool card_shown_ = false;  // the invite card is up: Escape is not "quit the game"
   void DrawProfileTab();
   void DrawDeveloperTab(bool friend_game);  // NHL_DEV_OVERLAYS only
   void DrawFooter();

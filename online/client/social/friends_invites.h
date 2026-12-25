@@ -59,6 +59,8 @@ bool HasInviteSession();
 bool InvitePickerFriends(std::vector<InviteFriend>* out);
 void InviteToGame(uint64_t xuid);
 void CloseInvitePicker();
+// Asks the server for the list again, for InvitePickerFriends outside the picker (the F1 menu).
+void RefreshFriends();
 
 // Whether this console is in a game against a friend: the game it joined from an
 // accepted invite, or the one it invited a friend to (an invite marks the game
