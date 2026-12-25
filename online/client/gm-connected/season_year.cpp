@@ -3,10 +3,12 @@
 #include "online/client/gm-connected/season_year.h"
 
 #include "generated/default/nhllegacy_init.h"
+#include "online/client/gm-connected/payroll.h"
 
 #include <rex/logging.h>
 
 #include <algorithm>
+#include <array>
 #include <fstream>
 #include <sstream>
 #include <string>
@@ -24,6 +26,7 @@ constexpr uint32_t kStateSeason = 110;       // legacy-connected: the league's f
 struct Cap { int32_t year; uint32_t floor, cap, lowest, rookie; };
 int32_t g_own = 0;  // the season file's
 std::vector<Cap> g_caps;
+std::array<uint32_t, 2> g_table;  // the floor and the cap as last read from the table
 
 int32_t YearOf(int32_t day) {
   const int32_t z = day + 693901, era = z / 146097, doe = z - era * 146097;
@@ -85,6 +88,7 @@ extern "C" uint32_t nhl_season_date_year(uint8_t* base, uint32_t year) {
 REX_EXTERN(sub_82A22190);
 
 void nhl_season_league(PPCContext& ctx, uint8_t* base, uint32_t league, bool gm_connected) {
+  nhl_payroll_reset();
   const uint32_t states = REX_LOAD_U32(kStates);
   if (!league || !states) return;
   // sub_82A22190(r3 = manager, state, out, league, tier, team): 1 when the league has that state.
@@ -134,29 +138,38 @@ extern "C" REX_FUNC(sub_82BBCAE8) {
   const Cap& c = g_caps[std::min<size_t>(year - g_caps.front().year, g_caps.size() - 1)];
   const uint32_t value = row == 0 ? c.floor : row == 1 ? c.cap : row == 3 ? c.lowest : row == 4 ? c.rookie : 0;
   if (value) ctx.r3.u64 = value;
+  if (row < 2) g_table[row] = ctx.r3.u32;
 }
 
-// sub_82B5F0E0(r3 = &the salary cap's settings, r4 = a club's money, r5 = the club's players, r6 = &today): what is
-// wrong with it, 0 = nothing: 1 over the cap, 2 under the floor, 4 a player below the lowest salary... A club with a
-// problem cannot play a GM Connected game, and each advance lets the CPU redo its roster and lines. With a season's real
-// numbers that hits many clubs: contracts signed under an earlier season's lowest salary stay valid, and the rosters
-// hold less money than the real clubs owe. So the club check (sub_82B5F9B0) leaves these two out in such a season; the
-// CPU's own planning still sees the floor.
-REX_EXTERN(__imp__sub_82B5F0E0);
-extern "C" REX_FUNC(sub_82B5F0E0) {
-  constexpr uint32_t kClubCheckLr = 0x82B5FA48;
-  if (!nhl_season_k || uint32_t(ctx.lr) != kClubCheckLr) return __imp__sub_82B5F0E0(ctx, base);
-  // {floor, cap, lowest, rookie, first day, last day, days}
-  constexpr uint32_t kFloor = 0, kLowest = 2, kWords = 7;
-  constexpr uint32_t kSlack = 4000;  // the check takes this much off the floor
-  const uint32_t stack = ctx.r1.u32, settings = REX_LOAD_U32(ctx.r3.u32);
-  ctx.r1.u32 = stack - 128;
-  REX_STORE_U32(ctx.r1.u32, stack);
-  const uint32_t copy = ctx.r1.u32 + 84;
-  REX_STORE_U32(copy - 4, copy);
-  for (uint32_t i = 0; i < kWords; ++i)
-    REX_STORE_U32(copy + 4 * i, i == kLowest ? 0 : i == kFloor ? kSlack : REX_LOAD_U32(settings + 4 * i));
-  ctx.r3.u64 = copy - 4;
-  __imp__sub_82B5F0E0(ctx, base);
-  ctx.r1.u32 = stack;
+// sub_82AF9D58(r3 = the league calendar): the season has changed, the salary cap's settings follow. The game keeps
+// its own cap when that is higher, and raises it and the floor together until every club's commitments fit under it.
+// With a season's real figures the figures count; a club above them is over the cap (payroll.cpp).
+REX_EXTERN(__imp__sub_82AF9D58);
+REX_EXTERN(sub_82B4F338);  // announces the settings
+REX_EXTERN(sub_82B57E18);  // stores them in the league's states 15 to 19
+REX_EXTERN(sub_82B5F620);  // stores every club's money
+REX_EXTERN(sub_82B6DF90);  // (salary cap manager, season from 0)
+extern "C" REX_FUNC(sub_82AF9D58) {
+  constexpr uint32_t kManager = 0x83BDC414, kSettings = 0x83A15328;
+  if (!nhl_season_k || g_caps.empty()) return __imp__sub_82AF9D58(ctx, base);
+  const uint32_t manager = REX_LOAD_U32(kManager), season = REX_LOAD_U32(ctx.r3.u32 + 12) - 2014;
+  const auto call = [&](auto* fn, uint32_t a, uint32_t b) {
+    PPCContext c = ctx;
+    c.r1.u64 = ctx.r1.u32 - 0x80;
+    REX_STORE_U32(c.r1.u32, ctx.r1.u32);
+    c.r3.u64 = a;
+    c.r4.u64 = b;
+    fn(c, base);
+  };
+  g_table = {};
+  call(sub_82B6DF90, manager, season);
+  if (g_table[0] && g_table[1]) {  // it read them
+    REXLOG_INFO("[season] the salary cap of {}: {} to {} (the game: {} to {}), lowest salary {}", kFirst + nhl_season_k + season,
+                g_table[0], g_table[1], REX_LOAD_U32(kSettings), REX_LOAD_U32(kSettings + 4), REX_LOAD_U32(kSettings + 8));
+    REX_STORE_U32(kSettings, g_table[0]);
+    REX_STORE_U32(kSettings + 4, g_table[1]);
+    call(sub_82B57E18, kSettings, 0);
+  }
+  call(sub_82B5F620, manager, 0);
+  call(sub_82B4F338, manager, 0);
 }

@@ -24,6 +24,7 @@
 #include <rex/system/function_dispatcher.h>
 #include <rex/types.h>
 
+#include "online/client/gm-connected/payroll.h"
 #include "online/client/gm-connected/season_year.h"
 #include "generated/default/nhllegacy_init.h"
 #include "online/client/gm-connected/gmc32.h"
@@ -218,7 +219,11 @@ extern "C" REX_FUNC(sub_83179A68) {
 // (sub_82BB5D60, a call through its overwritten vtable). Offline franchises run the same code.
 REX_EXTERN(__imp__sub_82B5F560);
 extern "C" REX_FUNC(sub_82B5F560) {
-  if (ctx.r4.u32 < uint32_t(GMC32(30, 32))) return __imp__sub_82B5F560(ctx, base);
+  if (const uint32_t team = ctx.r4.u32; team < uint32_t(GMC32(30, 32))) {
+    const uint32_t caller = uint32_t(ctx.lr), yearly = REX_LOAD_U32(ctx.r3.u32 + team * 332 + 4);
+    __imp__sub_82B5F560(ctx, base);
+    return nhl_payroll_recounted(ctx, base, team, caller, yearly);
+  }
   static std::atomic<int> logged{0};
   if (logged.fetch_add(1) < 8)
     REXLOG_INFO("[gmc] club {} has no salary cap record: nothing to work out (lr {:08X})", int32_t(ctx.r4.u32),

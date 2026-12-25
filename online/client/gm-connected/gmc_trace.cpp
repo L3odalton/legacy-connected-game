@@ -23,6 +23,7 @@
 #include <rex/types.h>
 
 #include "generated/default/nhllegacy_init.h"
+#include "online/client/gm-connected/payroll.h"
 #include "online/client/gm-connected/gmc_perf.h"
 #include "shared/diagnostics/dev_watch.h"
 
@@ -359,7 +360,12 @@ GMC_TRACE_ROSTER(sub_82B93E88, "skaters")
 GMC_TRACE_ROSTER(sub_82B94050, "skaters out")
 GMC_TRACE_ROSTER(sub_82B93EE8, "goalies")
 GMC_TRACE_ROSTER(sub_82B940B0, "goalies out")
-GMC_TRACE_ROSTER(sub_82B5F9B0, "problem")
+extern "C" REX_FUNC(sub_82B5F9B0) {
+  const uint32_t lr = uint32_t(ctx.lr);
+  nhl_payroll_club_check(ctx, base);  // the game's, with a season's real limits (payroll.cpp)
+  if (Tracing() && lr > 0x831A3360 && lr < 0x831A3480)
+    REXLOG_INFO("[gmc] roster check: problem -> {}", int32_t(ctx.r3.u32));
+}
 GMC_TRACE_ROSTER(sub_82B7D9E8, "lines state")
 
 // The lines' slots (sub_82B7CE50(r3 = lines): 21 groups of up to 5 roster indices at +4, the group

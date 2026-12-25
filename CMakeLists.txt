@@ -342,7 +342,7 @@ if(NHLLEGACY_VULKAN_BACKEND)
     # GM Connected with 32 teams: the league code's changed functions (tools/codegen/gmc32_gen.py,
     # documentation/online/gmc-32-teams.md) and the switch they read.
     target_sources(nhllegacy PRIVATE online/client/gm-connected/gmc32.cpp online/client/gm-connected/gmc32_patched.gen.cpp
-        online/client/gm-connected/season_year.cpp offline/franchise/fantasy_draft_check.cpp)
+        online/client/gm-connected/season_year.cpp online/client/gm-connected/payroll.cpp offline/franchise/fantasy_draft_check.cpp)
     # Offline leagues with 32 teams: a simulation guard (offline/franchise/bagm32.cpp, documentation/game/bagm-32-teams.md).
     target_sources(nhllegacy PRIVATE offline/franchise/bagm32.cpp)
     # HUT store: coin price only, no Microsoft Points option (online/client/hut/hut_store.cpp).
