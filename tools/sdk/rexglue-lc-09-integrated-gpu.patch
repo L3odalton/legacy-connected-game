@@ -525,7 +525,7 @@ index 2ba5d7237f5b..faa8a59fa237 100644
      // Only values the host computes exactly, however it orders the operations.
      float scale = pa_cl_vte_cntl.vport_z_scale_ena
 diff --git a/src/graphics/vulkan/command_processor.cpp b/src/graphics/vulkan/command_processor.cpp
-index 0cc3bb523c91..189225414a56 100644
+index 007dc286007f..852550a3e467 100644
 --- a/src/graphics/vulkan/command_processor.cpp
 +++ b/src/graphics/vulkan/command_processor.cpp
 @@ -2676,6 +2676,9 @@ void VulkanCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr, uint32_t frontb

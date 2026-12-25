@@ -571,7 +571,7 @@ index ac626e58140c..a12b6539d81f 100644
  }
  
 diff --git a/src/graphics/vulkan/command_processor.cpp b/src/graphics/vulkan/command_processor.cpp
-index 729f5afe54ad..0cc3bb523c91 100644
+index ab5411d37aa9..007dc286007f 100644
 --- a/src/graphics/vulkan/command_processor.cpp
 +++ b/src/graphics/vulkan/command_processor.cpp
 @@ -1322,6 +1322,8 @@ bool VulkanCommandProcessor::SetupContext() {
