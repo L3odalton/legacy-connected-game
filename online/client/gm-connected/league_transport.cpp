@@ -121,7 +121,9 @@ uint32_t LeagueTarget(const uint8_t* sa) {
   std::memcpy(&ip, sa + 4, 4);
   const uint16_t port = uint16_t((sa[2] << 8) | sa[3]);
   const uint32_t server = Cfg().server;
-  if (port != 80 || !IsLoopbackOrAny(ip) || !server || ip == server) return 0;
+  if (!IsLoopbackOrAny(ip) || !server || ip == server) return 0;
+  // A second game on this PC (server 127.0.0.2): 127.0.0.1 is the first one's helper, on every port.
+  if (port != 80 && (!ip || !IsLoopbackOrAny(server))) return 0;
   return server;
 }
 

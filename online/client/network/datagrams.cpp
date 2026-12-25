@@ -636,6 +636,10 @@ int SendDatagram(uint8_t* base, uint32_t socket, SOCKET native, const uint8_t* d
                     IpStr(addr.sin_addr.s_addr));
     }
   }
+  // Still 127.0.0.1 while the server is another loopback address: that is another game's helper.
+  if (addr.sin_addr.s_addr == loopback && loopback != LocalAddr() && loopback != Cfg().server &&
+      nhl::online::detail::IsLoopbackOrAny(Cfg().server))
+    addr.sin_addr.s_addr = Cfg().server;
   if (Tunneled() && IsTunnelAddress(addr.sin_addr.s_addr)) {
     std::vector<char> packet(16 + length);
     std::memcpy(packet.data(), "NHLT\x04\0\0\0", 8);

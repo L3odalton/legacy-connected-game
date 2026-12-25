@@ -158,7 +158,8 @@ NHL_SERVICE_HOOK(__imp__NetDll_XNetServerToInAddr) {
   uint32_t out = ina ? std::byteswap(ina) : Cfg().server;
   // A site on loopback is the server's own address only when the server is on this PC (the
   // XLSP remap the league service needs comes from these lookups: see LeagueTarget).
-  if (IsLoopbackOrAny(out) && !IsLoopbackOrAny(Cfg().server)) out = Cfg().server;
+  // With the server on 127.0.0.2 (a second game here) 127.0.0.1 is another game's helper.
+  if (IsLoopbackOrAny(out)) out = Cfg().server;
   if (ctx.r6.u32) std::memcpy(base + ctx.r6.u32, &out, 4);
   // Rare (a lookup per XLSP site and session), and what a "not available" report needs.
   REXLOG_INFO("[online] XNetServerToInAddr({:08X}, svc {:08X}) -> {} (from {:08X})", ina, svc, IpStr(out),
