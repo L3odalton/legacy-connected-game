@@ -390,8 +390,6 @@ if(NHLLEGACY_VULKAN_BACKEND)
     target_sources(nhllegacy PRIVATE shared/performance/frame_pacing.cpp)
     # Allocator push/counter atomics without the global lock (NHL_FREELIST_LOCK=global = old).
     target_sources(nhllegacy PRIVATE shared/runtime/freelist_lock.cpp)
-    # Pre-recorded shader/pipeline storage merged on boot (shader_seed.* by the exe).
-    target_sources(nhllegacy PRIVATE shared/media/shader_seed.cpp)
     # Netcode determinism: sim jobs on the sim thread (NHL_DET_SYNCJOBS=1), pass timer
     # (NHL_DET_PASS_TIMER=1).
     target_sources(nhllegacy PRIVATE online/client/netplay/sim_sync_jobs.cpp)
@@ -615,7 +613,7 @@ target_precompile_headers(nhllegacy PRIVATE
     "$<$<COMPILE_LANGUAGE:CXX>:<rex/system/kernel_state.h$<ANGLE-R>>"
     "$<$<COMPILE_LANGUAGE:CXX>:<rex/graphics/graphics_system.h$<ANGLE-R>>"
     "$<$<COMPILE_LANGUAGE:CXX>:${REXGLUE_ENTRYPOINT_INCLUDE_DIR}/nhllegacy_init.h>")
-set(_nhl_no_pch_regex "(^|/)(account|chat|cpu_affinity|cpu_sampler|dev_watch|favorite_schedule|hang_watchdog|image_dump|injection_registry|live_score|modern_team_assets|name_tags|netplay|nhl_lobby_pictures|nhl_rating_card|plume_present|present_grade_compat|rinksave/upgrade|shader_seed|spirv_builder|vp6_bridge|windowed_app_main_win)[.](cpp|cc)$")
+set(_nhl_no_pch_regex "(^|/)(account|chat|cpu_affinity|cpu_sampler|dev_watch|favorite_schedule|hang_watchdog|image_dump|injection_registry|live_score|modern_team_assets|name_tags|netplay|nhl_lobby_pictures|nhl_rating_card|plume_present|present_grade_compat|rinksave/upgrade|spirv_builder|vp6_bridge|windowed_app_main_win)[.](cpp|cc)$")
 get_target_property(_nhl_pch_sources nhllegacy SOURCES)
 list(FILTER _nhl_pch_sources INCLUDE REGEX "[.](cpp|cc)$")
 list(REMOVE_ITEM _nhl_pch_sources ${REXGLUE_ENTRYPOINT_GENERATED_SOURCES})

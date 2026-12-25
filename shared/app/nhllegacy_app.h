@@ -20,9 +20,9 @@
 #include "shared/app/fast_boot.h"
 #include "online/client/social/discord_presence.h"
 #include "shared/performance/frame_pacing.h"
+#include "shared/renderer/core/shader_progress.h"
 #include "shared/diagnostics/headless.h"
 #include "shared/diagnostics/runtime_pgo.h"
-#include "shared/media/shader_seed.h"
 #include "shared/media/user_music.h"
 #include "shared/frontend/modern_teams.h"
 #include "shared/frontend/branding.h"
@@ -647,6 +647,22 @@ class NhllegacyApp : public rex::ReXApp {
     if (auto* memory = runtime()->memory()) nhl::mods::ApplyDataPatches(memory->TranslateVirtual<uint8_t*>(0));
   }
 
+  void OnShaderStorageLoading() override {
+#if defined(NHL_HAVE_VULKAN_BACKEND)
+    auto* gs = static_cast<rex::graphics::GraphicsSystem*>(runtime()->graphics_system());
+    if (!imgui_drawer() || !gs) return;
+    shader_progress_ = std::make_unique<nhl::ui::ShaderProgressDialog>(imgui_drawer(), [gs] {
+      const auto& progress = gs->command_processor()->shader_storage_progress();
+      return std::pair<uint32_t, uint32_t>(progress.done.load(), progress.total.load());
+    });
+#endif
+  }
+  void OnShaderStorageLoaded() override {
+#if defined(NHL_HAVE_VULKAN_BACKEND)
+    shader_progress_.reset();
+#endif
+  }
+
   // The game's thread is made and not started yet.
   void OnPostLaunchModule(rex::system::XThread*) override {
 #if defined(NHL_HAVE_VULKAN_BACKEND)
@@ -680,10 +696,6 @@ class NhllegacyApp : public rex::ReXApp {
     const std::filesystem::path cache_dir = cache_root() / "guest";
     std::error_code ec;
     std::filesystem::create_directories(cache_dir, ec);
-#ifdef NHL_HAVE_VULKAN_BACKEND
-    // Before the SDK opens shader storage (after OnPostSetup).
-    nhl::shader_seed::Merge(rex::filesystem::GetExecutableFolder(), cache_root());
-#endif
 
     const std::filesystem::path loose_root = game_data_root() / "_compiled";
     // Player mods (<game>/mods): read before anything below serves or patches a game file.
@@ -1383,6 +1395,7 @@ class NhllegacyApp : public rex::ReXApp {
     }).detach();
   }
   std::unique_ptr<nhl::ui::NhlChatDialog> chat_overlay_;  // text chat box
+  std::unique_ptr<nhl::ui::ShaderProgressDialog> shader_progress_;  // before the game starts
   std::unique_ptr<nhl::ui::NhlRatingCard> rating_card_;   // post-game rating summary
   std::unique_ptr<nhl::ui::NhlScorerBanner> scorer_banner_;  // EASHL "scored by" banner
   std::unique_ptr<nhl::ui::NhlLobbyPictures> lobby_pictures_;  // pictures beside gamertags

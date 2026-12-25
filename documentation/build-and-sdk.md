@@ -136,7 +136,7 @@ Inside `if(NHLLEGACY_VULKAN_BACKEND)` (the shipping build): `shared/renderer/cor
 generated import tracer and `gmc32_patched.gen.cpp` (that one is included), `spectate_ui`,
 `overtime`, `shootout_camera`, `camera_probe`, `camera_director_lock`, `composite_readback`,
 `pro_unlocks`, `dev_watch`, `crash_report`, `audio_probe`, `cpu_sampler`, `score_probe`,
-`frame_pacing`, `freelist_lock`, `shader_seed`, `sim_sync_jobs`, `sim_camera_gate`, `sim_rng`,
+`frame_pacing`, `freelist_lock`, `sim_sync_jobs`, `sim_camera_gate`, `sim_rng`,
 `heap_guard`, `script_stack_guard`. Opus 1.5.2 is fetched with `FetchContent` (URL hash pinned) and
 linked statically.
 
@@ -167,7 +167,7 @@ sources only. Generated sources skip it (`SKIP_PRECOMPILE_HEADERS`), so their co
 ccache keys are unchanged. Sources in `_nhl_no_pch_regex` (account, chat, cpu_affinity,
 cpu_sampler, dev_watch, favorite_schedule, image_dump, injection_registry, live_score,
 modern_team_assets, name_tags, netplay, nhl_lobby_pictures, nhl_rating_card, plume_present,
-present_grade_compat, shader_seed, spirv_builder, vp6_bridge, windowed_app_main_win) compile without
+present_grade_compat, spirv_builder, vp6_bridge, windowed_app_main_win) compile without
 it because the PCH changed their code. The rest get `shared/app/pch_fixup.h` force-included (records which
 copy constructors thrown standard exceptions need; clang's Microsoft ABI does not store that in a
 PCH). After editing the PCH list delete `CMakeFiles/nhllegacy.dir/cmake_pch.hxx.pch` in the build
@@ -260,6 +260,17 @@ Optimized-build facts (`documentation/archive/dev-readme.md`): the shipped runti
 hard-import `amd_fidelityfx_vk.dll`, so the game needs it beside its exe or the loader fails
 with `STATUS_DLL_NOT_FOUND` (`0xC0000135`); `tools/release/package_online.ps1` copies it from the SDK
 install's `bin/`.
+
+### Shader seed
+
+A folder `shader_seed\` beside `nhllegacy.exe` with `454109EC.xsh` (the game's shaders), `454109EC.fbo.vk.xpso` (pipeline
+descriptions) and `454109EC.fbo.vk.xrtp` (render target transfers, dumps, resolves) lets the first start prepare every
+pipeline the seed knows before the game runs ([frontend-and-assets.md](game/frontend-and-assets.md) 18). `tools\e2e\shader_seed_capture.ps1
+-GameRoot <game> -Out <folder>` records it in scripted sessions (about 70 minutes, headless). The files hold the game's
+shader microcode: they stay out of git and go into the package from outside. Never ship `shaders\local\*.vkcache`, which
+fits one GPU and driver. After a change of `PipelineDescription::kVersion`, `Modification::kVersion` or the `.xrtp`
+version, record again: the game ignores an old seed with a warning. `play:` lines of `[vk-pipeline]` in a log of a first start
+are what a seed misses; `-From <older seed>` adds to one.
 
 ### Build variants at a glance
 
@@ -431,6 +442,7 @@ and what it depends on.
 | 10 | `reduced-scene`: scene resolution, one sample | 05, 07, 09 | no: 11 |
 | 11 | `scene-aa`: SMAA on the scene, no game FXAA | 03, 07, 10 | yes |
 | 12 | `cpu-time`: less CPU time per draw | 07 | yes |
+| 13 | `shader-preparation`: stored pipelines prepared before the start with progress, seeds for every GPU | 05, 07, 09, 11 | yes, without the game's progress display (`shader_progress.h`) |
 
 "Yes" is about the text of the patches; no state but the last has been compiled. 07 without 08 is known not to link.
 

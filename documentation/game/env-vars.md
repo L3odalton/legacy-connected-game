@@ -166,6 +166,7 @@ set it before launching. Context for the probes is in [probes-and-diagnostics.md
 | `NHL_VK_NET_FORCE_AT` | Float: force alpha-test with this reference on the net | `vk_backend.cpp` |
 | `NHL_VK_NO_ATOC_FIX` | Any: disable the alpha-to-coverage emulation (the rink net renders opaque on the FSI path without it; default fix on) | `vk_backend.cpp` |
 | `NHL_VK_ATOC_REF` | Float cutoff for the alpha-to-coverage emulation (default 0.5) | `vk_backend.cpp` |
+| `NHL_VK_TEST_DEVICE` | A list such as `nocull+d24`: `nocull` (no cull distances), `nostencilexport` (as NVIDIA), `d24` (a D24 depth format whose encoding differs from the host's, as NVIDIA and Intel): takes the shader and transfer paths of such a GPU on one that has more, to test the shader seed. The depth format itself stays the host's | SDK `vulkan_device.cpp` |
 | `NHL_HOTKEY_CAPTURE` | `1`: F9 toggles a streaming GPU capture into `gpu_trace/scene_NN/<title>_stream.xtr` | `cp.cpp`, `vk_backend.cpp` |
 
 ## Lockstep netplay and determinism

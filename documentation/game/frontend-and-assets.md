@@ -129,7 +129,7 @@ proportions on a transparent square canvas and is not drawn in the sidebar.
 | Keyboard and mouse in the menus (arrows/WASD = d-pad, Space = A, left click selects the pointed control, Esc/Backspace/right click = B, wheel = up/down, X, Y, Q/E = bumpers, Tab = Start; off in a match; with no controller the keyboard is controller 1, reported connected by the capabilities hook in `online/client/netplay/netplay_hooks.cpp`; Enter confirms in interactive full-screen menus and opens chat during gameplay, T opens menu chat; launcher setting `menu_kbm`, on by default). PRESS START takes any button, trigger or key (not modifiers/F-keys), always: from `03_pressstart.big` opening to the next `fe\` file (`menu_kbm::OnAssetOpen` from `shared/filesystem/loose_tree_device.cpp`); buttons held as the title leaves stay hidden from the next screen until released. The full-screen menu also queues early presses during initialization and holds them until the title accepts Start. The generated welcome movie calls its own Continue delegate on transition completion. `WithDirectLobby` routes the main menu's OPTION_TOP directly to `gLoginMenuAction` with `gLoadRoomListCb` and the default filter. Pointer clicks on other tiles resolve the visible ordinal against the current menu holder, excluding headers and hidden items. The manager sets that index and activates the selected item directly. `WithPointerRows` selects the clicked row in session settings and standard confirmations before the native handler runs. The notification clears its hidden button binding so it cannot intercept Y. A key counts only while Windows (`GetAsyncKeyState`) also says it is down: the SDK window drops `WM_SYSKEYUP`, so a key let go under Alt (or out of focus) would stay down in ImGui and hold its button on controller 1 for good, killing the real pad's press of it | `shared/input/menu_kbm.*`, fed by `NhlEnhancementsDialog::FeedMenuKeys` (`shared/renderer/core/nhl_overlay.cpp`) |
 | Crash report files (`logs/crash_*.txt`) | `shared/diagnostics/crash_report.*` |
 | Helmet/glove composite texture bug fix | `shared/media/composite_readback.cpp` |
-| Pipeline/shader cache seeding | `shared/media/shader_seed.*` |
+| Pipeline/shader preparation before the game starts | SDK `InitializeShaderStorage`; progress: `shared/renderer/core/shader_progress.h` |
 | VP6 movie decode via ffmpeg | `shared/media/vp6_bridge.*` (called from `shared/media/vp6_hooks.cpp`) |
 | Loose `.dds` -> `.rx2` conversion ABI | `shared/filesystem/rx2_ffi.h` |
 | Menu latency probe | `shared/diagnostics/menu_probe.*` |
@@ -190,10 +190,9 @@ If `--game_data_root` is empty and a folder `game` exists next to the exe, use i
 ### `OnPostSetup()`
 Builds the asset view the guest sees:
 1. Window title "RinkSide". Creates `<cache_root>/guest` (the guest's `cache:` scratch).
-2. `nhl::shader_seed::Merge(exe folder, cache_root())` before the SDK opens shader storage (Vulkan build).
-3. `loose_root = <game_data_root>/_compiled`; `nhl::mods::Scan(<game_data_root>)` reads the player mods and their patches ([mods.md](mods.md)). Removes `<cache>/guest/fe` (older runs wrote there; a scratch folder wins as a whole over the loose file's folder, so generated files go in the generated root instead).
-4. `LooseTreeDevice::SetGeneratedRoot(<cache_root>/generated)`, then `nhl::modern::PrepareAssets(loose_root, <game_data_root>/_mods)` and `nhl::branding::PrepareAssets(loose_root, generated)`.
-5. If `_compiled` exists: a `UnionDevice("\\CACHE", cache_dir, loose_root, <game_data_root>/_loose_tex)` is registered and symlinked as `cache:`; else a plain writable `HostPathDevice`. Logs `[loose-overlay] mounted ...` or a warning when the loose layer is unavailable (`UnionDevice::lower_active()`).
+2. `loose_root = <game_data_root>/_compiled`; `nhl::mods::Scan(<game_data_root>)` reads the player mods and their patches ([mods.md](mods.md)). Removes `<cache>/guest/fe` (older runs wrote there; a scratch folder wins as a whole over the loose file's folder, so generated files go in the generated root instead).
+3. `LooseTreeDevice::SetGeneratedRoot(<cache_root>/generated)`, then `nhl::modern::PrepareAssets(loose_root, <game_data_root>/_mods)` and `nhl::branding::PrepareAssets(loose_root, generated)`.
+4. If `_compiled` exists: a `UnionDevice("\\CACHE", cache_dir, loose_root, <game_data_root>/_loose_tex)` is registered and symlinked as `cache:`; else a plain writable `HostPathDevice`. Logs `[loose-overlay] mounted ...` or a warning when the loose layer is unavailable (`UnionDevice::lower_active()`).
 
 ### `OnConfigureFonts`, `OnCreateDialogs` (Vulkan build)
 - Fonts: `NhlChatDialog::AddFont`, `NhlEnhancementsDialog::AddFonts`, `NhlRatingCard::AddIcons`.
@@ -671,9 +670,9 @@ Replaces the decoded pixels of VP6 menu movies with frames decoded by ffmpeg on 
 
 ---
 
-## 18. `shared/media/shader_seed.h/.cpp`
+## 18. Shader preparation
 
-`nhl::shader_seed::Merge(seed_dir, cache_root)` (from `OnPostSetup`, Vulkan build, before the SDK opens shader storage). Files `shader_seed.<name>` beside the exe are merged into `<cache_root>/shaders/shareable/<name>` (`<title>.xsh` shaders, `<title>.fsi.vk.xpso` pipelines): copied if the storage file is missing or has a different header (`.xsh` header 8 bytes, `.xpso` 12), otherwise records are appended, unless the storage already holds the seed's records in one piece (then nothing is appended). A marker `<name>.seeded-<seed size>` prevents repeats; it is written only after a successful write, and older `.seeded-*` markers of that file are removed. Avoids a 0.2-0.8 s freeze at the first draw needing each pipeline. Seeds are guest Xenos state (driver independent).
+Before the game starts, the SDK creates every pipeline in its storage and in the seed (`shader_seed\` beside the exe: `454109EC.xsh`, `454109EC.fbo.vk.xpso`, `454109EC.fbo.vk.xrtp`; [build-and-sdk.md](../build-and-sdk.md)), on a thread of its own while the window goes on painting. `ShaderProgressDialog` (`shared/renderer/core/shader_progress.h`) shows "Preparing shaders 120 / 300" once it has taken half a second: the first start with a GPU or driver. Seeds hold the guest's shaders and draw state, not one GPU's binaries, and what differs between vendors is worked out when they are read.
 
 ---
 

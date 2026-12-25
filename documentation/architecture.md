@@ -153,7 +153,7 @@ per file are in [re/function-index.md](re/function-index.md), [game/](game/) and
 | Area | Files | One line |
 |---|---|---|
 | App | `main.cpp`, `nhllegacy_app.h`, `pch_fixup.h` (force-included after the PCH, see [build-and-sdk.md](build-and-sdk.md)), `present_grade_compat.cpp` (defines the `present_grade_*` cvars), `menu_speed_assets.inc`, `branding.h`, `branding_assets.cpp`, `modern_teams.h`, `modern_team_assets.cpp`, `favorite_schedule.*`, `favorite_team_probe.cpp`, `language.*`, `profile.cpp`, `kernel_stubs.cpp` | Window title "RinkSide", generated menu assets, modern team logos, favourite-team tile, language memory, player 1 profile from `NHL_PROFILE_NAME`, XUsbcam stubs |
-| File system | `union_device.*`, `loose_tree_device.*`, `injection_registry.*`, `rx2_ffi.h`, `shader_seed.*` | `cache:` union of a writable scratch dir over the read-only `_compiled` loose tree; `.dds` to `.rx2` synthesis; shader seed merge |
+| File system | `union_device.*`, `loose_tree_device.*`, `injection_registry.*`, `rx2_ffi.h` | `cache:` union of a writable scratch dir over the read-only `_compiled` loose tree; `.dds` to `.rx2` synthesis |
 | Input and dev drivers | `input_block.cpp`, `pad_tuning.*`, `dev_pad.*`, `dev_watch.*`, `fast_boot.*`, `dev_bench_seed.cpp`, `menu_probe.*` | Pad override and overlay input gate; scripted pad `NHL_DEV_PAD`; write watchpoints; fast boot clock; bench seed |
 | Performance | `cpu_affinity.cpp`, `cpu_sampler.cpp`, `frame_pacing.*`, `freelist_lock.cpp`, `thread_probe.cpp` | P-core pinning, 1 ms timer, sampler, frame cap through guest vblank rate, lock-free allocator atomics |
 | Stability | `crash_report.*`, `heap_guard.cpp`, `script_stack_guard.cpp`, `diag_hooks.cpp` | `logs/crash_*.txt`, guard on engine `free` (`sub_82714390`), guard on the front-end script stack, diagnostics |
@@ -328,7 +328,7 @@ on the CPU. See [renderer.md](renderer.md).
 | Crash reports | `logs/crash_<UTC time>.txt` beside the exe | `shared/diagnostics/crash_report.cpp` | launcher uploads to `/api/reports` |
 | Guest scratch `cache:` | `<cache_root>/guest` (SDK `cache_root`, `--cache_root`) | game | game; `fe/` subfolder is deleted on every start |
 | Generated menu assets | `<cache_root>/generated` | `branding::PrepareAssets` | `LooseTreeDevice::SetGeneratedRoot` |
-| Shader storage seed | `shader_seed.*` files beside the exe, merged into the SDK shader storage in `OnPostSetup` | release packaging | `shared/media/shader_seed.cpp` |
+| Shader storage seed | `shader_seed\454109EC.xsh`, `.fbo.vk.xpso`, `.fbo.vk.xrtp` beside the exe, merged by the SDK into the shader storage and prepared before the game starts | release packaging | SDK `vulkan/pipeline_cache.cpp` (`InitializeShaderStorage`) |
 | Server address in a release | `server.txt` in the release root | `package_online.ps1 -Server` | launcher/setup |
 | Build caches | `%LOCALAPPDATA%\rinkside-build-cache` (`RINKSIDE_CACHE_DIR`) | build scripts | see [build-and-sdk.md](build-and-sdk.md) |
 | Blaze server config | `zamboni-config.yml` per slot (`online/blazeserver/ZamboniConfig.cs`), `game-server-provider-config.yml` | operator | Blaze |
