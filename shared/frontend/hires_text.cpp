@@ -48,6 +48,7 @@ constexpr uint32_t kDevice = 0x83D94774;      // the font renderer's device
 constexpr uint32_t kLockTimeout = 0x823221A4;  // what the game's lock calls pass
 constexpr uint32_t kFormatK8 = 0x41000008;     // the pages' format, 18 once in the object
 constexpr int kMaxScale = 4;
+constexpr size_t kMaxWaiting = 2048;
 
 int g_scale = 1;
 
@@ -173,6 +174,8 @@ void DrawLarge(PPCContext& parent, uint8_t* base, uint32_t rasterizer, uint32_t 
       REXLOG_INFO("[hires-text] {} glyphs drawn {}x in {} ms, {} touch their cell's edge, {} enlarged instead", drawn, n,
                   g_micros.load() / 1000, g_cut.load(), g_plain.load());
     std::lock_guard lock(g_mutex);
+    // The game may draw one and never use it. Without its large drawing one is enlarged.
+    if (g_glyphs.size() >= kMaxWaiting) g_glyphs.clear();
     g_glyphs[image] = std::move(g);
     if (drawn % 500 == 0) REXLOG_INFO("[hires-text] {} waiting for their page, {} large pages", g_glyphs.size(), g_pages.size());
   }

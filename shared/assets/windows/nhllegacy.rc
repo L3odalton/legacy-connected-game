@@ -1,0 +1,2 @@
+// Window and taskbar icon of the game (the SDK's window class loads "MAINICON").
+MAINICON ICON "nhllegacy.ico"

@@ -113,7 +113,7 @@ function RunOnce([string]$name) {
     $ini = Join-Path (Split-Path $exePath) "nhl_enhancements.ini"
     if ($Light) {
         Set-Content -Path $ini -Value (@("display_mode=0", "fullscreen=0", "window_width=640", "window_height=360",
-            "render_1080p=0", "supersampling=1", "anisotropic=0", "fxaa=0", "shadow_filter_linear=0",
+            "render_1080p=0", "supersampling=1", "anisotropic=0", "scene_aa=0", "shadow_filter_linear=0",
             "ffx_effect=bilinear", "fps_cap=$FpsCap") -join "`n")
         $env:NHL_VK_FULLSCREEN = "0"
         $env:NHL_VK_WINDOW = "640x360"

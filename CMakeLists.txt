@@ -45,6 +45,8 @@ set(NHLLEGACY_SOURCES
     offline/mods/mods.cpp
     shared/app/language.cpp
     shared/performance/perf_mode.cpp
+    shared/performance/player_models.cpp
+    shared/performance/db_checksum.cpp
     shared/diagnostics/cp_prof.cpp
     online/client/profile/account.cpp
     online/client/network/http_session.cpp
@@ -87,6 +89,8 @@ set(NHLLEGACY_SOURCES
     shared/media/user_music.cpp
     # The season's goal horns, played through it (_mods/goal_horns/<team>.mp3).
     shared/media/goal_horn.cpp
+    # The volumes of nhl_enhancements.ini, kept in step with the game's own Volume Settings.
+    shared/media/volumes.cpp
     # Intel hybrid (P/E-core) thread placement: pins the process default CPU set to
     # the Performance cores so the recomp's heavy threads don't land on E-cores.
     # Env-gated (NHL_PIN_PCORES, default ON); no-op on AMD / non-hybrid CPUs. Called
@@ -146,7 +150,7 @@ set(NHLLEGACY_SOURCES
 )
 
 if(WIN32)
-    add_executable(nhllegacy WIN32 ${NHLLEGACY_SOURCES} shared/assets/windows/rinkside.rc)
+    add_executable(nhllegacy WIN32 ${NHLLEGACY_SOURCES} shared/assets/windows/nhllegacy.rc)
     # Test copies run unseen with NHL_HEADLESS=1 (cloaked by DWM, no taskbar button, no focus).
     target_sources(nhllegacy PRIVATE shared/diagnostics/headless.cpp)
     target_link_libraries(nhllegacy PRIVATE dwmapi)

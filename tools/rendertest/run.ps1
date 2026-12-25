@@ -5,6 +5,7 @@
 # (ref_pad.txt), written to out\rendertest\<Tag>\. -Perf plays without a frame cap instead and
 # writes frames.csv; frames.py reads it. -Pad runs another dev-pad script than ref_pad.txt; the GPU
 # traces it records are kept too (seq_pad.txt: long ones, for what builds up over frames).
+# Fails too when another anti-aliasing ran than the one that is set (scene_aa.ps1).
 param(
     [Parameter(Mandatory = $true)][string]$Tag,
     [string]$Scale = "1",
@@ -58,4 +59,6 @@ Copy-Item (Join-Path $from "bench.log") $out -Force -ErrorAction SilentlyContinu
 if (-not $Perf) { Get-ChildItem $from -Filter *.png | Copy-Item -Destination $out -Force }
 Get-ChildItem $from -Filter *.xtr -ErrorAction SilentlyContinue | Move-Item -Destination $out -Force
 Get-Content (Join-Path $out "run.txt") -Tail 3
+. (Join-Path $PSScriptRoot "scene_aa.ps1")
+if ($aa = Test-SceneAa (Join-Path $out "bench.log") -Match) { $aa | ForEach-Object { Write-Host "FAIL $_" }; $code = 1 }
 exit $code

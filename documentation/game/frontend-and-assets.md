@@ -81,7 +81,7 @@ resolution on both axes. PlayStation Options, Create and Guide use the same scal
 its origin and stores lossless pixels. Screen positions and input targets stay fixed.
 Xbox ABXY caps are rendered procedurally. The icon cache keys include the controller family.
 
-Anti-aliasing works on the 3D scene only (`documentation/renderer.md`, key `fxaa`), so menu text
+Anti-aliasing works on the 3D scene only (`documentation/renderer.md`, key `scene_aa`), so menu text
 is never filtered.
 
 Set `NHL_NATIVE_MENU_THEME=0` before starting the client to compare the original colors.

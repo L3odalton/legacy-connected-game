@@ -164,10 +164,11 @@ Key types and functions:
 4. Menu probe logging (`swap <n> <draws> <changed> <hashes>`) when `menu_probe::g_on`.
 5. `WaitForPresenter(swap)`: holds the game until the screen has caught up (see section 2).
 6. Frame statistics: the first call only starts the window. After that, per-frame ms goes into
-   `window_frame_ms_`; frames of 50 ms or more log `[nhl-vk-hitch]`. Once a second it logs
+   `window_frame_ms_`; frames of 50 ms or more log `[nhl-vk-hitch]`
+   (`first_draw_ms`: the wait for the game's first draw; `cp_mcycles`: what the command processor thread computed). Once a second it logs
    `[nhl-vk-fps] fps frame_ms max_ms draws/frame ... p50_ms p99_ms jank cp_cpu_ms` (`jank` = frames over 1.5x the
    median; `cp_cpu_ms` = CP thread CPU time per frame via `GetThreadTimes`), then calls `PublishVkPerf`.
-   `NHL_FRAME_CSV=<file>` writes one row per frame (`frame,t_ms,frame_ms,draws`), flushed once a second.
+   `NHL_FRAME_CSV=<file>` writes one row per frame (`frame,t_ms,frame_ms,draws,tick,live`), flushed once a second.
 
 Gotchas:
 * The perf snapshot counts guest swaps (before presentation). What reaches the screen is counted separately in the
@@ -206,7 +207,7 @@ read during the launcher's write can't drop every other key), and strips line br
 Used from: `NhllegacyApp::OnPreSetup` (reads at launch), the overlay (writes on change), `online/client/social/voice.cpp`,
 `nhl_chat_overlay.cpp`, and the launcher, which writes the same file
 (`launcher/core/src/game_settings.rs`; keys set in `launcher/app/src/app.rs`:
-`fps_cap`, `display_mode` + `fullscreen`, `window_width/height`, `supersampling` + `render_1080p`, `ffx_effect`, `anisotropic`, `fxaa`, `voice`).
+`fps_cap`, `display_mode` + `fullscreen`, `window_width/height`, `supersampling` + `render_1080p`, `ffx_effect`, `anisotropic`, `scene_aa`, `voice`).
 
 | Key | Values / default | Applied | Set by | Meaning |
 |---|---|---|---|---|
@@ -215,11 +216,14 @@ Used from: `NhllegacyApp::OnPreSetup` (reads at launch), the overlay (writes on 
 | `shadow_filter_linear` | bool, default on | live (SDK cvar `shadow_filter_linear`) | Soft shadows | Bilinear filtering of depth/shadow maps. |
 | `shadow_softness` | 0..4 | live (SDK cvar) | Developer > Shadows (advanced) | Extra depth-domain blur passes. |
 | `anisotropic` | 0..5 (0 off, 1..5 = 1x..16x), default 5 | live (`anisotropic_override`) | Texture filtering | Anisotropic filtering. |
-| `fxaa` | bool, default on | live (`skip_guest_fxaa`; `scene_anti_aliasing` is `smaa` in both cases) | Anti-aliasing | On: SMAA 1x in place of the game's own FXAA pass, so on the scene only, never on HUD, text or menus. Off: neither filter, which also saves that pass (Low preset). The game's own filter only through `NHL_SCENE_AA` (`original`, or `game` with its sample distances in host pixels), which overrides the key at launch. |
+| `scene_aa` | bool, default on | live (`skip_guest_fxaa`; `scene_anti_aliasing` is `smaa` in both cases) | Anti-aliasing | On: SMAA 1x in place of the game's own FXAA pass, so on the scene only, never on HUD, text or menus. Off: neither filter, which also saves that pass. The game's own filter only through `NHL_SCENE_AA` (`original`, or `game` with its sample distances in host pixels), which overrides the key at launch. The key `fxaa` of older builds is ignored and stays in the file: it switched one more filter over the whole picture, and its 0 left the game's own filter on. So a file with `fxaa=0` gets the default, SMAA. |
 | `crowd` | 0 full (default), 1 empty seats, 2 off | live (`nhl::perf::SetCrowdMode`) | Performance > Crowd | Hides crowd draws (section 3.2). `NHL_CROWD` overrides. |
 | `scene_resolution` | 50 to 100, default 100 | live | Graphics > 3D scene resolution | Size of the 3D scene at the 720p render (section 3.5). |
+| `scene_msaa` | bool, default on | live | Graphics > 2x MSAA | Off: the 3D scene has one sample at the 720p render (section 3.5; Low preset). |
 | `perf_hide` | bits, default 0 | live (`nhl::perf::SetHidden`); Coaches marked Restart (cached lists) | Performance > item toggles | Hidden cosmetic items (section 3.2). `NHL_PERF_HIDE` overrides. The officials bit (128) is ignored here. |
 | `four_officials` | bool, default off | live (`nhl::perf::SetHidden`) | Performance > Four officials | Two referees and two linesmen. `NHL_FOUR_OFFICIALS` and `NHL_PERF_HIDE` override. |
+| `player_models` | 0 original (default), 1 simple, 2 detailed | live (`nhl::player_models::Set`) | Graphics > Player models | Section 3.2.1. `NHL_PLAYER_MODELS` overrides. |
+| `player_ssao`, `player_self_shadows` | 0 original (default), 1 off, 2 on | live | Graphics > Player ambient occlusion, Player self shadows | Section 3.2.1. `NHL_PLAYER_SSAO`, `NHL_PLAYER_SELF_SHADOWS` override. |
 | `window_width`, `window_height` | 640..7680, 360..4320; default 1920x1080 | live via `set_window_size`; at launch | Render resolution; launcher | Windowed size. The guest renders at 1280x720, 1920x1080 (`render_1080p`) or 2560x1440 (`supersampling=2`) and is scaled to it. `NHL_VK_WINDOW` overrides. |
 | `fullscreen` | bool | legacy; written by `SaveDisplayMode` | launcher (with `display_mode`) | Older single flag. |
 | `display_mode` | 0 windowed, 1 borderless, 2 fullscreen (exclusive) | live (`set_display_mode`) | Display; F11 | `enum DisplayMode`. Falls back to `fullscreen` if absent. `NHL_VK_FULLSCREEN` overrides. |
@@ -230,6 +234,10 @@ Used from: `NhllegacyApp::OnPreSetup` (reads at launch), the overlay (writes on 
 | `ffx_effect` | `bilinear` (default) / `cas` / `fsr` / ... | restart | Upscaling (only when SDK has `REX_HAS_FIDELITYFX_SDK`) | Present-time FidelityFX effect. The F1 menu offers `bilinear`, `fsr`, `cas`. |
 | `ffx_cas_sharpness`, `ffx_fsr_sharpness` | double | restart | - | Sharpness cvars `present_cas_additional_sharpness`, `present_fsr_sharpness_reduction`. |
 | `grade_enable`, `grade_exposure`, `grade_contrast`, `grade_saturation`, `grade_brightness`, `grade_temperature`, `grade_tint`, `grade_tonemap` | bool + doubles; identity defaults 0/1/1/0/0/0/0 | copied to `present_grade_*` cvars at launch only if `grade_enable`; sliders set them live | F1 Developer > Color grade | Color grade compute pass (section 7). With the current SDK build the cvars are not consumed, so this has no visible effect. |
+| `volume_commentary`, `volume_menu_music`, `volume_arena_music`, `volume_sfx`, `volume_crowd`, `volume_announcer`, `volume_goal_horn` | 0..10; not in the file: the game's own setting (7 unless changed) | live (`nhl::volumes::Set`) | F1 General > Audio; the game's Volume Settings; launcher | The game's seven volumes (`shared/media/volumes.cpp`). The file wins at every apply, and a change in the game's screen is saved to it. `NHL_VOLUMES` overrides. |
+| `volume_period_horn` | 0..10, default 10 (the game's level) | live | F1 General > Audio; launcher | The period horn, which follows none of the seven. |
+| `volume_goal_songs` | 0..10, default 7 (+12 dB, 2 dB a step, 0 silent) | live | F1 General > Audio; launcher | The season's goal horn files (`goal_horn.cpp`), on top of the arena music. |
+| `usermusic_gain` | dB, default 12 (0..18 in steps of 2, -60 silent) | live | F1 General > Audio; launcher | The player's own playlists, on top of the menu or arena music. Not in the file: `NHL_USERMUSIC_GAIN`. |
 | `discord_presence` | bool, default on | restart | F1 Profile > Show on Discord | Discord Rich Presence ([game/frontend-and-assets.md](game/frontend-and-assets.md) 7.1). `NHL_DISCORD` overrides. |
 | `show_fps` | bool, default on | live | Counter FPS; F2 | |
 | `show_ping` | bool, default on | live | Counter | Ping line (the server, or the other player in a peer-to-peer match). |
@@ -342,6 +350,30 @@ its 720p size, so packing, eviction, metrics, layout and texture coordinates are
 * Not covered: bench players (no bench-only draw scope found; the character bins mix bench and on-ice players) and the
   stadium's 2D crowd cards (`crowd2d`, `sub_836AE4A8` only binds materials).
 
+#### 3.2.1 Player models, their ambient occlusion and self shadows (`shared/performance/player_models.{h,cpp}`)
+
+* The game draws players in play with the `_0` meshes and shader `lod1`, and in replays, goal scenes and cut-ins with the `_2`
+  meshes (4 to 5 times the triangles) and `lod0`. Only `lod0` uses the ambient occlusion and the self-shadow maps, and the
+  render script draws both only out of play.
+* Models: once per frame `sub_8361FA70` fills a table (renderer + 340) with {mesh LOD, material LOD} for 44 characters.
+  "Simple" turns {2, 3} and {2, 6} (scenes with their own lights: the goal celebration) into {1, 2}, "Detailed" {1, 2}
+  into {2, 3}. Untouched: {1, 1} and {0, 1} (30 of the 44 in play, probably the bench), fights and the create zone. All
+  three meshes of a part are always loaded.
+* Depth pre-pass: cut-ins (not play or replays) draw the players' depth first, script variable `enable_z_prepass`. Its shader
+  does not match `lod1`, which tore black holes into the players, so "Simple" skips it (`sub_8273E2B0` executes `if`).
+  Skipping it with the original models gains nothing (31.5 against 32.3 fps on an integrated GPU).
+* What it looks like: "Simple" draws one common head with the player's skin, so close-ups show a different face. Without
+  the two passes only faint contact shadows go (neck, under the helmet). "Detailed" and "On" in play cannot be told from
+  the original even at 2160p, so no preset uses them.
+* Passes: `sub_8273E498` executes the script's `ifnot`. For `is_in_gameplay`, first check of a pair self shadows, second ambient
+  occlusion, it is shown the wanted value during that one call. Where self shadows are skipped, every character's shadow map
+  index is set to -1, the game's "none", so that `lod0` does not read the maps of the last close-up.
+* With "Simple", both passes cost time for nothing in close-ups; with the original or simple models "On" shows nothing in play.
+* Log: `[player-models]` when the scene or what is drawn in it changes, if a setting is not the original or with
+  `NHL_PLAYER_MODELS_LOG=1`. The counts are entries of the table, not characters on screen.
+* Determinism: only the renderer's own table and indices are written, and the script value during the one call.
+  Check: `tools\e2e\determinism_check.ps1 -Env2 "NHL_PLAYER_MODELS=2;NHL_PLAYER_SSAO=2;NHL_PLAYER_SELF_SHADOWS=2"`.
+
 ---
 
 ### 3.3 Equipment composites and the async shader compiler
@@ -408,6 +440,11 @@ With the cheaper passes on, pixel shaders are also translated for the signs of t
 has no exponent bias, which is nearly every draw. Otherwise a shader looks that up for every component of every fetch.
 `NHL_VK_STATIC_TEXTURE_SIGNS=0` / `1` forces it.
 
+The shadow maps (768x768 in a surface 800 pixels wide) are drawn with one sample instead of four. The game resolves only
+the first sample of each pixel, so the port draws just that one, where it was (the viewport moves by 1/8 and 3/8 of a
+pixel). Cvar `shadow_map_msaa` (default off) brings the four back. The sample count is changed in `RB_SURFACE_INFO` for the
+time of a draw or resolve (`VulkanCommandProcessor::GetSingleSampledSurfaceInfo`); everything else follows from the register.
+
 A resolve of one known colour to an address that already holds it is skipped, for at most 30 frames in a row: the game
 still clears and copies its reflections while performance mode hides them.
 
@@ -415,7 +452,8 @@ still clears and copies its reflections while performance mode hides them.
 
 Setting "3D scene resolution" (`scene_resolution` in the ini, SDK cvar `scene_resolution_percent`, live, 50 to 100): only
 the main 3D scene is drawn smaller; post effects, HUD and text stay at 1280x720. Only at the 720p render, on the host
-render target path and without temporal anti-aliasing. The Low preset uses 75.
+render target path and without temporal anti-aliasing. No preset uses it: alone it gains about 3 fps at 85
+and 5 at 75 on a Radeon with two compute units, and thin sticks break up.
 
 * The scene's draws are the only ones with a 1280x720 viewport in a 640 wide 2x MSAA surface
   (`VulkanCommandProcessor::IsSceneDraw`). Their viewport and scissor are scaled inside the render target the game set up,
@@ -428,27 +466,55 @@ render target path and without temporal anti-aliasing. The Low preset uses 75.
   (`scene_mip_bias`).
 * If such a tile cannot be resolved that way, the log says so and the scene is drawn at full size from then on.
 
-Below 100 the app also sets `skip_unread_resolves`: full-screen copies that no draw has read for 30 frames (scene depth
+Where it cannot act (render scale above 1x, `NHL_TAA`, another render target path) the log says once "[scene]
+scene_resolution_percent=.. scene_msaa=.. not used" and why.
+
+Below 100 the app also sets `skip_unread_resolves`, which acts only in frames whose scene really is smaller: full-screen copies that no draw has read for 30 frames (scene depth
 outside of close-ups, the picture without the HUD) run every fourth frame. The first frame that needs one again may
 see it up to three frames old.
 
-Setting "Anti-aliasing" off (`fxaa=0`, SDK cvar `skip_guest_fxaa`, live) leaves out the draw of the game's FXAA pass
+Setting "2x MSAA" off (`scene_msaa=0`, SDK cvar `scene_msaa`, live) draws the scene and the reflections (all 2x surfaces 640
+pixels wide) with one sample, by the same change of `RB_SURFACE_INFO`. A surface with one sample is the beginning of what it
+was with two in EDRAM, so the game's 4x clear rectangles still cover it. Same conditions as the scene resolution, and the two
+work together.
+
+The scene's draws are recognised in one more place: `TemporalPass::IsMainSceneDraw` finds the game's filter pass for SMAA and
+gives the scene's textures their mip bias. Both tests take the sample count from `scene_msaa_samples()`. If the filter is not
+recognised, the game's own FXAA runs and the picture still looks fine, so the log states what ran: "[scene-aa] active: smaa
+(set: smaa), scene at 100 % with 1 sample(s)", once and again after a change. `run.ps1` and `traces.ps1` fail when the two
+names differ (`tools/rendertest/scene_aa.ps1`).
+
+Setting "Anti-aliasing" off (`scene_aa=0`, SDK cvar `skip_guest_fxaa`, live) leaves out the draw of the game's FXAA pass
 (pixel shader `798AC034734C6A98`), and with it the SMAA that takes its place: the pass draws over the picture it filters,
-so that picture stays. The scene's 2x MSAA stays.
+so that picture stays. The scene's 2x MSAA is a setting of its own.
 
 Presets (`nhl::kGraphicsPresets`, `shared/renderer/core/nhl_settings.h`); the overlay shows Custom for any other mix:
 
-| Key | Default | Low |
-|---|---|---|
-| `render_1080p`, `supersampling` | 0, 1 | 0, 1 |
-| `ffx_effect` | bilinear | bilinear |
-| `fxaa` | 1 | 0 |
-| `shadow_softness` | 0 | 0 |
-| `anisotropic` | 5 (16x) | 2 (2x) |
-| `crowd` | 0 (full) | 0 (full) |
-| `perf_hide` | 0 | 102 (ice and glass reflections, camera flashes, particles) |
-| `fps_cap` | -1 (uncapped) | 0 (30 / 60 like the console) |
-| `scene_resolution` | 100 | 75 |
+| Key | Default | Low | Very Low |
+|---|---|---|---|
+| `render_1080p`, `supersampling` | 0, 1 | 0, 1 | 0, 1 |
+| `ffx_effect` | bilinear | bilinear | bilinear |
+| `scene_aa` | 1 | 1 | 1 |
+| `shadow_softness` | 0 | 0 | 0 |
+| `anisotropic` | 5 (16x) | 5 (16x) | 5 (16x) |
+| `crowd` | 0 (full) | 0 (full) | 0 (full) |
+| `perf_hide` | 0 | 0 | 70 (ice reflections, glass reflections, particles) |
+| `fps_cap` | -1 (uncapped) | -1 (uncapped; the console cap holds goal scenes and replays at 30) | -1 (uncapped) |
+| `scene_resolution` | 100 | 100 | 75 |
+| `scene_msaa` | 1 | 0 | 0 |
+| `player_models` | 0 (original) | 0 (original) | 1 (simple) |
+| `player_ssao`, `player_self_shadows` | 0 (original) | 1 (off) | 1 (off) |
+
+Low contains only what gained more than the measurement's noise of 3 fps on a Radeon with two compute units, and of that only
+what the picture does not suffer much from. Live matches at 1280x720, median fps in play / in goal scenes and replays:
+Default 49 / 32, Low 55 / 41, Very Low 67 / 58. Of that in goal scenes: the players' two passes 6 in Low and 8 in Very Low,
+the simple models another 8. On top of Low: ice reflections off 3 / 1, scene at 75 % 5 / 4. In place of Low's one
+sample: SMAA off gains 8 / 4, but every edge is jagged. Measured against Default earlier: camera flashes and 2x texture
+filtering 0 / 0, glass reflections and particles 2 / 1, shadows 1 / 0, scene at 85 % 3 / 1.
+
+Very Low is for when the frame rate matters more than the picture: sticks break up, small text on the jerseys is soft, and
+players have another face in close-ups. The
+overlay asks before it sets it (`DrawVeryLowQuestion`), unless the settings already are Very Low.
 
 ## 4. Input gate: `shared/renderer/core/nhl_input_gate.h`
 
@@ -728,7 +794,7 @@ order, each row is a `RowBegin(label, help, control_width, restart)` / `RowEnd()
 | Chat | Chat size | 80..125 % | `chat_scale`, `SetChatLook` |
 | Chat | Pop-up messages | toggle | `ShowChatPopups` (`chat_hidden`) |
 | Chat | Background | 20/30/50/70/90 % | `chat_opacity`, `SetChatOpacity` |
-| Graphics | Preset (Restart) | Default / Low (Custom is only shown) | `SaveGraphicsPreset`: writes the single keys, no key of its own (section 3.5) |
+| Graphics | Preset (Restart) | Default / Low / Very Low (asks first; Custom is only shown) | `SaveGraphicsPreset`: writes the single keys, no key of its own (section 3.5) |
 | Frame rate | Frame rate (Restart) | Game default (30/60), 60, 120, 144, 165, 240, Uncapped | `fps_cap` (values 0,60,120,144,165,240,-1) |
 | Frame rate | V-Sync (Restart) | toggle | SDK cvar `vsync` + `vsync` key |
 | Goal cards | Show goal cards | toggle | `ShowGoalCards` (`online/client/ui/nhl_scorer_banner.cpp`), key `goal_cards` (default on); live, this copy's screen only |
@@ -737,10 +803,13 @@ order, each row is a `RowBegin(label, help, control_width, restart)` / `RowEnd()
 | Display | Render resolution | 720p/1080p/1440p | `SaveWindowSize` + `set_window_size_` |
 | Image quality | Internal render resolution (Restart) | 720p / 1080p / 1440p | keys `render_1080p` + `supersampling` (`SaveRenderResolutionIndex`); shows the saved choice |
 | Image quality | 3D scene resolution | 100 / 85 / 75 / 67 / 50 %, disabled above 720p | cvars `scene_resolution_percent`, `skip_unread_resolves`, key `scene_resolution` (section 3.5) |
+| Image quality | 2x MSAA | Toggle, disabled above 720p | cvar and key `scene_msaa` (section 3.5) |
 | Image quality | Upscaling (Restart) | Off / FSR 1 / CAS | only with `REX_HAS_FIDELITYFX_SDK`; cvar `present_effect`, key `ffx_effect` |
 | Image quality | Texture filtering | Off,1x..16x | cvar `anisotropic_override`, key `anisotropic` |
-| Image quality | Anti-aliasing | Off / SMAA | cvar `skip_guest_fxaa`, key `fxaa` |
+| Image quality | Anti-aliasing | Off / SMAA | cvar `skip_guest_fxaa`, key `scene_aa` |
 | Image quality | Soft shadows | toggle | cvar `shadow_filter_linear` |
+| Image quality | Player models | Original / Simple / Detailed | `nhl::player_models`, key `player_models` (section 3.2.1) |
+| Image quality | Player ambient occlusion, Player self shadows | Original / Off / On | keys `player_ssao`, `player_self_shadows` (section 3.2.1) |
 | Performance | Crowd | Full / Empty seats / Off | `nhl::perf::SetCrowdMode`, key `crowd` (section 3.2) |
 | Performance | Post effects, Ice reflections, Glass reflections, Shadows, Coaches, Camera flashes, Particles, Four officials | toggles (on = shown) | `nhl::perf::SetHidden`, keys `perf_hide` and `four_officials` (off by default) (section 3.2) |
 

@@ -54,6 +54,8 @@ bool HasGoalHorn(int) { return false; }
 #include <rex/system/thread_state.h>
 #include <rex/system/xthread.h>
 
+#include "shared/media/volumes.h"
+
 #ifdef _WIN32
 #pragma comment(lib, "mfplat.lib")
 #pragma comment(lib, "mfreadwrite.lib")
@@ -111,7 +113,6 @@ constexpr wchar_t kSeparator = L'\\';
 #else
 constexpr wchar_t kSeparator = L'/';
 #endif
-constexpr float kHornGain = 3.981f;  // +12 dB, as the PS3 port plays the season's horns
 
 // ---- Media Foundation decoding (ported from the PS3 port's nhl_usermusic.cpp) -------------------
 #ifdef _WIN32
@@ -478,11 +479,12 @@ bool Skip(Player& p, int step) {
 }
 
 // The next 2048 bytes for the game. false when there is nothing to hand over.
-bool MakeChunk(uint8_t* dst, float gain, bool* changed, uint32_t* state) {
+bool MakeChunk(uint8_t* dst, bool* changed, uint32_t* state) {
   Player& p = P();
   std::lock_guard<std::mutex> lock(p.mutex);
   if (p.state != kPlaying) return false;
   std::memset(dst, 0, kChunkBytes);
+  const float gain = p.list.horn ? nhl::volumes::GoalSongGain() : nhl::volumes::CustomMusicGain();
   uint32_t frames = 0;
   while (frames < kChunkFrames && p.decoder) {
     Decoder& d = *p.decoder;
@@ -490,7 +492,7 @@ bool MakeChunk(uint8_t* dst, float gain, bool* changed, uint32_t* state) {
     const size_t n = std::min<size_t>(d.Ready(), kChunkFrames - frames);
     const float* s = d.out.data() + 2 * d.out_pos;
     for (size_t i = 0; i < 2 * n; ++i) {
-      const float f = std::clamp(s[i] * (p.list.horn ? kHornGain : gain), -8.0f, 8.0f);
+      const float f = std::clamp(s[i] * gain, -8.0f, 8.0f);
       uint32_t v;
       std::memcpy(&v, &f, 4);
       Store32(dst + 8 * frames + 4 * i, v);  // assumed: big-endian float, left then right
@@ -520,9 +522,6 @@ bool MakeChunk(uint8_t* dst, float gain, bool* changed, uint32_t* state) {
 
 void Feed() {
   Player& p = P();
-  const char* env = std::getenv("NHL_USERMUSIC_GAIN");
-  const double db = env && *env ? std::atof(env) : 12.0;
-  const float gain = static_cast<float>(std::pow(10.0, std::clamp(db, -30.0, 30.0) / 20.0));
   auto* thread = rex::system::XThread::GetCurrentThread();
   auto* dispatcher = REX_KERNEL_STATE()->function_dispatcher();
   using clock = std::chrono::steady_clock;
@@ -537,7 +536,7 @@ void Feed() {
     uint32_t state = kIdle;
     {
       std::lock_guard<std::mutex> capture(p.capture_mutex);
-      if (p.callback && MakeChunk(Guest(p.chunk), gain, &changed, &state)) {
+      if (p.callback && MakeChunk(Guest(p.chunk), &changed, &state)) {
         // sub_835F9CE8(data, ?, valid): copies the data while r5 is not zero.
         // assumed: r4 is the context.
         uint64_t args[] = {p.chunk, p.context, kChunkBytes};

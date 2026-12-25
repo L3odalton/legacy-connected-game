@@ -1,14 +1,17 @@
 diff --git a/include/rex/graphics/flags.h b/include/rex/graphics/flags.h
-index 386f9c8e..dd4981b0 100644
+index 386f9c8e..44bc1e38 100644
 --- a/include/rex/graphics/flags.h
 +++ b/include/rex/graphics/flags.h
-@@ -49,6 +49,9 @@ REXCVAR_DECLARE(bool, native_2x_msaa);
+@@ -49,6 +49,12 @@ REXCVAR_DECLARE(bool, native_2x_msaa);
  REXCVAR_DECLARE(bool, snorm16_render_target_full_range);
  REXCVAR_DECLARE(bool, mrt_edram_used_range_clamp_to_min);
  REXCVAR_DECLARE(bool, direct_host_resolve);
 +REXCVAR_DECLARE(int32_t, scene_resolution_percent);
++REXCVAR_DECLARE(bool, scene_msaa);
++REXCVAR_DECLARE(bool, shadow_map_msaa);
 +REXCVAR_DECLARE(bool, skip_unread_resolves);
 +REXCVAR_DECLARE(bool, skip_guest_fxaa);
++REXCVAR_DECLARE(std::string, scene_anti_aliasing);
  
  // GPU Textures
  REXCVAR_DECLARE(bool, gpu_allow_invalid_fetch_constants);
@@ -129,22 +132,40 @@ index dd7700df..2cd2c2d8 100644
  
    const RegisterFile& register_file_;
 diff --git a/include/rex/graphics/vulkan/command_processor.h b/include/rex/graphics/vulkan/command_processor.h
-index e90858c8..3bbb0531 100644
+index e90858c8..dd1e1a43 100644
 --- a/include/rex/graphics/vulkan/command_processor.h
 +++ b/include/rex/graphics/vulkan/command_processor.h
-@@ -546,6 +546,11 @@ class VulkanCommandProcessor : public CommandProcessor {
+@@ -172,6 +172,10 @@ class VulkanCommandProcessor : public CommandProcessor {
+   }
+   VulkanTextureCache& texture_cache() { return *texture_cache_; }
+   TemporalPass* temporal_pass() { return temporal_pass_.get(); }
++  // What the main scene's surfaces have in this frame, while a draw or resolve runs.
++  xenos::MsaaSamples scene_msaa_samples() const {
++    return scene_single_sample_ ? xenos::MsaaSamples::k1X : xenos::MsaaSamples::k2X;
++  }
+   // The pixel shader's constants, to be changed for a single draw: call it again to
+   // put them back.
+   uint32_t* PixelConstantsForOverride() {
+@@ -546,6 +550,18 @@ class VulkanCommandProcessor : public CommandProcessor {
    bool EnsureSwapFxaaSourceImage(uint32_t width, uint32_t height);
    void DestroySwapFxaaSourceImage();
  
 +  // The main 3D scene at less than its full size (scene_scale_).
 +  void LatchSceneScale();
-+  static bool IsSceneDraw(const RegisterFile& regs);
++  // Says in the log what filters the scene, whenever that changes. Call for each draw
++  // of the game's own filter.
++  void LogSceneAntiAliasing(bool skipped, bool recognised);
++  // The surface info the current draw or resolve is to use instead of the guest's:
++  // one sample where more aren't wanted (scene_msaa, shadow_map_msaa).
++  uint32_t GetSingleSampledSurfaceInfo(uint32_t surface_info) const;
++  static bool IsShadowMapSurface(uint32_t surface_info);
++  bool IsSceneDraw(const RegisterFile& regs) const;
 +  void ReduceSceneViewport(const RegisterFile& regs, draw_util::ViewportInfo& viewport);
 +
    void UpdateDynamicState(const draw_util::ViewportInfo& viewport_info, bool primitive_polygonal,
                            reg::RB_DEPTHCONTROL normalized_depth_control);
    void UpdateSystemConstantValues(
-@@ -651,9 +656,11 @@ class VulkanCommandProcessor : public CommandProcessor {
+@@ -651,9 +667,11 @@ class VulkanCommandProcessor : public CommandProcessor {
    // Direct3D 12 PIX warnings.
    static constexpr uint32_t kLinkedTypeDescriptorPoolSetCount = 32768;
    static const VkDescriptorPoolSize kDescriptorPoolSizeUniformBuffer;
@@ -156,7 +177,7 @@ index e90858c8..3bbb0531 100644
    ui::vulkan::LinkedTypeDescriptorSetAllocator transient_descriptor_allocator_storage_buffer_;
    std::deque<UsedSingleTransientDescriptor> single_transient_descriptors_used_;
    std::array<std::vector<VkDescriptorSet>, size_t(SingleTransientDescriptorLayout::kCount)>
-@@ -681,6 +688,12 @@ class VulkanCommandProcessor : public CommandProcessor {
+@@ -681,6 +699,19 @@ class VulkanCommandProcessor : public CommandProcessor {
    std::unique_ptr<TemporalPass> temporal_pass_;
    std::unique_ptr<SceneAntiAliasing> scene_aa_;
  
@@ -165,11 +186,18 @@ index e90858c8..3bbb0531 100644
 +  // draw is a part of it.
 +  float scene_scale_ = 0.0f;
 +  bool scene_reduced_draw_ = false;
++  // Latched with it: the scene and the shadow maps are drawn with one sample.
++  bool scene_single_sample_ = false;
++  bool shadow_single_sample_ = false;
++  // The last thing LogSceneAntiAliasing and LatchSceneScale said.
++  std::string scene_aa_logged_;
++  uint32_t scene_aa_log_count_ = 0;
++  std::string scene_refusal_logged_;
 +
    VkDescriptorPool shared_memory_and_edram_descriptor_pool_ = VK_NULL_HANDLE;
    VkDescriptorSet shared_memory_and_edram_descriptor_set_;
  
-@@ -895,6 +908,9 @@ class VulkanCommandProcessor : public CommandProcessor {
+@@ -895,6 +926,9 @@ class VulkanCommandProcessor : public CommandProcessor {
    // Whether up-to-date data has been written to constant (uniform) buffers, and
    // the buffer infos in current_constant_buffer_infos_ point to them.
    uint32_t current_constant_buffers_up_to_date_;
@@ -180,7 +208,7 @@ index e90858c8..3bbb0531 100644
    // Whether descriptor sets in current_graphics_descriptor_sets_ point to
    // up-to-date data.
 diff --git a/include/rex/graphics/vulkan/render_target_cache.h b/include/rex/graphics/vulkan/render_target_cache.h
-index 54d5f58c..9ee843e7 100644
+index 54d5f58c..85188e42 100644
 --- a/include/rex/graphics/vulkan/render_target_cache.h
 +++ b/include/rex/graphics/vulkan/render_target_cache.h
 @@ -18,6 +18,7 @@
@@ -191,7 +219,7 @@ index 54d5f58c..9ee843e7 100644
  #include <unordered_map>
  #include <vector>
  
-@@ -121,6 +122,31 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
+@@ -121,6 +122,41 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
  
    Path GetPath() const override { return path_; }
  
@@ -202,6 +230,7 @@ index 54d5f58c..9ee843e7 100644
 +  struct SceneReduction {
 +    float scale;
 +    bool has_left, has_right;  // whether another tile of the picture is there
++    xenos::MsaaSamples msaa_samples;  // of the tile: 2x, or 1x without scene_msaa
 +  };
 +  static constexpr uint32_t kSceneTileWidth = 640;
 +  static constexpr uint32_t kSceneHeight = 720;
@@ -212,10 +241,19 @@ index 54d5f58c..9ee843e7 100644
 +  // Whether a reduced scene couldn't be resolved, so there must not be another.
 +  bool scene_reduction_failed() const { return scene_reduction_failed_; }
 +
-+  // For skip_unread_resolves: a draw or the output reads guest memory, a frame ends.
++  // For skip_unread_resolves: whether it's on in this frame, a draw or the output
++  // reads guest memory, a frame ends.
++  void SetSkipUnreadResolves(bool skip) {
++    skip_unread_resolves_ = skip;
++    // Nobody records the reads while it's off.
++    if (!skip) resolve_reads_.clear();
++  }
++  bool skip_unread_resolves() const { return skip_unread_resolves_; }
 +  void OnGuestMemoryRead(uint32_t address, uint32_t length) {
 +    for (ResolveReads& reads : resolve_reads_) {
-+      if (reads.address - address < length) reads.last_read_frame = resolve_frame_;
++      if (reads.address - address < length || address - reads.address < reads.length) {
++        reads.last_read_frame = resolve_frame_;
++      }
 +    }
 +  }
 +  void OnFrameEnd() { ++resolve_frame_; }
@@ -223,7 +261,7 @@ index 54d5f58c..9ee843e7 100644
    VkBuffer edram_buffer() const { return edram_buffer_; }
  
    // Performs the resolve to a shared memory area according to the current
-@@ -785,6 +811,35 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
+@@ -785,6 +821,39 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
      }
    };
  
@@ -236,8 +274,10 @@ index 54d5f58c..9ee843e7 100644
 +
 +  struct ResolveReads {
 +    uint32_t address;
++    uint32_t length;
 +    uint32_t last_read_frame;
 +  };
++  bool skip_unread_resolves_ = false;
 +  std::vector<ResolveReads> resolve_reads_;
 +  uint32_t resolve_frame_ = 0;
 +  bool IsResolveUnread(const draw_util::ResolveInfo& resolve_info);
@@ -253,13 +293,15 @@ index 54d5f58c..9ee843e7 100644
 +    uint32_t frame;
 +  };
 +  std::vector<ConstantResolve> constant_resolves_;
++  // Joins them once the resolve has been recorded.
++  std::optional<ConstantResolve> constant_resolve_pending_;
 +  // Whether the resolve would write what is there already. Call for every resolve.
 +  bool IsResolveRedundant(const draw_util::ResolveInfo& resolve_info);
 +
    struct DirectResolvePushConstants {
      draw_util::ResolveCopyShaderConstants resolve;
      // See resolve_direct.xesli.
-@@ -803,6 +858,10 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
+@@ -803,6 +872,10 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
      bool is_multisampled;
    };
  
@@ -270,6 +312,18 @@ index 54d5f58c..9ee843e7 100644
    struct DirectResolvePipelineKey {
      DumpPipelineKey dump_pipeline_key;
      draw_util::ResolveCopyShaderIndex copy_shader;
+diff --git a/include/rex/graphics/vulkan/scene_aa.h b/include/rex/graphics/vulkan/scene_aa.h
+index 75762a32..2f49c77c 100644
+--- a/include/rex/graphics/vulkan/scene_aa.h
++++ b/include/rex/graphics/vulkan/scene_aa.h
+@@ -52,6 +52,7 @@ class SceneAntiAliasing {
+   };
+   // What the game's filter has to do now: ours may have failed.
+   Method game_filter_method() const { return failed_ ? Method::kGame : method_; }
++  const char* active_name() const;
+ 
+  private:
+   struct Image {
 diff --git a/include/rex/graphics/vulkan/temporal.h b/include/rex/graphics/vulkan/temporal.h
 index dd27f8c1..3213b87a 100644
 --- a/include/rex/graphics/vulkan/temporal.h
@@ -499,10 +553,10 @@ index bb9e1cbd..858ae79f 100644
  
  void ShowSimpleMessageBox(SimpleMessageBoxType type, std::string_view message) {
 diff --git a/src/graphics/pipeline/render_target/cache.cpp b/src/graphics/pipeline/render_target/cache.cpp
-index 0dcc50d1..fa9a45ff 100644
+index 0dcc50d1..d361c4f9 100644
 --- a/src/graphics/pipeline/render_target/cache.cpp
 +++ b/src/graphics/pipeline/render_target/cache.cpp
-@@ -56,6 +56,25 @@ REXCVAR_DEFINE_BOOL(direct_host_resolve, true, "GPU",
+@@ -56,6 +56,37 @@ REXCVAR_DEFINE_BOOL(direct_host_resolve, true, "GPU",
                      "Resolve from host render targets directly to shared memory when possible")
      .lifecycle(rex::cvar::Lifecycle::kHotReload);
  
@@ -525,10 +579,22 @@ index 0dcc50d1..fa9a45ff 100644
 +    .range(50, 100)
 +    .lifecycle(rex::cvar::Lifecycle::kHotReload);
 +
++REXCVAR_DEFINE_BOOL(scene_msaa, true, "GPU",
++                    "The 2x MSAA NHL Legacy draws its main scene and its reflections with. Without it "
++                    "they're drawn with one sample. Needs resolution scale 1 and no temporal "
++                    "anti-aliasing")
++    .lifecycle(rex::cvar::Lifecycle::kHotReload);
++
++REXCVAR_DEFINE_BOOL(shadow_map_msaa, false, "GPU",
++                    "With the cheaper render target passes: draw NHL Legacy's shadow maps with 4x MSAA "
++                    "like the console. The game reads only the first sample of a pixel, which is all "
++                    "that's drawn without it")
++    .lifecycle(rex::cvar::Lifecycle::kHotReload);
++
  namespace rex::graphics {
  
  bool g_cheaper_render_target_passes = false;
-@@ -393,8 +412,27 @@ static void ForgetConstantDepth(uint32_t render_target_key) {
+@@ -393,8 +424,27 @@ static void ForgetConstantDepth(uint32_t render_target_key) {
    });
  }
  
@@ -556,7 +622,7 @@ index 0dcc50d1..fa9a45ff 100644
    ownership_ranges_.clear();
    if (!shutting_down) {
      ownership_ranges_.emplace(std::piecewise_construct, std::forward_as_tuple(uint32_t(0)),
-@@ -416,6 +454,7 @@ void RenderTargetCache::ShutdownCommon() {
+@@ -416,6 +466,7 @@ void RenderTargetCache::ShutdownCommon() {
  
  void RenderTargetCache::ClearCache() {
    constant_depth_ranges.clear();
@@ -564,7 +630,7 @@ index 0dcc50d1..fa9a45ff 100644
    // Keep only render targets currently owning any EDRAM data.
    if (!render_targets_.empty()) {
      std::unordered_set<RenderTargetKey, RenderTargetKey::Hasher> used_render_targets;
-@@ -746,11 +785,12 @@ bool RenderTargetCache::Update(bool is_rasterization_done,
+@@ -746,11 +797,12 @@ bool RenderTargetCache::Update(bool is_rasterization_done,
    // A single screen-space rectangle, such as a clear.
    float rect_left = 0.0f, rect_top = 0.0f, rect_right = 0.0f, rect_bottom = 0.0f;
    float rect_depth = -1.0f;
@@ -578,7 +644,7 @@ index 0dcc50d1..fa9a45ff 100644
    // It can't touch the rows of tiles above it, so they may stay where they are.
    // NHL Legacy clears the last, half-covered row of tiles of its 640x360 1x
    // targets with a rectangle of its own, which used to bring the whole target
-@@ -808,6 +848,32 @@ bool RenderTargetCache::Update(bool is_rasterization_done,
+@@ -808,6 +860,32 @@ bool RenderTargetCache::Update(bool is_rasterization_done,
      // About to be modified by the copies or the draw.
      ForgetConstantDepth(rt_keys[0].key);
    }
@@ -611,7 +677,7 @@ index 0dcc50d1..fa9a45ff 100644
  
    // Skip copying old contents into render targets this draw completely
    // overwrites without reading them. NHL Legacy clears its small render targets
-@@ -832,8 +898,24 @@ bool RenderTargetCache::Update(bool is_rasterization_done,
+@@ -832,8 +910,24 @@ bool RenderTargetCache::Update(bool is_rasterization_done,
          normalized_depth_control.stencil_enable &&
          (!normalized_depth_control.z_enable ||
           normalized_depth_control.zfunc == xenos::CompareFunction::kAlways);
@@ -637,7 +703,7 @@ index 0dcc50d1..fa9a45ff 100644
          !(pixel_shader && pixel_shader->kills_pixels()) &&
          !rb_colorcontrol.alpha_test_enable && !rb_colorcontrol.alpha_to_mask_enable &&
          (is_rectangle ||
-@@ -871,7 +953,8 @@ bool RenderTargetCache::Update(bool is_rasterization_done,
+@@ -871,7 +965,8 @@ bool RenderTargetCache::Update(bool is_rasterization_done,
        for (uint32_t i = 0; i < edram_bases_sorted_count; ++i) {
          uint32_t rt_bit_index = edram_bases_sorted[i].second;
          std::vector<Transfer>& rt_transfers = last_update_transfers_[rt_bit_index];
@@ -647,7 +713,7 @@ index 0dcc50d1..fa9a45ff 100644
              ((rts_are_64bpp >> rt_bit_index) & 1)) {
            continue;
          }
-@@ -935,6 +1018,10 @@ bool RenderTargetCache::Update(bool is_rasterization_done,
+@@ -935,6 +1030,10 @@ bool RenderTargetCache::Update(bool is_rasterization_done,
                          (dc.stencilfunc == xenos::CompareFunction::kAlways &&
                           (!dc.backface_enable ||
                            dc.stencilfunc_bf == xenos::CompareFunction::kAlways)));
@@ -658,7 +724,7 @@ index 0dcc50d1..fa9a45ff 100644
          }
          if (overwrites) {
            // Drop the copies into covered rows, keep the rest.
-@@ -1149,6 +1236,36 @@ void RenderTargetCache::GetHostDepthStoreRectangleInfo(
+@@ -1149,6 +1248,36 @@ void RenderTargetCache::GetHostDepthStoreRectangleInfo(
    group_count_y_out = (transfer_rectangle.height_pixels * pixel_size_y) >> 3;
  }
  
@@ -695,7 +761,7 @@ index 0dcc50d1..fa9a45ff 100644
  void RenderTargetCache::GetResolveCopyRectanglesToDump(
      uint32_t base, uint32_t row_length, uint32_t rows, uint32_t pitch,
      std::vector<ResolveCopyDumpRectangle>& rectangles_out) const {
-@@ -1446,8 +1563,21 @@ bool RenderTargetCache::PrepareHostRenderTargetsResolveClear(
+@@ -1446,8 +1575,21 @@ bool RenderTargetCache::PrepareHostRenderTargetsResolveClear(
    color_render_target_out = color_render_target;
    color_transfers_out.clear();
    if (color_render_target) {
@@ -839,7 +905,7 @@ index 2ba5d723..faa8a59f 100644
      // Only values the host computes exactly, however it orders the operations.
      float scale = pa_cl_vte_cntl.vport_z_scale_ena
 diff --git a/src/graphics/vulkan/command_processor.cpp b/src/graphics/vulkan/command_processor.cpp
-index eaef8d84..48a50e47 100644
+index eaef8d84..458b8c3c 100644
 --- a/src/graphics/vulkan/command_processor.cpp
 +++ b/src/graphics/vulkan/command_processor.cpp
 @@ -19,6 +19,7 @@
@@ -850,7 +916,17 @@ index eaef8d84..48a50e47 100644
  #include <mutex>
  #include <string>
  #include <string_view>
-@@ -130,6 +131,12 @@ PFN_vkGetQueryPoolResults GetQueryPoolResultsFunction(const ui::vulkan::VulkanDe
+@@ -106,6 +107,9 @@ namespace rex::graphics::vulkan {
+ 
+ namespace {
+ 
++// The game's FXAA pass, the draw SceneAntiAliasing takes the place of.
++constexpr uint64_t kGameFxaaPixelShader = 0x798AC034734C6A98;
++
+ // Occlusion queries ended but whose results are not in guest memory yet, in
+ // submission (and host index) order. Command processor thread only. Kept out of
+ // the class so the SDK's VulkanCommandProcessor layout stays the same.
+@@ -130,6 +134,12 @@ PFN_vkGetQueryPoolResults GetQueryPoolResultsFunction(const ui::vulkan::VulkanDe
  // later one, keyed by its shader pair. Every 300 frames the busiest keys are
  // logged. Frames reuse kFrames blocks of the query pool, read back when the
  // frame that used the block last has completed. Command processor thread only.
@@ -863,7 +939,17 @@ index eaef8d84..48a50e47 100644
  class GpuProfiler {
   public:
    static constexpr uint64_t kKeyFrameStart = 0, kKeyResolve = 1, kKeySwap = 2;
-@@ -150,14 +157,38 @@ class GpuProfiler {
+@@ -137,7 +147,8 @@ class GpuProfiler {
+   static constexpr const char* kPassNames[] = {
+       "resolve dump",    "color transfer", "depth transfer", "depth transfer (stencil bits)",
+       "resolve clear",   "texture load",   "depth clear forward",
+-      "temporal inputs", "temporal upscale", "temporal finish"};
++      "temporal inputs", "temporal upscale", "temporal finish",
++      "scene aa 1", "scene aa 2", "scene aa 3", "scene aa copy"};
+   static constexpr uint64_t kKeyFirstPass = 3;
+ 
+   void BeginFrame(const ui::vulkan::VulkanDevice* device, DeferredCommandBuffer& command_buffer,
+@@ -150,14 +161,38 @@ class GpuProfiler {
      command_buffer.CmdVkResetQueryPool(pool_, block * kPerFrame, kPerFrame);
      block_ = block;
      keys_[block].clear();
@@ -904,7 +990,7 @@ index eaef8d84..48a50e47 100644
      command_buffer.CmdVkWriteTimestamp(write_timestamp_, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
                                         pool_, block_ * kPerFrame + uint32_t(keys_[block_].size()));
      keys_[block_].push_back(key);
-@@ -178,9 +209,15 @@ class GpuProfiler {
+@@ -178,9 +213,15 @@ class GpuProfiler {
        return enabled_;
      }
      initialized_ = true;
@@ -921,7 +1007,7 @@ index eaef8d84..48a50e47 100644
      const auto& ifn = device->vulkan_instance()->functions();
      write_timestamp_ = PFN_vkCmdWriteTimestamp(
          ifn.vkGetDeviceProcAddr(device->device(), "vkCmdWriteTimestamp"));
-@@ -222,6 +259,11 @@ class GpuProfiler {
+@@ -222,6 +263,11 @@ class GpuProfiler {
        auto& entry = totals_[keys[i]];
        entry.first += ms;
        ++entry.second;
@@ -933,7 +1019,7 @@ index eaef8d84..48a50e47 100644
      }
      frame_ms_ += double(results_.back() - results_.front()) * period_ns_ * 1e-6;
      if (++frames_ < 300) {
-@@ -251,12 +293,56 @@ class GpuProfiler {
+@@ -251,12 +297,56 @@ class GpuProfiler {
                    named ? shaders->second.depth_bits & 0x7 : 0,
                    1u << (named ? shaders->second.depth_bits >> 4 : 0));
      }
@@ -991,7 +1077,7 @@ index eaef8d84..48a50e47 100644
    PFN_vkCmdWriteTimestamp write_timestamp_ = nullptr;
    PFN_vkGetQueryPoolResults get_results_ = nullptr;
    VkQueryPool pool_ = VK_NULL_HANDLE;
-@@ -277,9 +363,9 @@ GpuProfiler gpu_profiler;
+@@ -277,9 +367,9 @@ GpuProfiler gpu_profiler;
  
  }  // namespace
  
@@ -1003,7 +1089,7 @@ index eaef8d84..48a50e47 100644
    }
  }
  
-@@ -780,6 +866,30 @@ const VkDescriptorPoolSize VulkanCommandProcessor::kDescriptorPoolSizeUniformBuf
+@@ -780,6 +870,30 @@ const VkDescriptorPoolSize VulkanCommandProcessor::kDescriptorPoolSizeUniformBuf
      VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
      SpirvShaderTranslator::kConstantBufferCount* kLinkedTypeDescriptorPoolSetCount};
  
@@ -1034,7 +1120,7 @@ index eaef8d84..48a50e47 100644
  const VkDescriptorPoolSize VulkanCommandProcessor::kDescriptorPoolSizeStorageBuffer = {
      VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 2 * kLinkedTypeDescriptorPoolSetCount};
  
-@@ -797,6 +907,10 @@ VulkanCommandProcessor::VulkanCommandProcessor(VulkanGraphicsSystem* graphics_sy
+@@ -797,6 +911,10 @@ VulkanCommandProcessor::VulkanCommandProcessor(VulkanGraphicsSystem* graphics_sy
            static_cast<const ui::vulkan::VulkanProvider*>(graphics_system->provider())
                ->vulkan_device(),
            &kDescriptorPoolSizeUniformBuffer, 1, kLinkedTypeDescriptorPoolSetCount),
@@ -1045,7 +1131,21 @@ index eaef8d84..48a50e47 100644
        transient_descriptor_allocator_storage_buffer_(
            static_cast<const ui::vulkan::VulkanProvider*>(graphics_system->provider())
                ->vulkan_device(),
-@@ -1032,7 +1146,8 @@ bool VulkanCommandProcessor::SetupContext() {
+@@ -876,6 +994,13 @@ bool VulkanCommandProcessor::ExecutePacketType3_EVENT_WRITE_ZPD(memory::RingBuff
+   if (!REXCVAR_GET(occlusion_query_enable) || !occlusion_query_resources_available_) {
+     return CommandProcessor::ExecutePacketType3_EVENT_WRITE_ZPD(reader, packet, count);
+   }
++  // A smaller scene or one with fewer samples lowers the counts
++  // (NormalizeOcclusionSamples does not know of either).
++  static bool seen = false;
++  if (!seen) {
++    seen = true;
++    REXGPU_INFO("[occlusion] the game counts samples");
++  }
+ 
+   const uint32_t kQueryFinished = rex::byte_swap(0xFFFFFEED);
+   assert_true(count == 1);
+@@ -1032,7 +1157,8 @@ bool VulkanCommandProcessor::SetupContext() {
    uniform_buffer_pool_ = std::make_unique<ui::vulkan::VulkanUploadBufferPool>(
        vulkan_device, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
        rex::align(std::max(ui::GraphicsUploadBufferPool::kDefaultPageSize, size_t(16384)),
@@ -1055,7 +1155,7 @@ index eaef8d84..48a50e47 100644
  
    // Descriptor set layouts that don't depend on the setup of other subsystems.
    VkShaderStageFlags guest_shader_stages =
-@@ -1055,7 +1170,7 @@ bool VulkanCommandProcessor::SetupContext() {
+@@ -1055,7 +1181,7 @@ bool VulkanCommandProcessor::SetupContext() {
    for (uint32_t i = 0; i < SpirvShaderTranslator::kConstantBufferCount; ++i) {
      VkDescriptorSetLayoutBinding& constants_binding = descriptor_set_layout_bindings_constants[i];
      constants_binding.binding = i;
@@ -1064,7 +1164,17 @@ index eaef8d84..48a50e47 100644
      constants_binding.descriptorCount = 1;
      constants_binding.pImmutableSamplers = nullptr;
    }
-@@ -2404,7 +2519,26 @@ void VulkanCommandProcessor::ShutdownContext() {
+@@ -1168,6 +1294,9 @@ bool VulkanCommandProcessor::SetupContext() {
+                 reduced_scale_x, reduced_scale_y);
+     draw_resolution_scale_x = reduced_scale_x;
+     draw_resolution_scale_y = reduced_scale_y;
++    // For the application too, which draws its text at the scale of the picture.
++    REXCVAR_SET(draw_resolution_scale_x, int32_t(draw_resolution_scale_x));
++    REXCVAR_SET(draw_resolution_scale_y, int32_t(draw_resolution_scale_y));
+   }
+   // NHL: the half-pixel offset is 1.5 host pixels at 3x, so scene copies would
+   // sample on texel edges. Decided here, not where the scale is chosen, so that a
+@@ -2404,7 +2533,26 @@ void VulkanCommandProcessor::ShutdownContext() {
    CommandProcessor::ShutdownContext();
  }
  
@@ -1091,7 +1201,7 @@ index eaef8d84..48a50e47 100644
    // The guest rewrites many constants with the value they already have; that
    // can't make the uploaded constant buffers stale.
    const bool unchanged_constant =
-@@ -2412,9 +2546,13 @@ void VulkanCommandProcessor::WriteRegister(uint32_t index, uint32_t value) {
+@@ -2412,9 +2560,13 @@ void VulkanCommandProcessor::WriteRegister(uint32_t index, uint32_t value) {
         (index >= XE_GPU_REG_SHADER_CONSTANT_BOOL_000_031 &&
          index <= XE_GPU_REG_SHADER_CONSTANT_LOOP_31)) &&
        register_file_->values[index] == value;
@@ -1106,7 +1216,7 @@ index eaef8d84..48a50e47 100644
    }
  
    if (index >= XE_GPU_REG_SHADER_CONSTANT_000_X && index <= XE_GPU_REG_SHADER_CONSTANT_511_W) {
-@@ -2458,6 +2596,11 @@ void VulkanCommandProcessor::WriteRegistersFromMem(uint32_t start_index, uint32_
+@@ -2458,6 +2610,11 @@ void VulkanCommandProcessor::WriteRegistersFromMem(uint32_t start_index, uint32_
    }
    uint32_t end_index = start_index + num_registers - 1;
  
@@ -1118,7 +1228,7 @@ index eaef8d84..48a50e47 100644
    auto range_has_any_constant_usage = [](const uint64_t* usage_map, uint32_t first_constant,
                                           uint32_t last_constant) -> bool {
      if (first_constant > last_constant) {
-@@ -2589,6 +2732,11 @@ void VulkanCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr, uint32_t frontb
+@@ -2589,6 +2746,11 @@ void VulkanCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr, uint32_t frontb
    // Until proven otherwise, for all the early exits.
    last_swap_result_ = SwapResult::kFailed;
    frame_log::Swap(frontbuffer_ptr);
@@ -1130,26 +1240,61 @@ index eaef8d84..48a50e47 100644
    temporal_pass_->OnSwap();
    vertex_buffers_in_sync_[0] = 0;
    vertex_buffers_in_sync_[1] = 0;
-@@ -4051,6 +4199,11 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, uint32_t
+@@ -4003,10 +4165,35 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, uint32_t
+     return false;
+   };
+ 
++  if (!scene_scale_) {
++    LatchSceneScale();
++  }
++  // Everything below takes the sample count from the register. The guest's value is
++  // put back, so whoever else looks at it sees what the game wrote.
++  struct SurfaceInfoScope {
++    uint32_t& value;
++    const uint32_t guest;
++    ~SurfaceInfoScope() { value = guest; }
++  } surface_info_scope{(*register_file_)[XE_GPU_REG_RB_SURFACE_INFO],
++                       (*register_file_)[XE_GPU_REG_RB_SURFACE_INFO]};
++  surface_info_scope.value = GetSingleSampledSurfaceInfo(surface_info_scope.guest);
++
+   xenos::EdramMode edram_mode = regs.Get<reg::RB_MODECONTROL>().edram_mode;
+   if (edram_mode == xenos::EdramMode::kCopy) {
+     // Special copy handling.
+-    return IssueCopy();
++    if (surface_info_scope.value == surface_info_scope.guest) {
++      return IssueCopy();
++    }
++    // The game asks for the average of the two samples: there is only the first.
++    uint32_t& copy_control = (*register_file_)[XE_GPU_REG_RB_COPY_CONTROL];
++    const uint32_t guest_copy_control = copy_control;
++    reg::RB_COPY_CONTROL single_sampled;
++    single_sampled.value = guest_copy_control;
++    single_sampled.copy_sample_select = xenos::CopySampleSelect::k0;
++    copy_control = single_sampled.value;
++    const bool copied = IssueCopy();
++    copy_control = guest_copy_control;
++    return copied;
+   }
+ 
+   bool surface_pitch_is_zero = regs.Get<reg::RB_SURFACE_INFO>().surface_pitch == 0;
+@@ -4051,6 +4238,12 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, uint32_t
          pipeline_cache_->AnalyzeShaderUcode(*pixel_shader);
          if (!draw_util::IsPixelShaderNeededWithRasterization(*pixel_shader, regs)) {
            pixel_shader = nullptr;
-+        } else if (pixel_shader->ucode_data_hash() == 0x798AC034734C6A98 &&
++        } else if (pixel_shader->ucode_data_hash() == kGameFxaaPixelShader &&
 +                   REXCVAR_GET(skip_guest_fxaa) && !temporal_pass_->NeedsGameFilterDraw()) {
 +          // No anti-aliasing: neither the game's filter nor SceneAntiAliasing's in its
 +          // place. The render target still has the picture the pass reads a copy of.
++          LogSceneAntiAliasing(true, false);
 +          return true;
          }
        }
      }
-@@ -4095,7 +4248,14 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, uint32_t
+@@ -4095,7 +4288,11 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, uint32_t
    // updates done previously must be performed again because the updates done
    // before the awaiting may be referencing objects destroyed by
    // CompletedSubmissionUpdated.
 -  texture_cache_->SetSceneMipBias(temporal_pass_->MipBias(regs));
-+  if (!scene_scale_) {
-+    LatchSceneScale();
-+  }
 +  scene_reduced_draw_ = scene_scale_ != 1.0f && IsSceneDraw(regs);
 +  // The mips the full-size picture would use, halfway: all the way they'd shimmer.
 +  texture_cache_->SetSceneMipBias(
@@ -1158,13 +1303,13 @@ index eaef8d84..48a50e47 100644
    for (uint32_t i = 0; i < 2; ++i) {
      if (!BeginSubmission(true)) {
        return draw_fail("begin_submission");
-@@ -4229,7 +4389,21 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, uint32_t
+@@ -4229,10 +4426,27 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, uint32_t
    uint32_t used_texture_mask =
        vertex_shader->GetUsedTextureMaskAfterTranslation() |
        (pixel_shader != nullptr ? pixel_shader->GetUsedTextureMaskAfterTranslation() : 0);
 +  if (gpu_profiler.enabled()) gpu_profiler.SetSection(deferred_command_buffer_, regs);
    temporal_pass_->BeforeTextures(regs, used_texture_mask);
-+  if (REXCVAR_GET(skip_unread_resolves)) {
++  if (render_target_cache_->skip_unread_resolves()) {
 +    uint32_t textures_read = used_texture_mask, texture_index;
 +    while (rex::bit_scan_forward(textures_read, &texture_index)) {
 +      textures_read &= textures_read - 1;
@@ -1180,17 +1325,30 @@ index eaef8d84..48a50e47 100644
    const bool game_filter =
        scene_aa_->active() && temporal_pass_->IsGameFilterDraw(regs, used_texture_mask);
    if (game_filter) scene_aa_->BeforeGameFilter(regs.GetTextureFetch(0));
-@@ -4341,6 +4515,9 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, uint32_t
++  if (pixel_shader && pixel_shader->ucode_data_hash() == kGameFxaaPixelShader) {
++    LogSceneAntiAliasing(false, game_filter);
++  }
+   const SceneAntiAliasing::ConstantsOverride game_filter_constants(
+       game_filter ? this : nullptr, scene_aa_->game_filter_method(),
+       ScaleAxisFactor(texture_cache_->draw_resolution_scale_x()),
+@@ -4341,6 +4555,16 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, uint32_t
        host_render_targets_used, pixel_shader && pixel_shader->writes_depth(), viewport_info);
  
    temporal_pass_->AdjustViewport(regs, viewport_info);
 +  if (scene_reduced_draw_) {
 +    ReduceSceneViewport(regs, viewport_info);
 +  }
++  if (surface_info_scope.value != surface_info_scope.guest &&
++      IsShadowMapSurface(surface_info_scope.guest) && viewport_info.xy_extent[0] &&
++      viewport_info.xy_extent[1]) {
++    // Where the first of the four samples is (3/8, 1/8), the only sample is now.
++    viewport_info.ndc_offset[0] += 2.0f * (0.5f - 0.375f) / float(viewport_info.xy_extent[0]);
++    viewport_info.ndc_offset[1] += 2.0f * (0.5f - 0.125f) / float(viewport_info.xy_extent[1]);
++  }
    if (frame_log::Enabled()) {
      frame_log::Draw(regs, uint32_t(prim_type), index_count, vertex_shader->ucode_data_hash(),
                      pixel_shader ? pixel_shader->ucode_data_hash() : 0, normalized_depth_control,
-@@ -4605,7 +4782,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, uint32_t
+@@ -4605,7 +4829,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, uint32_t
      uint64_t key = vertex_shader->ucode_data_hash() ^ std::rotl(pixel_hash, 1) ^
                     (uint64_t(depth_bits) * UINT64_C(0x9E3779B97F4A7C15));
      gpu_profiler.NameDraw(key, vertex_shader->ucode_data_hash(), pixel_hash, depth_bits);
@@ -1199,7 +1357,7 @@ index eaef8d84..48a50e47 100644
    }
  
    // Invalidate textures in memexported memory and watch for changes.
-@@ -4844,20 +5021,22 @@ bool VulkanCommandProcessor::IssueCopy() {
+@@ -4844,20 +5068,22 @@ bool VulkanCommandProcessor::IssueCopy() {
      return false;
    }
  
@@ -1224,7 +1382,7 @@ index eaef8d84..48a50e47 100644
    }
    return resolved;
  }
-@@ -6275,6 +6454,7 @@ void VulkanCommandProcessor::ClearTransientDescriptorPools() {
+@@ -6275,6 +6501,7 @@ void VulkanCommandProcessor::ClearTransientDescriptorPools() {
    single_transient_descriptors_used_.clear();
    transient_descriptor_allocator_storage_buffer_.Reset();
    transient_descriptor_allocator_uniform_buffer_.Reset();
@@ -1232,28 +1390,92 @@ index eaef8d84..48a50e47 100644
  }
  
  void VulkanCommandProcessor::SplitPendingBarrier() {
-@@ -6425,6 +6605,56 @@ void VulkanCommandProcessor::DestroySwapFxaaSourceImage() {
+@@ -6425,6 +6652,121 @@ void VulkanCommandProcessor::DestroySwapFxaaSourceImage() {
    swap_fxaa_source_layout_ = VK_IMAGE_LAYOUT_UNDEFINED;
  }
  
++void VulkanCommandProcessor::LogSceneAntiAliasing(bool skipped, bool recognised) {
++  const bool active = scene_aa_->active();
++  std::string now = fmt::format(
++      "{} (set: {}), scene at {:.0f} % with {} sample(s)",
++      skipped                ? "off"
++      : active && recognised ? scene_aa_->active_name()
++                             : "the game's own filter",
++      REXCVAR_GET(skip_guest_fxaa) ? "off" : REXCVAR_GET(scene_anti_aliasing),
++      scene_scale_ * 100.0f, 1u << uint32_t(scene_msaa_samples()));
++  // Not for ever, should something change with every frame.
++  if (now == scene_aa_logged_ || scene_aa_log_count_ >= 50) return;
++  ++scene_aa_log_count_;
++  if (!skipped && active && !recognised) {
++    REXGPU_WARN("[scene-aa] active: {}: this frame's scene was not recognised", now);
++  } else {
++    REXGPU_INFO("[scene-aa] active: {}", now);
++  }
++  scene_aa_logged_ = std::move(now);
++}
++
 +void VulkanCommandProcessor::LatchSceneScale() {
 +  // Not in the middle of a frame: the tiles of the scene must have one size.
 +  scene_scale_ = 1.0f;
-+  if (render_target_cache_ && temporal_pass_ && !temporal_pass_->active() &&
++  scene_single_sample_ = false;
++  shadow_single_sample_ =
++      g_cheaper_render_target_passes && !REXCVAR_GET(shadow_map_msaa) && render_target_cache_ &&
 +      render_target_cache_->GetPath() == RenderTargetCache::Path::kHostRenderTargets &&
-+      !render_target_cache_->IsDrawResolutionScaled() &&
-+      !render_target_cache_->scene_reduction_failed()) {
-+    render_target_cache_->ResetSceneReduction();
-+    scene_scale_ = float(std::clamp(REXCVAR_GET(scene_resolution_percent), 50, 100)) * 0.01f;
++      !render_target_cache_->IsDrawResolutionScaled();
++  if (!render_target_cache_ || !temporal_pass_) return;
++  const int32_t percent = std::clamp(REXCVAR_GET(scene_resolution_percent), 50, 100);
++  const bool single_sample = !REXCVAR_GET(scene_msaa);
++  const char* refusal = nullptr;
++  if (temporal_pass_->active()) {
++    // It needs the scene's depth of this very frame, and at full size.
++    refusal = "temporal anti-aliasing is on";
++  } else if (render_target_cache_->GetPath() != RenderTargetCache::Path::kHostRenderTargets) {
++    refusal = "not with this render target path";
++  } else if (render_target_cache_->IsDrawResolutionScaled()) {
++    refusal = "the resolution scale is above 1";
++  } else if (render_target_cache_->scene_reduction_failed()) {
++    refusal = "a smaller scene could not be resolved";
 +  }
++  if (!refusal) {
++    render_target_cache_->ResetSceneReduction();
++    scene_scale_ = float(percent) * 0.01f;
++    scene_single_sample_ = single_sample;
++  } else if ((percent < 100 || single_sample) && scene_refusal_logged_ != refusal) {
++    scene_refusal_logged_ = refusal;
++    REXGPU_INFO("[scene] scene_resolution_percent={} scene_msaa={} not used: {}", percent,
++                !single_sample, refusal);
++  }
++  // Only what a smaller scene is for, and never without it: the pictures may be old.
++  render_target_cache_->SetSkipUnreadResolves(scene_scale_ != 1.0f &&
++                                              REXCVAR_GET(skip_unread_resolves));
 +}
 +
-+bool VulkanCommandProcessor::IsSceneDraw(const RegisterFile& regs) {
++bool VulkanCommandProcessor::IsShadowMapSurface(uint32_t surface_info) {
++  // 768x768 in a surface 800 pixels wide, which nothing else uses.
++  reg::RB_SURFACE_INFO surface;
++  surface.value = surface_info;
++  return surface.surface_pitch == 800 && surface.msaa_samples == xenos::MsaaSamples::k4X;
++}
++
++uint32_t VulkanCommandProcessor::GetSingleSampledSurfaceInfo(uint32_t surface_info) const {
++  reg::RB_SURFACE_INFO surface;
++  surface.value = surface_info;
++  // The game clears with 4x MSAA rectangles in the same places. Those stay: with one
++  // sample a surface is the beginning of what it was, so they cover it.
++  if ((shadow_single_sample_ && IsShadowMapSurface(surface_info)) ||
++      (scene_single_sample_ && surface.msaa_samples == xenos::MsaaSamples::k2X &&
++       surface.surface_pitch == VulkanRenderTargetCache::kSceneTileWidth)) {
++    surface.msaa_samples = xenos::MsaaSamples::k1X;
++  }
++  return surface.value;
++}
++
++bool VulkanCommandProcessor::IsSceneDraw(const RegisterFile& regs) const {
 +  // Nothing else in the game is drawn for a 1280x720 picture in a surface of half
 +  // that width with 2x MSAA.
 +  const auto surface = regs.Get<reg::RB_SURFACE_INFO>();
 +  return surface.surface_pitch == VulkanRenderTargetCache::kSceneTileWidth &&
-+         surface.msaa_samples == xenos::MsaaSamples::k2X &&
++         surface.msaa_samples == scene_msaa_samples() &&
 +         regs.Get<reg::PA_CL_VTE_CNTL>().vport_x_scale_ena &&
 +         std::abs(regs.Get<float>(XE_GPU_REG_PA_CL_VPORT_XSCALE)) ==
 +             float(VulkanRenderTargetCache::kSceneTileWidth) &&
@@ -1283,13 +1505,14 @@ index eaef8d84..48a50e47 100644
 +    viewport.xy_extent[i] = new_extent;
 +  }
 +  const bool is_left = regs.Get<reg::PA_SC_WINDOW_OFFSET>().window_x_offset == 0;
-+  render_target_cache_->SetSceneReduction({scene_scale_, !is_left, is_left});
++  render_target_cache_->SetSceneReduction(
++      {scene_scale_, !is_left, is_left, scene_msaa_samples()});
 +}
 +
  void VulkanCommandProcessor::UpdateDynamicState(const draw_util::ViewportInfo& viewport_info,
                                                  bool primitive_polygonal,
                                                  reg::RB_DEPTHCONTROL normalized_depth_control) {
-@@ -6477,6 +6707,18 @@ void VulkanCommandProcessor::UpdateDynamicState(const draw_util::ViewportInfo& v
+@@ -6477,6 +6819,18 @@ void VulkanCommandProcessor::UpdateDynamicState(const draw_util::ViewportInfo& v
    scissor_rect.offset.y = int32_t(scissor.offset[1]);
    scissor_rect.extent.width = scissor.extent[0];
    scissor_rect.extent.height = scissor.extent[1];
@@ -1308,7 +1531,7 @@ index eaef8d84..48a50e47 100644
    SetScissor(scissor_rect);
  
    if (render_target_cache_->GetPath() == RenderTargetCache::Path::kHostRenderTargets) {
-@@ -7197,7 +7439,8 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
+@@ -7197,7 +7551,8 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
        (UINT32_C(1) << SpirvShaderTranslator::kConstantBufferCount) - 1;
    assert_zero(current_constant_buffers_up_to_date_ & ~kAllConstantBuffersMask);
    if ((current_constant_buffers_up_to_date_ & kAllConstantBuffersMask) != kAllConstantBuffersMask) {
@@ -1318,7 +1541,7 @@ index eaef8d84..48a50e47 100644
          ~(UINT32_C(1) << SpirvShaderTranslator::kDescriptorSetConstants);
      size_t uniform_buffer_alignment =
          size_t(vulkan_device->properties().minUniformBufferOffsetAlignment);
-@@ -7314,6 +7557,13 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
+@@ -7314,6 +7669,13 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
        current_constant_buffers_up_to_date_ |= UINT32_C(1)
                                                << SpirvShaderTranslator::kConstantBufferFetch;
      }
@@ -1332,7 +1555,7 @@ index eaef8d84..48a50e47 100644
    }
  
    // Textures and samplers.
-@@ -7436,6 +7686,7 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
+@@ -7436,6 +7798,7 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
    // pixel texture images and samplers.
    std::array<VkWriteDescriptorSet, SpirvShaderTranslator::kConstantBufferCount + 2 * 2>
        write_descriptor_sets;
@@ -1340,7 +1563,7 @@ index eaef8d84..48a50e47 100644
    uint32_t write_descriptor_set_count = 0;
    uint32_t write_descriptor_set_bits = 0;
    assert_not_zero(current_graphics_descriptor_set_values_up_to_date_ &
-@@ -7449,9 +7700,9 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
+@@ -7449,9 +7812,9 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
        constants_transient_descriptors_free_.pop_back();
      } else {
        VkDescriptorPoolSize constants_descriptor_count;
@@ -1352,7 +1575,7 @@ index eaef8d84..48a50e47 100644
            descriptor_set_layout_constants_, &constants_descriptor_count, 1);
        if (constants_descriptor_set == VK_NULL_HANDLE) {
          return false;
-@@ -7461,6 +7712,11 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
+@@ -7461,6 +7824,11 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
      // Consecutive bindings updated via a single VkWriteDescriptorSet must have
      // identical stage flags, but for the constants they vary.
      for (uint32_t i = 0; i < SpirvShaderTranslator::kConstantBufferCount; ++i) {
@@ -1364,7 +1587,7 @@ index eaef8d84..48a50e47 100644
        VkWriteDescriptorSet& write_constants = write_descriptor_sets[write_descriptor_set_count++];
        write_constants.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
        write_constants.pNext = nullptr;
-@@ -7468,9 +7724,9 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
+@@ -7468,9 +7836,9 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
        write_constants.dstBinding = i;
        write_constants.dstArrayElement = 0;
        write_constants.descriptorCount = 1;
@@ -1376,7 +1599,7 @@ index eaef8d84..48a50e47 100644
        write_constants.pTexelBufferView = nullptr;
      }
      write_descriptor_set_bits |= UINT32_C(1) << SpirvShaderTranslator::kDescriptorSetConstants;
-@@ -7548,11 +7804,20 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
+@@ -7548,11 +7916,20 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
    while (rex::bit_scan_forward(descriptor_sets_remaining, &descriptor_set_index)) {
      uint32_t descriptor_set_mask_tzcnt =
          rex::tzcnt(~(descriptor_sets_remaining | ((UINT32_C(1) << descriptor_set_index) - 1)));
@@ -1490,7 +1713,7 @@ index 40fca42d..b61c3016 100644
  }
  
 diff --git a/src/graphics/vulkan/render_target_cache.cpp b/src/graphics/vulkan/render_target_cache.cpp
-index f17f3d88..c8cba9dc 100644
+index f17f3d88..7abc4ee3 100644
 --- a/src/graphics/vulkan/render_target_cache.cpp
 +++ b/src/graphics/vulkan/render_target_cache.cpp
 @@ -76,14 +76,15 @@ REXCVAR_DEFINE_STRING(render_target_path_vulkan, "", "GPU/Vulkan",
@@ -1511,16 +1734,18 @@ index f17f3d88..c8cba9dc 100644
  
  // NHL_VK_RT_TRACE=<seconds>: log host render target resolves and dumps, starting
  // that long after the first resolve (to skip boot and menus), 900 lines at most.
-@@ -125,6 +126,8 @@ namespace shaders {
+@@ -125,6 +126,10 @@ namespace shaders {
  #include "../shaders/vulkan_spirv/resolve_direct_depth_1xmsaa_cs.h"
  #include "../shaders/vulkan_spirv/resolve_direct_depth_1xmsaa_check_cs.h"
  #include "../shaders/vulkan_spirv/resolve_direct_depth_2xmsaa_cs.h"
++#include "../shaders/vulkan_spirv/resolve_direct_color_1xmsaa_upscale_cs.h"
 +#include "../shaders/vulkan_spirv/resolve_direct_color_2xmsaa_upscale_cs.h"
++#include "../shaders/vulkan_spirv/resolve_direct_depth_1xmsaa_upscale_cs.h"
 +#include "../shaders/vulkan_spirv/resolve_direct_depth_2xmsaa_upscale_cs.h"
  #include "../shaders/vulkan_spirv/resolve_direct_depth_2xmsaa_check_cs.h"
  #include "../shaders/vulkan_spirv/resolve_fast_32bpp_1x2xmsaa_cs.h"
  #include "../shaders/vulkan_spirv/resolve_fast_32bpp_1x2xmsaa_scaled_cs.h"
-@@ -284,17 +287,19 @@ bool VulkanRenderTargetCache::Initialize(uint32_t shared_memory_binding_count) {
+@@ -284,17 +289,19 @@ bool VulkanRenderTargetCache::Initialize(uint32_t shared_memory_binding_count) {
    } else {
      path_ = Path::kHostRenderTargets;
    }
@@ -1545,7 +1770,7 @@ index f17f3d88..c8cba9dc 100644
          physical_device_properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
    }
    REXGPU_INFO("Cheaper render target passes: {} ({})",
-@@ -1487,7 +1492,8 @@ bool VulkanRenderTargetCache::Resolve(const memory::Memory& memory,
+@@ -1487,7 +1494,8 @@ bool VulkanRenderTargetCache::Resolve(const memory::Memory& memory,
  
    // Copying.
    bool copied = false;
@@ -1555,7 +1780,7 @@ index f17f3d88..c8cba9dc 100644
      draw_util::ResolveCopyShaderConstants copy_shader_constants;
      uint32_t copy_group_count_x, copy_group_count_y;
      draw_util::ResolveCopyShaderIndex copy_shader =
-@@ -1501,13 +1507,30 @@ bool VulkanRenderTargetCache::Resolve(const memory::Memory& memory,
+@@ -1501,13 +1509,30 @@ bool VulkanRenderTargetCache::Resolve(const memory::Memory& memory,
        DirectResolve direct_resolve = {};
        bool direct_resolve_possible = false;
        if (GetPath() == Path::kHostRenderTargets) {
@@ -1587,7 +1812,7 @@ index f17f3d88..c8cba9dc 100644
            }
          }
          if (!direct_resolve_possible || direct_resolve_check) {
-@@ -1640,7 +1663,8 @@ bool VulkanRenderTargetCache::Resolve(const memory::Memory& memory,
+@@ -1640,7 +1665,8 @@ bool VulkanRenderTargetCache::Resolve(const memory::Memory& memory,
              }
              command_processor_.SubmitBarriers(true);
              command_buffer.CmdVkDispatch(copy_group_count_x, copy_group_count_y, 1);
@@ -1597,18 +1822,28 @@ index f17f3d88..c8cba9dc 100644
                CheckDirectResolve(direct_resolve, direct_resolve_constants, descriptor_set_dest,
                                   write_descriptor_set_dest_buffer_info.buffer);
              }
-@@ -2781,7 +2805,9 @@ bool VulkanRenderTargetCache::IsStoredPipelineValid(uint64_t stored_pipeline) {
+@@ -1652,6 +1678,10 @@ bool VulkanRenderTargetCache::Resolve(const memory::Memory& memory,
+           written_address_out = resolve_info.copy_dest_extent_start;
+           written_length_out = resolve_info.copy_dest_extent_length;
+           copied = true;
++          if (constant_resolve_pending_) {
++            constant_resolves_.push_back(*constant_resolve_pending_);
++            constant_resolve_pending_.reset();
++          }
+         }
+       }
+     }
+@@ -2781,7 +2811,8 @@ bool VulkanRenderTargetCache::IsStoredPipelineValid(uint64_t stored_pipeline) {
        DumpPipelineKey dump_key;
        dump_key.key = key;
        // See PrepareDirectResolve.
 -      return dump_key.msaa_samples <= xenos::MsaaSamples::k2X && !dump_key.resource_format;
 +      return dump_key.msaa_samples <= xenos::MsaaSamples::k2X &&
-+             (!dump_key.resource_format || (dump_key.resource_format == kDirectResolveUpscale &&
-+                                            dump_key.msaa_samples == xenos::MsaaSamples::k2X));
++             (!dump_key.resource_format || dump_key.resource_format == kDirectResolveUpscale);
      }
      default:
        return false;
-@@ -5310,7 +5336,7 @@ void VulkanRenderTargetCache::PerformTransfersAndResolveClears(
+@@ -5310,7 +5341,7 @@ void VulkanRenderTargetCache::PerformTransfersAndResolveClears(
      }
      const std::vector<Transfer>& depth_transfers = render_target_transfers[i];
      for (const Transfer& transfer : depth_transfers) {
@@ -1617,7 +1852,7 @@ index f17f3d88..c8cba9dc 100644
          continue;
        }
        if (!host_depth_store_set_up) {
-@@ -5402,7 +5428,7 @@ void VulkanRenderTargetCache::PerformTransfersAndResolveClears(
+@@ -5402,7 +5433,7 @@ void VulkanRenderTargetCache::PerformTransfersAndResolveClears(
      bool dest_used_previously_as_source = false;
      for (uint32_t j = 0; j < i; ++j) {
        for (const Transfer& previous_transfer : render_target_transfers[j]) {
@@ -1626,7 +1861,7 @@ index f17f3d88..c8cba9dc 100644
              (previous_transfer.source == dest_rt ||
               previous_transfer.host_depth_source == dest_rt)) {
            dest_used_previously_as_source = true;
-@@ -5430,7 +5456,7 @@ void VulkanRenderTargetCache::PerformTransfersAndResolveClears(
+@@ -5430,7 +5461,7 @@ void VulkanRenderTargetCache::PerformTransfersAndResolveClears(
      // Transition the sources, only if not going to be used as destinations
      // earlier.
      for (const Transfer& transfer : dest_transfers) {
@@ -1635,7 +1870,7 @@ index f17f3d88..c8cba9dc 100644
          continue;
        }
        bool source_previously_used_as_dest = false;
-@@ -5577,7 +5603,7 @@ void VulkanRenderTargetCache::PerformTransfersAndResolveClears(
+@@ -5577,7 +5608,7 @@ void VulkanRenderTargetCache::PerformTransfersAndResolveClears(
          // handle these separately. Stencil never has a host depth source.
          // Clear previously set sort indices.
          for (const Transfer& transfer : current_transfers) {
@@ -1644,7 +1879,7 @@ index f17f3d88..c8cba9dc 100644
              continue;
            }
            auto host_depth_source_vulkan_rt =
-@@ -5590,7 +5616,7 @@ void VulkanRenderTargetCache::PerformTransfersAndResolveClears(
+@@ -5590,7 +5621,7 @@ void VulkanRenderTargetCache::PerformTransfersAndResolveClears(
            source_vulkan_rt.SetTemporarySortIndex(UINT32_MAX);
          }
          for (const Transfer& transfer : current_transfers) {
@@ -1653,7 +1888,7 @@ index f17f3d88..c8cba9dc 100644
              continue;
            }
            assert_not_null(transfer.source);
-@@ -5696,9 +5722,10 @@ void VulkanRenderTargetCache::PerformTransfersAndResolveClears(
+@@ -5696,9 +5727,10 @@ void VulkanRenderTargetCache::PerformTransfersAndResolveClears(
            transfer_render_pass, transfer_framebuffer, transfer_dest_view, dest_rt_key.is_depth);
  
        // Contents known to be a single value.
@@ -1666,7 +1901,7 @@ index f17f3d88..c8cba9dc 100644
                !(transfer.is_constant_stencil && need_stencil_bit_draws)) {
              continue;
            }
-@@ -5734,9 +5761,19 @@ void VulkanRenderTargetCache::PerformTransfersAndResolveClears(
+@@ -5734,9 +5766,19 @@ void VulkanRenderTargetCache::PerformTransfersAndResolveClears(
            clear_attachment.colorAttachment = 0;
            clear_attachment.clearValue.depthStencil.depth = std::max(transfer.constant_depth, 0.0f);
            clear_attachment.clearValue.depthStencil.stencil = transfer.constant_stencil;
@@ -1687,7 +1922,7 @@ index f17f3d88..c8cba9dc 100644
        }
  
        if (stencil_clear_rectangle_count) {
-@@ -6054,7 +6091,8 @@ void VulkanRenderTargetCache::PerformTransfersAndResolveClears(
+@@ -6054,7 +6096,8 @@ void VulkanRenderTargetCache::PerformTransfersAndResolveClears(
              command_buffer.CmdVkDraw(transfer_vertex_count, 1, 0, 0);
            }
          }
@@ -1697,7 +1932,7 @@ index f17f3d88..c8cba9dc 100644
        }
      }
  
-@@ -6186,7 +6224,7 @@ void VulkanRenderTargetCache::PerformTransfersAndResolveClears(
+@@ -6186,7 +6229,7 @@ void VulkanRenderTargetCache::PerformTransfersAndResolveClears(
          }
        }
        command_buffer.CmdVkClearAttachments(1, &resolve_clear_attachment, 1, &resolve_clear_rect);
@@ -1706,29 +1941,34 @@ index f17f3d88..c8cba9dc 100644
      }
    }
  }
-@@ -6878,7 +6916,13 @@ VkPipeline VulkanRenderTargetCache::GetDirectResolvePipeline(DirectResolvePipeli
+@@ -6878,7 +6921,18 @@ VkPipeline VulkanRenderTargetCache::GetDirectResolvePipeline(DirectResolvePipeli
    const bool is_multisampled = key.dump_pipeline_key.msaa_samples != xenos::MsaaSamples::k1X;
    const uint32_t* code;
    size_t code_size;
 -  if (key.dump_pipeline_key.is_depth) {
 +  if (key.dump_pipeline_key.resource_format == kDirectResolveUpscale) {
-+    code = key.dump_pipeline_key.is_depth ? shaders::resolve_direct_depth_2xmsaa_upscale_cs
-+                                          : shaders::resolve_direct_color_2xmsaa_upscale_cs;
-+    code_size = key.dump_pipeline_key.is_depth
-+                    ? sizeof(shaders::resolve_direct_depth_2xmsaa_upscale_cs)
-+                    : sizeof(shaders::resolve_direct_color_2xmsaa_upscale_cs);
++    static constexpr std::pair<const uint32_t*, size_t> kUpscaleCode[2][2] = {
++        {{shaders::resolve_direct_color_1xmsaa_upscale_cs,
++          sizeof(shaders::resolve_direct_color_1xmsaa_upscale_cs)},
++         {shaders::resolve_direct_color_2xmsaa_upscale_cs,
++          sizeof(shaders::resolve_direct_color_2xmsaa_upscale_cs)}},
++        {{shaders::resolve_direct_depth_1xmsaa_upscale_cs,
++          sizeof(shaders::resolve_direct_depth_1xmsaa_upscale_cs)},
++         {shaders::resolve_direct_depth_2xmsaa_upscale_cs,
++          sizeof(shaders::resolve_direct_depth_2xmsaa_upscale_cs)}}};
++    std::tie(code, code_size) = kUpscaleCode[key.dump_pipeline_key.is_depth][is_multisampled];
 +  } else if (key.dump_pipeline_key.is_depth) {
      code = is_multisampled ? shaders::resolve_direct_depth_2xmsaa_cs
                             : shaders::resolve_direct_depth_1xmsaa_cs;
      code_size = is_multisampled ? sizeof(shaders::resolve_direct_depth_2xmsaa_cs)
-@@ -6903,6 +6947,71 @@ VkPipeline VulkanRenderTargetCache::GetDirectResolvePipeline(DirectResolvePipeli
+@@ -6903,6 +6957,72 @@ VkPipeline VulkanRenderTargetCache::GetDirectResolvePipeline(DirectResolvePipeli
    return pipeline;
  }
  
 +bool VulkanRenderTargetCache::IsResolveUnread(const draw_util::ResolveInfo& resolve_info) {
 +  // Full-screen ones, 1280x720 or half of it.
 +  constexpr uint32_t kMinHeight = 720, kMinWidth = 640;
-+  if (!REXCVAR_GET(skip_unread_resolves) || resolve_info.height_div_8 * 8 < kMinHeight ||
++  if (!skip_unread_resolves_ || resolve_info.height_div_8 * 8 < kMinHeight ||
 +      resolve_info.coordinate_info.width_div_8 * 8 < kMinWidth) {
 +    return false;
 +  }
@@ -1744,7 +1984,7 @@ index f17f3d88..c8cba9dc 100644
 +  if (resolve_reads_.size() >= 64) {
 +    resolve_reads_.clear();
 +  }
-+  resolve_reads_.push_back({address, resolve_frame_});
++  resolve_reads_.push_back({address, resolve_info.copy_dest_extent_length, resolve_frame_});
 +  return false;
 +}
 +
@@ -1774,8 +2014,9 @@ index f17f3d88..c8cba9dc 100644
 +    return previous.address < now.address + now.length &&
 +           now.address < previous.address + previous.length;
 +  });
++  constant_resolve_pending_.reset();
 +  if (color) {
-+    constant_resolves_.push_back(now);
++    constant_resolve_pending_ = now;
 +  }
 +  return false;
 +}
@@ -1785,7 +2026,7 @@ index f17f3d88..c8cba9dc 100644
 +  const draw_util::ResolveEdramInfo& edram_info = resolve_info.IsCopyingDepth()
 +                                                      ? resolve_info.depth_edram_info
 +                                                      : resolve_info.color_edram_info;
-+  return scene_reduction_ && edram_info.msaa_samples == xenos::MsaaSamples::k2X &&
++  return scene_reduction_ && edram_info.msaa_samples == scene_reduction_->msaa_samples &&
 +         edram_info.pitch_tiles * xenos::kEdramTileWidthSamples == kSceneTileWidth &&
 +         resolve_info.height_div_8 * 8 == kSceneHeight;
 +}
@@ -1793,7 +2034,7 @@ index f17f3d88..c8cba9dc 100644
  bool VulkanRenderTargetCache::PrepareDirectResolve(const draw_util::ResolveInfo& resolve_info,
                                                     draw_util::ResolveCopyShaderIndex copy_shader,
                                                     DirectResolve& direct_resolve_out) {
-@@ -6911,7 +7020,13 @@ bool VulkanRenderTargetCache::PrepareDirectResolve(const draw_util::ResolveInfo&
+@@ -6911,7 +7031,13 @@ bool VulkanRenderTargetCache::PrepareDirectResolve(const draw_util::ResolveInfo&
      return false;
    }
    const bool is_full = copy_shader == draw_util::ResolveCopyShaderIndex::kFull32bpp;
@@ -1808,7 +2049,7 @@ index f17f3d88..c8cba9dc 100644
      return false;
    }
  
-@@ -6941,7 +7056,7 @@ bool VulkanRenderTargetCache::PrepareDirectResolve(const draw_util::ResolveInfo&
+@@ -6941,7 +7067,7 @@ bool VulkanRenderTargetCache::PrepareDirectResolve(const draw_util::ResolveInfo&
        is_depth ? resolve_info.depth_edram_info : resolve_info.color_edram_info;
    if (bool(rt_key.is_depth) != is_depth || rt_key.Is64bpp() || edram_info.format_is_64bpp ||
        rt_key.msaa_samples != edram_info.msaa_samples ||
@@ -1817,7 +2058,7 @@ index f17f3d88..c8cba9dc 100644
        edram_info.pitch_tiles != dump_pitch || !dump_pitch) {
      return false;
    }
-@@ -6966,7 +7081,7 @@ bool VulkanRenderTargetCache::PrepareDirectResolve(const draw_util::ResolveInfo&
+@@ -6966,7 +7092,7 @@ bool VulkanRenderTargetCache::PrepareDirectResolve(const draw_util::ResolveInfo&
    const auto sample_select = resolve_info.copy_dest_coordinate_info.copy_sample_select;
    uint32_t first_sample = 0;
    if (is_multisampled) {
@@ -1826,7 +2067,7 @@ index f17f3d88..c8cba9dc 100644
        first_sample = 1;
      } else if (sample_select != xenos::CopySampleSelect::k0 &&
                 !(is_full && sample_select == xenos::CopySampleSelect::k01)) {
-@@ -6979,22 +7094,35 @@ bool VulkanRenderTargetCache::PrepareDirectResolve(const draw_util::ResolveInfo&
+@@ -6979,22 +7105,35 @@ bool VulkanRenderTargetCache::PrepareDirectResolve(const draw_util::ResolveInfo&
    const uint32_t msaa_samples_y_log2 = uint32_t(is_multisampled);
    const uint32_t base_offset_tiles =
        (edram_info.base_tiles - rt_key.base_tiles) & (xenos::kEdramTileCount - 1);
@@ -1847,7 +2088,7 @@ index f17f3d88..c8cba9dc 100644
    }
 +  const bool reduced_scene = IsReducedSceneResolve(resolve_info);
 +  if (reduced_scene &&
-+      (!is_multisampled || source_x || source_y || width != kSceneTileWidth ||
++      (source_x || source_y || width != kSceneTileWidth ||
 +       height != kSceneHeight || resolve_info.coordinate_info.edram_offset_x_div_8 ||
 +       resolve_info.coordinate_info.edram_offset_y_div_8)) {
 +    return false;
@@ -1865,7 +2106,7 @@ index f17f3d88..c8cba9dc 100644
    pipeline_key.copy_shader = draw_util::ResolveCopyShaderIndex::kFast32bpp1x2xMSAA;
    pipeline_key.draw_resolution_scaled = false;
    direct_resolve_out.pipeline = GetDirectResolvePipeline(pipeline_key);
-@@ -7005,12 +7133,19 @@ bool VulkanRenderTargetCache::PrepareDirectResolve(const draw_util::ResolveInfo&
+@@ -7005,12 +7144,19 @@ bool VulkanRenderTargetCache::PrepareDirectResolve(const draw_util::ResolveInfo&
        is_depth ? direct_resolve_pipeline_layout_depth_ : direct_resolve_pipeline_layout_color_;
    direct_resolve_out.source_descriptor_set = render_target.GetDescriptorSetTransferSource();
    auto host_sample = [&](uint32_t guest_sample) {
@@ -1887,7 +2128,7 @@ index f17f3d88..c8cba9dc 100644
                                         (uint32_t(host_sample(first_sample)) << 26) |
                                         (uint32_t(host_sample(1)) << 28) |
                                         (uint32_t(is_full) << 30);
-@@ -7262,7 +7397,7 @@ bool VulkanRenderTargetCache::DumpRenderTargets(uint32_t dump_base, uint32_t dum
+@@ -7262,7 +7408,7 @@ bool VulkanRenderTargetCache::DumpRenderTargets(uint32_t dump_base, uint32_t dum
             (kDumpSamplesPerGroupY - 1)) /
                kDumpSamplesPerGroupY,
            1);
@@ -1896,8 +2137,125 @@ index f17f3d88..c8cba9dc 100644
      }
      MarkEdramBufferModified();
    }
+diff --git a/src/graphics/vulkan/scene_aa.cpp b/src/graphics/vulkan/scene_aa.cpp
+index cd62cfd6..ebe97f77 100644
+--- a/src/graphics/vulkan/scene_aa.cpp
++++ b/src/graphics/vulkan/scene_aa.cpp
+@@ -20,6 +20,8 @@ REXCVAR_DEFINE_STRING(
+ 
+ namespace rex::graphics::vulkan {
+ 
++void GpuProfileMark(DeferredCommandBuffer& command_buffer, uint32_t pass, uint64_t detail = 0);
++
+ namespace {
+ 
+ constexpr char kHeader[] = R"(#version 450
+@@ -76,14 +78,36 @@ void main() {
+ )";
+ 
+ constexpr char kSmaaMain[] = R"(
++#if PASS == 0
++// SMAALumaEdgeDetectionPS. The 8x8 pixels of a group look at 11x11: their luma is
++// computed once.
++shared float lumas[11 * 11];
++#endif
+ void main() {
+   ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
++#if PASS == 0
++  const ivec2 origin = ivec2(gl_WorkGroupID.xy) * 8 - 2;
++  const ivec2 last = ivec2(metrics.zw) - 1;
++  for (int i = int(gl_LocalInvocationIndex); i < 11 * 11; i += 64) {
++    ivec2 p = clamp(origin + ivec2(i % 11, i / 11), ivec2(0), last);
++    lumas[i] = dot(texelFetch(scene, p, 0).rgb, luma_weights);
++  }
++  barrier();
++#endif
+   if (any(greaterThanEqual(vec2(pixel), metrics.zw))) return;
+   vec2 uv = (vec2(pixel) + 0.5) * metrics.xy;
+ #if PASS == 0
+-  vec4 offset[3];
+-  SMAAEdgeDetectionVS(uv, offset);
+-  imageStore(out_edges, pixel, vec4(SMAALumaEdgeDetectionPS(uv, offset, scene), 0.0, 0.0));
++  int at = (int(gl_LocalInvocationID.y) + 2) * 11 + int(gl_LocalInvocationID.x) + 2;
++  float L = lumas[at];
++  vec2 before = vec2(lumas[at - 1], lumas[at - 11]);
++  vec2 delta = abs(L - before);
++  vec2 result = step(vec2(SMAA_THRESHOLD), delta);
++  if (result.x + result.y != 0.0) {
++    vec2 most = max(delta, abs(L - vec2(lumas[at + 1], lumas[at + 11])));
++    most = max(most, abs(before - vec2(lumas[at - 2], lumas[at - 22])));
++    result *= step(vec2(max(most.x, most.y)), SMAA_LOCAL_CONTRAST_ADAPTATION_FACTOR * delta);
++  }
++  imageStore(out_edges, pixel, vec4(result, 0.0, 0.0));
+ #elif PASS == 1
+   vec4 offset[3];
+   vec2 position;
+@@ -133,6 +157,18 @@ SceneAntiAliasing::SceneAntiAliasing(VulkanCommandProcessor& command_processor)
+   REXGPU_INFO("[scene-aa] {}", name);
+ }
+ 
++const char* SceneAntiAliasing::active_name() const {
++  switch (game_filter_method()) {
++    case Method::kOriginal: return "original";
++    case Method::kGame: return "game";
++    case Method::kOff: return "off";
++    case Method::kFxaa: return "fxaa";
++    case Method::kFxaaExtreme: return "fxaa_extreme";
++    case Method::kSmaa: return "smaa";
++  }
++  return "";
++}
++
+ // The command processor waits for the GPU before it destroys this.
+ SceneAntiAliasing::~SceneAntiAliasing() {
+   const auto* device = command_processor_.GetVulkanDevice();
+@@ -395,8 +431,8 @@ bool SceneAntiAliasing::Run(const VulkanTextureCache::HostTexture& scene) {
+   const bool upload = smaa && !tables_uploaded_;
+   tables_uploaded_ |= upload;
+   command_processor_.SubmitBarriers(true);
+-  command_processor_.RecordExternalCompute([this, device, set, constants, upload,
+-                                            scene_image = scene.image](VkCommandBuffer cb) {
++  command_processor_.RecordExternalCompute([this, device, set, constants,
++                                            upload](VkCommandBuffer cb) {
+     const auto& dfn = device->functions();
+     if (upload) {
+       Barrier(dfn, cb, {area_.image, search_.image}, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, 0,
+@@ -423,7 +459,10 @@ bool SceneAntiAliasing::Run(const VulkanTextureCache::HostTexture& scene) {
+                                 nullptr);
+     dfn.vkCmdPushConstants(cb, pipeline_layout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(constants),
+                            &constants);
+-    for (uint32_t i = 0; i < pipeline_count_; ++i) {
++  });
++  for (uint32_t i = 0; i < pipeline_count_; ++i) {
++    command_processor_.RecordExternalCompute([this, device, i](VkCommandBuffer cb) {
++      const auto& dfn = device->functions();
+       if (i) {
+         Barrier(dfn, cb, {i == 1 ? edges_.image : weights_.image}, kCompute,
+                 VK_ACCESS_SHADER_WRITE_BIT, VK_IMAGE_LAYOUT_GENERAL, kCompute,
+@@ -431,7 +470,12 @@ bool SceneAntiAliasing::Run(const VulkanTextureCache::HostTexture& scene) {
+       }
+       dfn.vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, pipelines_[i]);
+       dfn.vkCmdDispatch(cb, (width_ + 7) / 8, (height_ + 7) / 8, 1);
+-    }
++    });
++    GpuProfileMark(command_processor_.deferred_command_buffer(), 10 + i);
++  }
++  command_processor_.RecordExternalCompute([this, device,
++                                            scene_image = scene.image](VkCommandBuffer cb) {
++    const auto& dfn = device->functions();
+     Barrier(dfn, cb, {result_.image}, kCompute, VK_ACCESS_SHADER_WRITE_BIT, VK_IMAGE_LAYOUT_GENERAL,
+             kTransfer, VK_ACCESS_TRANSFER_READ_BIT, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+     Barrier(dfn, cb, {scene_image}, kCompute, VK_ACCESS_SHADER_READ_BIT,
+@@ -449,6 +493,7 @@ bool SceneAntiAliasing::Run(const VulkanTextureCache::HostTexture& scene) {
+             VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, kCompute | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+             VK_ACCESS_SHADER_READ_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+   });
++  GpuProfileMark(command_processor_.deferred_command_buffer(), 13);
+   return true;
+ }
+ 
 diff --git a/src/graphics/vulkan/temporal.cpp b/src/graphics/vulkan/temporal.cpp
-index eae5328c..a429466c 100644
+index eae5328c..11df5a96 100644
 --- a/src/graphics/vulkan/temporal.cpp
 +++ b/src/graphics/vulkan/temporal.cpp
 @@ -32,7 +32,7 @@ REXCVAR_DEFINE_DOUBLE(scene_mip_bias, 0.0, "GPU",
@@ -1909,6 +2267,16 @@ index eae5328c..a429466c 100644
  
  namespace {
  
+@@ -404,7 +404,8 @@ TemporalPass::~TemporalPass() {
+ // use a 640x360 viewport, shadow maps and the HUD have no such camera.
+ bool TemporalPass::IsMainSceneDraw(const RegisterFile& regs) const {
+   const auto surface = regs.Get<reg::RB_SURFACE_INFO>();
+-  if (surface.surface_pitch != kSceneWidth / 2 || surface.msaa_samples != xenos::MsaaSamples::k2X) {
++  if (surface.surface_pitch != kSceneWidth / 2 ||
++      surface.msaa_samples != command_processor_.scene_msaa_samples()) {
+     return false;
+   }
+   if (!regs.Get<reg::PA_CL_VTE_CNTL>().vport_x_scale_ena ||
 diff --git a/src/graphics/vulkan/texture_cache.cpp b/src/graphics/vulkan/texture_cache.cpp
 index b600179e..0be5f90b 100644
 --- a/src/graphics/vulkan/texture_cache.cpp

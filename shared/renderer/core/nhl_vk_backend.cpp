@@ -1,6 +1,7 @@
 #include "shared/renderer/core/nhl_vk_backend.h"
 #include "shared/renderer/core/nhl_present_pacing.h"
 #include "shared/diagnostics/dev_pad.h"
+#include "online/client/diagnostics/probe.h"
 #include "shared/diagnostics/menu_probe.h"
 #include "shared/input/menu_kbm.h"
 #include "shared/performance/frame_pacing.h"
@@ -57,6 +58,12 @@ double ThreadCpuMs() {
     return (uint64_t(t.dwHighDateTime) << 32) | t.dwLowDateTime;
   };
   return double(ticks(kernel) + ticks(user)) / 10000.0;
+}
+
+// The same in processor cycles, exact for a single frame (GetThreadTimes counts in 15.6 ms steps).
+uint64_t ThreadCycles() {
+  ULONG64 cycles = 0;
+  return QueryThreadCycleTime(GetCurrentThread(), &cycles) ? uint64_t(cycles) : 0;
 }
 
 // Menu probe (shared/diagnostics/menu_probe.h): hashes of the frame's draws, command processor thread
@@ -273,7 +280,7 @@ bool NhlVkCommandProcessor::IssueDraw(
     rex::graphics::xenos::PrimitiveType primitive_type, uint32_t index_count,
     rex::graphics::CommandProcessor::IndexBufferInfo* index_buffer_info,
     bool major_mode_explicit) {
-  ++draws_this_frame_;
+  if (++draws_this_frame_ == 1) first_draw_ = std::chrono::steady_clock::now();
   nhl::dev::CpProfRegister();
   namespace reg = rex::graphics::reg;
   namespace xe = rex::graphics::xenos;
@@ -563,7 +570,7 @@ void NhlVkCommandProcessor::PollHotkeyCapture() {
 
 namespace {
 // NHL_FRAME_CSV=<file>: one line per frame (index, ms since the first frame,
-// frame time, draws), for finding periodic stutter that the per-second
+// frame time, draws, the match's A tick and whether it was live play), for finding periodic stutter that the per-second
 // summary hides. Lines are buffered and written once a second.
 struct FrameCsv {
   std::FILE* file = nullptr;
@@ -574,7 +581,7 @@ struct FrameCsv {
     if (!path || !*path) return;
     file = std::fopen(path, "w");
     if (!file) return;
-    std::fputs("frame,t_ms,frame_ms,draws\n", file);
+    std::fputs("frame,t_ms,frame_ms,draws,tick,live\n", file);
     buf.reserve(64 * 1024);
     origin = std::chrono::steady_clock::now();
   }
@@ -582,8 +589,9 @@ struct FrameCsv {
            uint32_t draws) {
     char line[96];
     const double t = std::chrono::duration<double, std::milli>(now - origin).count();
-    const int n = std::snprintf(line, sizeof(line), "%llu,%.3f,%.3f,%u\n",
-                                static_cast<unsigned long long>(frame), t, ms, draws);
+    const int n = std::snprintf(line, sizeof(line), "%llu,%.3f,%.3f,%u,%u,%d\n",
+                                static_cast<unsigned long long>(frame), t, ms, draws,
+                                unsigned(nhl::dev::BenchATicks()), int(nhl::dev::ProbeLive()));
     if (n > 0) buf.append(line, size_t(n));
   }
   void flush() {
@@ -665,15 +673,23 @@ void NhlVkCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr,
 
   // Single long frames (stutter) vanish in the 1 s average; log each one.
   const double swap_ms = std::chrono::duration<double, std::milli>(now - last_swap_).count();
+  const auto previous_swap = last_swap_;
   last_swap_ = now;
   window_max_ms_ = std::max(window_max_ms_, swap_ms);
   window_frame_ms_.push_back(float(swap_ms));
   FrameCsv& csv = frame_csv();
   if (csv.file) csv.add(frames_total_, now, swap_ms, last_frame_draws_);
+  // Who a long frame waited for: first_draw_ms is the wait for the game's first draw, cp_mcycles
+  // what this thread computed since the last swap (millions of cycles).
+  static uint64_t cycles_last = 0;
+  const uint64_t cycles_now = ThreadCycles();
   if (swap_ms >= 50.0) {
-    REXLOG_INFO("[nhl-vk-hitch] frame_ms={:.1f} draws={} frames_total={}", swap_ms,
-                last_frame_draws_, frames_total_);
+    const double first_draw_ms =
+        last_frame_draws_ ? std::chrono::duration<double, std::milli>(first_draw_ - previous_swap).count() : swap_ms;
+    REXLOG_INFO("[nhl-vk-hitch] frame_ms={:.1f} draws={} frames_total={} first_draw_ms={:.1f} cp_mcycles={:.0f}",
+                swap_ms, last_frame_draws_, frames_total_, first_draw_ms, double(cycles_now - cycles_last) / 1e6);
   }
+  cycles_last = cycles_now;
 
   const double elapsed = std::chrono::duration<double>(now - window_start_).count();
   if (elapsed >= 1.0 && window_frames_ > 0) {

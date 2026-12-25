@@ -55,6 +55,8 @@
 #include "shared/frontend/favorite_schedule.h"
 #include "online/client/profile/name_tags.h"
 #include "shared/performance/perf_mode.h"
+#include "shared/performance/player_models.h"
+#include "shared/media/volumes.h"
 #include "online/client/social/voice.h"
 #include "online/client/match/forfeit.h"
 #include "online/client/match/vote_kick.h"
@@ -90,6 +92,7 @@ REXCVAR_DECLARE(bool, shadow_filter_linear);
 REXCVAR_DECLARE(int32_t, shadow_softness);
 REXCVAR_DECLARE(int32_t, scene_resolution_percent);
 REXCVAR_DECLARE(bool, skip_unread_resolves);
+REXCVAR_DECLARE(bool, scene_msaa);
 REXCVAR_DECLARE(bool, skip_guest_fxaa);
 
 // NHL Legacy color-grade post-process cvars (defined in the SDK Vulkan command
@@ -238,6 +241,35 @@ void RowEnd() {
 
 // How wide the switch is (rinkside::Toggle), for RowBegin.
 float ToggleWidth() { return std::round(std::round(ImGui::GetFontSize() * 1.5f) * 1.68f); }
+
+// A volume: a slider that applies as it moves and is saved when let go (set: value, save).
+template <class Set>
+void VolumeRow(const char* label, const char* help, const char* id, int value, int max, const char* format, Set set) {
+  char widest[16];
+  std::snprintf(widest, sizeof(widest), format, max);
+  const float value_w = ImGui::CalcTextSize(widest).x + rinkside::Px(10.0f);
+  RowBegin(label, help, rinkside::Px(220.0f) + value_w);
+  ImGui::SetNextItemWidth(rinkside::Px(220.0f));
+  int v = value;
+  // In the menu's look: a pill track and a round red handle.
+  const rinkside::Palette& pal = rinkside::P();
+  ImGui::PushStyleColor(ImGuiCol_FrameBg, pal.ground3);
+  ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, pal.ground3);
+  ImGui::PushStyleColor(ImGuiCol_FrameBgActive, pal.ground3);
+  ImGui::PushStyleColor(ImGuiCol_SliderGrab, pal.red);
+  ImGui::PushStyleColor(ImGuiCol_SliderGrabActive, pal.red);
+  ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, rinkside::Px(20.0f));
+  ImGui::PushStyleVar(ImGuiStyleVar_GrabRounding, rinkside::Px(20.0f));
+  ImGui::PushStyleVar(ImGuiStyleVar_GrabMinSize, rinkside::Px(22.0f));
+  if (ImGui::SliderInt(id, &v, 0, max, "", ImGuiSliderFlags_AlwaysClamp)) set(v, false);
+  if (ImGui::IsItemDeactivatedAfterEdit()) set(v, true);
+  ImGui::PopStyleVar(3);
+  ImGui::PopStyleColor(5);
+  ImGui::SameLine(0, rinkside::Px(10.0f));
+  ImGui::AlignTextToFramePadding();
+  ImGui::Text(format, v);
+  RowEnd();
+}
 
 // The height a person row's buttons line up at (PersonBegin sets it).
 float g_person_buttons_y = 0;
@@ -864,7 +896,10 @@ void NhlEnhancementsDialog::OnDraw(ImGuiIO& io) {
   }
   // Opening the menu refreshes the account tabs (once, on the opening frame).
   const bool opened = visible_ && !was_visible_;
-  if (!visible_ && was_visible_) FeedGamepadNav(io, PadState{});
+  if (!visible_ && was_visible_) {
+    FeedGamepadNav(io, PadState{});
+    confirm_very_low_ = false;
+  }
   was_visible_ = visible_;
   if (!visible_) return;
   const bool game_invite_waiting = nhl::online::Enabled() && nhl::online::PendingInvite(nullptr);
@@ -955,8 +990,9 @@ void NhlEnhancementsDialog::OnDraw(ImGuiIO& io) {
     // LB / RB: the previous / next page.
     const int count = int(pages.size());
     const int at = int(std::find(pages.begin(), pages.end(), tab_) - pages.begin());
-    if (ImGui::IsKeyPressed(ImGuiKey_GamepadL1, false) || (!io.WantTextInput && ImGui::IsKeyPressed(ImGuiKey_PageUp,false))) tab_ = pages[size_t((at + count - 1) % count)];
-    if (ImGui::IsKeyPressed(ImGuiKey_GamepadR1, false) || (!io.WantTextInput && ImGui::IsKeyPressed(ImGuiKey_PageDown,false))) tab_ = pages[size_t((at + 1) % count)];
+    const bool turn = !confirm_very_low_;  // not under the question
+    if (turn && (ImGui::IsKeyPressed(ImGuiKey_GamepadL1, false) || (!io.WantTextInput && ImGui::IsKeyPressed(ImGuiKey_PageUp,false)))) tab_ = pages[size_t((at + count - 1) % count)];
+    if (turn && (ImGui::IsKeyPressed(ImGuiKey_GamepadR1, false) || (!io.WantTextInput && ImGui::IsKeyPressed(ImGuiKey_PageDown,false)))) tab_ = pages[size_t((at + 1) % count)];
     DrawHeader(pages, game_invite_waiting);
     if (!full_settings_ && !place) TrackMenuPlace(io, ImGui::GetCursorScreenPos().y);
 
@@ -1337,6 +1373,50 @@ void NhlEnhancementsDialog::DrawGeneralTab() {
     }
     RowEnd();
   }
+
+  // As in the game's own Volume Settings, and what that has no slider for (shared/media/volumes.h).
+  rinkside::Section("Audio");
+  for (int i = 0; i < nhl::volumes::kCount; ++i) {
+    const auto volume = nhl::volumes::Volume(i);
+    ImGui::PushID(i);
+    VolumeRow(nhl::volumes::Name(volume), nullptr, "##volume", nhl::volumes::Get(volume), nhl::volumes::kMax, "%d",
+              [volume](int v, bool save) { nhl::volumes::Set(volume, v, save); });
+    ImGui::PopID();
+  }
+}
+
+// The question before the Very Low preset. True once, when the player confirms; Esc or B cancels.
+bool NhlEnhancementsDialog::DrawVeryLowQuestion() {
+  const ImVec2 ds = ImGui::GetIO().DisplaySize;
+  ImGui::SetNextWindowPos(ImVec2(ds.x * 0.5f, ds.y * 0.5f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+  ImGui::SetNextWindowSize(ImVec2(std::min(U(560), ds.x * 0.94f), 0));
+  // The full-screen settings page changes both for its own window.
+  ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, U(24));
+  ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(U(28), U(24)));
+  const bool open = ImGui::BeginPopupModal("##very_low", nullptr,
+                                           ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
+                                               ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings);
+  ImGui::PopStyleVar(2);
+  if (!open) return false;
+  ImGui::TextWrapped("Very Low lowers the 3D resolution and edge smoothing, turns off reflections and particles, and shows "
+                     "simpler players in close-ups.");
+  ImGui::Dummy(ImVec2(0, U(8)));
+  const bool yes = rinkside::Button("Use Very Low", rinkside::Kind::Solid);
+  ImGui::SameLine();
+  bool no = rinkside::Button("Cancel", rinkside::Kind::Line);
+  ImGui::SetItemDefaultFocus();
+  if (ImGui::IsWindowAppearing()) {
+    ImGui::SetNavCursorVisible(true);  // show the default also after a mouse click
+  } else {
+    no |= ImGui::IsKeyPressed(ImGuiKey_Escape, false) || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false);
+  }
+  // confirm_very_low_ is off here when the menu was closed over the question.
+  if (yes || no || !confirm_very_low_) {
+    confirm_very_low_ = false;
+    ImGui::CloseCurrentPopup();
+  }
+  ImGui::EndPopup();
+  return yes;
 }
 
 void NhlEnhancementsDialog::DrawGraphicsTab() {
@@ -1365,7 +1445,7 @@ void NhlEnhancementsDialog::DrawGraphicsTab() {
   bool reload = false;
   rinkside::Section("Graphics");
   {
-    static const char* const kPresets[] = {"Default", "Low", "Custom"};
+    static const char* const kPresets[] = {"Default", "Low", "Very Low", "Custom"};
     // The rows below (and the launcher) change the settings too: look again every second.
     static int preset = nhl::kPresetCustom;
     static double next_look = 0.0;
@@ -1375,20 +1455,38 @@ void NhlEnhancementsDialog::DrawGraphicsTab() {
     }
     RowBegin("Preset", nullptr, combo_w, true);
     // "Custom" is only shown, never picked.
-    if (rinkside::Combo("##preset", &preset, kPresets, preset == nhl::kPresetCustom ? 3 : 2) &&
-        preset != nhl::kPresetCustom) {
+    int picked = preset;
+    bool apply = rinkside::Combo("##preset", &picked, kPresets,
+                                 preset == nhl::kPresetCustom ? nhl::kPresetCustom + 1 : nhl::kPresetCustom) &&
+                 picked != nhl::kPresetCustom;
+    RowEnd();
+    // Very Low costs visibly much of the picture: it is set only after a yes.
+    if (apply && picked == nhl::kPresetVeryLow && nhl::LoadGraphicsPreset() != nhl::kPresetVeryLow) {
+      apply = false;
+      confirm_very_low_ = true;
+      ImGui::OpenPopup("##very_low");
+    }
+    if (DrawVeryLowQuestion()) {
+      apply = true;
+      picked = nhl::kPresetVeryLow;
+    }
+    if (apply) {
+      preset = picked;
       const nhl::GraphicsPresetValues& v = nhl::kGraphicsPresets[preset];
       nhl::SaveGraphicsPreset(v);
       REXCVAR_SET(anisotropic_override, v.anisotropic);
       REXCVAR_SET(shadow_softness, v.shadow_softness);
       REXCVAR_SET(scene_resolution_percent, v.scene_resolution);
       REXCVAR_SET(skip_unread_resolves, v.scene_resolution < 100);
-      REXCVAR_SET(skip_guest_fxaa, !v.fxaa);
+      REXCVAR_SET(skip_guest_fxaa, !v.scene_aa);
+      REXCVAR_SET(scene_msaa, v.scene_msaa);
+      nhl::player_models::Set(nhl::player_models::kModels, v.player_models);
+      nhl::player_models::Set(nhl::player_models::kAmbientOcclusion, v.player_ssao);
+      nhl::player_models::Set(nhl::player_models::kSelfShadows, v.player_self_shadows);
       nhl::perf::SetCrowdMode(v.crowd);
       nhl::perf::SetHidden((nhl::perf::GetHidden() & nhl::perf::kHideExtraOfficials) | v.perf_hide);
       reload = true;
     }
-    RowEnd();
   }
   rinkside::Section("Frame rate");
   {
@@ -1515,11 +1613,11 @@ void NhlEnhancementsDialog::DrawGraphicsTab() {
 #endif
 
   rinkside::Section("Image quality");
+  // Internal render resolution: 720p, 1080p (1.5x), 1440p or 2160p (2x and 3x
+  // supersampling, nhl_settings.h). Restart-required, so this shows the saved
+  // choice, not what the running game uses.
+  static int render = nhl::LoadRenderResolutionIndex();
   {
-    // Internal render resolution: 720p, 1080p (1.5x), 1440p or 2160p (2x and 3x
-    // supersampling, nhl_settings.h). Restart-required, so this shows the saved
-    // choice, not what the running game uses.
-    static int render = nhl::LoadRenderResolutionIndex();
     if (reload) render = nhl::LoadRenderResolutionIndex();
     static const char* const kRenders[] = {"720p (console)", "1080p (sharper)",
                                            "1440p (needs a stronger GPU)",
@@ -1548,7 +1646,7 @@ void NhlEnhancementsDialog::DrawGraphicsTab() {
     static int scene = saved_scene();
     if (reload) scene = saved_scene();
     // Only the 720p render has it.
-    ImGui::BeginDisabled(nhl::LoadRenderResolutionIndex() != 0);
+    ImGui::BeginDisabled(render != 0);
     RowBegin("3D scene resolution", nullptr, combo_w);
     if (rinkside::Combo("##scene", &scene, kSceneNames, IM_ARRAYSIZE(kSceneNames))) {
       REXCVAR_SET(scene_resolution_percent, kScenes[scene]);
@@ -1641,17 +1739,29 @@ void NhlEnhancementsDialog::DrawGraphicsTab() {
   }
   {
     static const char* const kAa[] = {"Off", "SMAA"};
-    static int aa = nhl::LoadFxaa(/*fallback=*/true) ? 1 : 0;
-    if (reload) aa = nhl::LoadFxaa(/*fallback=*/true) ? 1 : 0;
+    static int aa = nhl::LoadSceneAa(/*fallback=*/true) ? 1 : 0;
+    if (reload) aa = nhl::LoadSceneAa(/*fallback=*/true) ? 1 : 0;
     RowBegin("Anti-aliasing",
              "Smooths jagged, stair-step edges on players, sticks and rink lines. SMAA keeps the "
              "picture sharper than the game's own filter. HUD and menu text are never filtered.",
              combo_w);
     if (rinkside::Combo("##aa", &aa, kAa, IM_ARRAYSIZE(kAa))) {
       REXCVAR_SET(skip_guest_fxaa, aa == 0);
-      nhl::SaveFxaa(aa == 1);
+      nhl::SaveSceneAa(aa == 1);
     }
     RowEnd();
+  }
+  {
+    bool msaa = REXCVAR_GET(scene_msaa);
+    // Only the 720p render can do without it.
+    ImGui::BeginDisabled(render != 0);
+    RowBegin("2x MSAA", nullptr, ToggleWidth());
+    if (rinkside::Toggle("##msaa", &msaa)) {
+      REXCVAR_SET(scene_msaa, msaa);  // live
+      nhl::SaveSceneMsaa(msaa);
+    }
+    RowEnd();
+    ImGui::EndDisabled();
   }
   {
     bool soften = REXCVAR_GET(shadow_filter_linear);
@@ -1664,6 +1774,31 @@ void NhlEnhancementsDialog::DrawGraphicsTab() {
       nhl::SaveShadowFilterLinear(soften);
     }
     RowEnd();
+  }
+  {
+    static const char* const kModels[] = {"Original", "Simple", "Detailed"};
+    static const char* const kPass[] = {"Original", "Off", "On"};
+    static const struct {
+      const char* label;
+      const char* const* choices;
+      nhl::player_models::Item item;
+      void (*save)(int);
+    } kRows[] = {
+        {"Player models", kModels, nhl::player_models::kModels, nhl::SavePlayerModels},
+        {"Player ambient occlusion", kPass, nhl::player_models::kAmbientOcclusion, nhl::SavePlayerSsao},
+        {"Player self shadows", kPass, nhl::player_models::kSelfShadows, nhl::SavePlayerSelfShadows},
+    };
+    for (const auto& row : kRows) {
+      int choice = nhl::player_models::Get(row.item);
+      RowBegin(row.label, nullptr, combo_w);
+      ImGui::PushID(row.label);
+      if (rinkside::Combo("##choice", &choice, row.choices, 3)) {
+        nhl::player_models::Set(row.item, choice);  // live
+        row.save(choice);
+      }
+      ImGui::PopID();
+      RowEnd();
+    }
   }
   rinkside::Section("Performance");
   {
@@ -2067,35 +2202,10 @@ void NhlEnhancementsDialog::DrawVoiceTab() {
         nhl::voice::SetInputDevice(pick == 0 ? std::string() : mics[size_t(pick - 1)]);
       RowEnd();
     }
-    // Volumes: sliders that apply as they move and are saved when let go.
-    auto volume_row = [](const char* label, const char* help, const char* id, int value, auto set) {
-      const float value_w = ImGui::CalcTextSize("200%").x + rinkside::Px(10.0f);
-      RowBegin(label, help, rinkside::Px(220.0f) + value_w);
-      ImGui::SetNextItemWidth(rinkside::Px(220.0f));
-      int v = value;
-      // In the menu's look: a pill track and a round red handle.
-      const rinkside::Palette& pal = rinkside::P();
-      ImGui::PushStyleColor(ImGuiCol_FrameBg, pal.ground3);
-      ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, pal.ground3);
-      ImGui::PushStyleColor(ImGuiCol_FrameBgActive, pal.ground3);
-      ImGui::PushStyleColor(ImGuiCol_SliderGrab, pal.red);
-      ImGui::PushStyleColor(ImGuiCol_SliderGrabActive, pal.red);
-      ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, rinkside::Px(20.0f));
-      ImGui::PushStyleVar(ImGuiStyleVar_GrabRounding, rinkside::Px(20.0f));
-      ImGui::PushStyleVar(ImGuiStyleVar_GrabMinSize, rinkside::Px(22.0f));
-      if (ImGui::SliderInt(id, &v, 0, 200, "", ImGuiSliderFlags_AlwaysClamp)) set(v, false);
-      if (ImGui::IsItemDeactivatedAfterEdit()) set(v, true);
-      ImGui::PopStyleVar(3);
-      ImGui::PopStyleColor(5);
-      ImGui::SameLine(0, rinkside::Px(10.0f));
-      ImGui::AlignTextToFramePadding();
-      ImGui::Text("%d%%", v);
-      RowEnd();
-    };
-    volume_row("Voice chat volume", "How loud the other players are.", "##voice_vol", nhl::voice::Volume(),
-               [](int v, bool save) { nhl::voice::SetVolume(v, save); });
-    volume_row("Microphone volume", "How loud you are to the others.", "##voice_mic", nhl::voice::MicVolume(),
-               [](int v, bool save) { nhl::voice::SetMicVolume(v, save); });
+    VolumeRow("Voice chat volume", "How loud the other players are.", "##voice_vol", nhl::voice::Volume(), 200, "%d%%",
+              [](int v, bool save) { nhl::voice::SetVolume(v, save); });
+    VolumeRow("Microphone volume", "How loud you are to the others.", "##voice_mic", nhl::voice::MicVolume(), 200, "%d%%",
+              [](int v, bool save) { nhl::voice::SetMicVolume(v, save); });
     RowBegin("Mute microphone", "F7 mutes or unmutes it too.", ToggleWidth());
     bool mic_muted = nhl::voice::MicMuted();
     if (rinkside::Toggle("##voice_mic_mute", &mic_muted)) nhl::voice::SetMicMuted(mic_muted);

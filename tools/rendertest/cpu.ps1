@@ -25,7 +25,7 @@ New-Item -ItemType Directory -Force "$out\work\user", "$out\work\cache" | Out-Nu
 $saved = @{}
 Get-ChildItem Env: | Where-Object { $_.Name -match "^(NHL|REX)_" } | ForEach-Object { $saved[$_.Name] = $_.Value; Remove-Item "Env:$($_.Name)" }
 $vars = @("NHL_VK_BACKEND=1", "NHL_VK_WINDOW=1280x720", "NHL_VK_FULLSCREEN=0", "NHL_VK_SS=$Scale", "NHL_HEADLESS=1",
-          "NHL_MUTE=1", "NHL_FOUR_OFFICIALS=0", "NHL_REPLAY_BENCH=$Passes")
+          "NHL_MUTE=1", "NHL_NO_DISPLAY_AWAKE=1", "NHL_FOUR_OFFICIALS=0", "NHL_REPLAY_BENCH=$Passes")
 if ($Cpu -ge 0) { $vars += "NHL_REPLAY_BENCH_CPU=$Cpu" }
 if ($Env) { $vars += $Env -split "," }
 $rows = @()

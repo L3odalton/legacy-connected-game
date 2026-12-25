@@ -90,7 +90,7 @@ set it before launching. Context for the probes is in [probes-and-diagnostics.md
 | `NHL_MENU_UNCAPPED` | `1`: uncapped menus run at full uncapped rate (old behaviour) instead of waiting 7 of the 1000 Hz vblanks per frame (~143 fps) | `shared/performance/frame_pacing.cpp` |
 | `NHL_GPU_POLL_SLEEP` | `0` keeps the pause-only spin in the D3D GPU wait poll (`sub_827E2BC8`); default spins 50 us then sleeps 100 us between polls | `shared/performance/frame_pacing.cpp` |
 | `NHL_PRESENT_AHEAD` | Max guest swaps not yet shown before the command processor waits (default and minimum 1) | `shared/renderer/core/nhl_present_pacing.h`, `vk_backend.cpp` |
-| `NHL_FRAME_CSV` | `<file>`: one line per frame (`frame,t_ms,frame_ms,draws`), buffered, written once a second | `vk_backend.cpp` |
+| `NHL_FRAME_CSV` | `<file>`: one line per frame (`frame,t_ms,frame_ms,draws,tick,live`; the last two need the probe), buffered, written once a second | `vk_backend.cpp` |
 | `NHL_PIN_PCORES` | `0`/`off`/`false`/`no` disables pinning the process to P-cores on Intel hybrid CPUs (default on) | `shared/performance/cpu_affinity.cpp`, `app.h` |
 | `NHL_TIMER_RESOLUTION` | `0` skips the Windows timer-resolution request | `shared/performance/cpu_affinity.cpp`, `app.h` |
 | `NHL_FAST_BOOT` | Native default accelerates unattended startup at 4x. Set 1 to disable or >1 for continuous speed until the main menu background opens | `shared/app/fast_boot.cpp` |
@@ -120,6 +120,10 @@ set it before launching. Context for the probes is in [probes-and-diagnostics.md
 |---|---|---|
 | `NHL_OFFICIALS_TRACE` | Log crew positions, faceoff assignments, native zone and offside flags, pending penalty, arm weights and replay keys every 10 rendered frames when present. | `shared/renderer/core/officials_vk.inl` |
 | `NHL_FOUR_OFFICIALS` | Local Vulkan presentation, including online games. At launch `0` selects one referee and `1` selects four officials, overriding the officials bit of `NHL_PERF_HIDE` or the saved setting (`four_officials`, off by default). | `shared/performance/perf_mode.cpp` |
+| `NHL_PLAYER_MODELS` | `0` the game's choice, `1` simple player models everywhere, `2` detailed ones everywhere; overrides `player_models` at launch | `shared/performance/player_models.cpp` |
+| `NHL_PLAYER_SSAO`, `NHL_PLAYER_SELF_SHADOWS` | `0` the game's choice (close-ups only), `1` off, `2` on in play too; override `player_ssao` and `player_self_shadows` at launch | `shared/performance/player_models.cpp` |
+| `NHL_PLAYER_MODELS_LOG` | `1`: `[player-models]` lines with the original settings too | `shared/performance/player_models.cpp` |
+| `NHL_DB_CHECKSUM` | `0` the game's own checksum code for database files, `2` both, compared, with `[db-checksum]` lines; default our faster one | `shared/performance/db_checksum.cpp` |
 | `NHL_VK_BACKEND` | Selects the Vulkan graphics system (`NhlVkGraphicsSystem`); default on; also gates the enhancements overlay | `app.h` |
 | `NHL_VK_BACKEND_OFF` | `1` forces the legacy D3D12 path (GPUs without fragment shader interlock) | `app.h` |
 | `NHL_VK_RT_PATH` | `fbo` (default, host render targets) or `fsi` (EDRAM emulation via fragment shader interlock); `fsi` skips `execute_unclipped_draw_vs_on_cpu` | `app.h` |
@@ -134,11 +138,12 @@ set it before launching. Context for the probes is in [probes-and-diagnostics.md
 | `NHL_VK_DEPTH_FORWARD_CHECK` | Any: the depth buffer behind each forwarded clear is read and compared (slow; `[nhl-depth-forward]`) | SDK `render_target_cache.cpp` |
 | `NHL_VK_WINDOW` | `<w>x<h>`: window size for test rigs, whatever the launcher saved | `app.h` |
 | `NHL_MUTE` | `1`: silence to the speakers (SDK `audio_mute`, voice output marked silent); the game's audio still runs and is timed as usual. Every script that starts the game sets it unless already set (`NHL_MUTE=0` to hear test copies) | `app.h`, `voice_wasapi.cpp` |
+| `NHL_NO_DISPLAY_AWAKE` | `1`: the game keeps the PC awake but not the display, so a scripted start does not turn sleeping monitors on. Log line `[power]` says which was chosen. `bench_playnow.ps1`, `traces.ps1` and `cpu.ps1` set it unless already set; `stay_awake_check.ps1` removes it | `nhllegacy_app.h` |
 | `NHL_HEADLESS` | `1`: the window is cloaked by DWM (still composed and painted, so the overlay and presents run as usual; off-screen windows are never painted), has no taskbar button and is never activated (`WH_CBT` and `WH_CALLWNDPROCRET` hooks installed before the SDK creates it). For pad-driven rigs: scripts that bring the game to the front for keyboard input do not work with it | `headless.cpp` |
 | `NHL_VK_FULLSCREEN` | `0` windowed, `1` borderless, `2` fullscreen | `app.h` |
 | `NHL_VK_MONITOR` | Monitor index | `app.h` |
 | `NHL_VK_SS` | Internal-resolution supersampling scale (overrides the saved setting; cap 2); `1.5` = 1080p render (1.5x) | `app.h` |
-| `NHL_SCENE_AA` | Anti-aliasing of the 3D scene, overrides the saved setting `fxaa` at launch: `smaa`, `game` (the game's filter, distances in host pixels), `original` (the game's filter untouched), `off`, `fxaa`, `fxaa_extreme` | `app.h` |
+| `NHL_SCENE_AA` | Anti-aliasing of the 3D scene, overrides the saved setting `scene_aa` at launch: `smaa`, `game` (the game's filter, distances in host pixels), `original` (the game's filter untouched), `off`, `fxaa`, `fxaa_extreme` | `app.h` |
 | `NHL_TEXT_SCALE` | How many times finer than 720p glyphs are drawn, `1`..`4`; default the render scale (2 at 1.5x), `1` = the game's own text | `hires_text.cpp` |
 | `NHL_TEXT_DUMP` | Folder for the glyph pages as PGM pictures, rewritten with every glyph (slow) | `hires_text.cpp` |
 | `NHL_SCENE_MIP_BIAS` | Mip bias of the 3D scene's textures, default `-0.5` at every render scale; `0` = as the game asks | `app.h` |
@@ -312,6 +317,7 @@ See [../online/client-online.md](../online/client-online.md) and [../online/spec
 | Env var | Effect | File |
 |---|---|---|
 | `NHL_AUDIO_JOBS`, `NHL_AUDIO_PROF`, `NHL_AUDIO_GAIN`, `NHL_AUDIO_ZIPPER`, `NHL_AUDIO_ARGS`, `NHL_AUDIO_GAINLOG`, `NHL_AUDIO_GAINLOG_DELAY`, `NHL_AUDIO_CUBIC`, `NHL_AUDIO_SEGFIX`, `NHL_AUDIO_SRCCHECK`, `NHL_MIX_DUMP`, `NHL_MIX_STAMPS`, `NHL_FP_PROBE`, `NHL_STAGE_PROBE`, `NHL_COPY_CHECK`, `NHL_HISTORY_CHECK`, `NHL_PITCH_PROBE`, `NHL_CONVERT_CHECK`, `NHL_CHAIN_PROBE`, `NHL_VOICE_DUMP_ONLY`, `NHL_VOICE_DUMP_DELAY`, `NHL_VOICE_DUMP_SECS` | Mixer / voice-engine probes, each documented in the table of the audio_probe section of [probes-and-diagnostics.md](probes-and-diagnostics.md) | `shared/diagnostics/audio_probe.cpp` |
+| `NHL_VOLUMES` | Rigs: `<key>=<0..10>,...` with the volume keys of `nhl_enhancements.ini` (`volume_crowd=0,volume_sfx=10`; `usermusic_gain` takes a level here too), wins over the file. Every apply logs `[volumes] applied` | `shared/media/volumes.cpp` |
 | `NHL_VOICE_DUMP` | In `shared/diagnostics/audio_probe.cpp`: `<dir>` for per-voice stage WAVs. In `online/client/social/voice.cpp`: file for a WAV of what the voice-chat player plays (16-bit 48 kHz mono) | `shared/diagnostics/audio_probe.cpp`, `online/client/social/voice.cpp` |
 | `NHL_VOICE` | `0` turns voice chat off | `online/client/social/voice.cpp` |
 | `NHL_VOICE_TONE` | `<hz>`: send a sine tone instead of the microphone | `online/client/social/voice.cpp` |

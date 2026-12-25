@@ -38,7 +38,7 @@ Copy-Item $Exe $run
 New-Item -ItemType Junction -Path (Join-Path $run 'game') -Target $GameRoot | Out-Null
 '0' | Set-Content (Join-Path $user 'language.txt') -NoNewline   # no language picker
 @('display_mode=0', 'fullscreen=0', 'window_width=640', 'window_height=360', 'render_1080p=0', 'supersampling=1',
-  'anisotropic=0', 'fxaa=0', 'shadow_filter_linear=0', 'ffx_effect=bilinear', 'fps_cap=0') |
+  'anisotropic=0', 'scene_aa=0', 'shadow_filter_linear=0', 'ffx_effect=bilinear', 'fps_cap=0') |
     Set-Content (Join-Path $run 'nhl_enhancements.ini') -Encoding ascii
 
 function Boot([string]$tag, [int]$seconds) {

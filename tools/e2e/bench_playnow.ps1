@@ -74,6 +74,7 @@ param(
     [uint32]$Seed = 1
 )
 if (-not $env:NHL_MUTE) { $env:NHL_MUTE = "1" }   # test copies stay silent (NHL_MUTE=0 to hear them)
+if (-not $env:NHL_NO_DISPLAY_AWAKE) { $env:NHL_NO_DISPLAY_AWAKE = "1" }   # a run must not turn sleeping monitors on
 $ErrorActionPreference = "Stop"
 $repo = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
 $exePath = if ([IO.Path]::IsPathRooted($Exe)) { $Exe } else { Join-Path $repo $Exe }

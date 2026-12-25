@@ -1,4 +1,4 @@
-"""Frame times of a run, from the file NHL_FRAME_CSV writes (frame,t_ms,frame_ms,draws).
+"""Frame times of a run, from the file NHL_FRAME_CSV writes (frame,t_ms,frame_ms,draws,tick,live).
 
   frames.py <run.csv> [--skip <seconds>] [--json]
   frames.py <a.csv> --against <b.csv> [--skip <seconds>]
