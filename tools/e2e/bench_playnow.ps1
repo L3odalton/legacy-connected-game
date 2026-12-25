@@ -281,6 +281,9 @@ Start-Sleep -Seconds 15   # past the opening faceoff animation
 # Unfocused windows get throttled presents (and uneven frames), so put the game
 # in front before measuring. Windows only lets a background process take the
 # foreground right after a key event, hence the Alt tap.
+# On a locked PC the tap cannot give the focus, and it turns the monitors on (off again 60 s later, with a
+# frame of 0.15 to 0.3 s in the measurement).
+$locked = [bool](Get-Process LogonUI -ErrorAction SilentlyContinue)
 Add-Type @'
 using System; using System.Runtime.InteropServices;
 public static class BenchFg {
@@ -303,7 +306,7 @@ public static class BenchFg {
 }
 '@
 $p.Refresh()
-if ($p.MainWindowHandle -ne [IntPtr]::Zero) {
+if (-not $locked -and $p.MainWindowHandle -ne [IntPtr]::Zero) {
     [BenchFg]::keybd_event(0x12, 0, 0, [UIntPtr]::Zero)   # Alt down
     [BenchFg]::keybd_event(0x12, 0, 2, [UIntPtr]::Zero)   # Alt up
     [BenchFg]::ShowWindow($p.MainWindowHandle, 9) | Out-Null   # SW_RESTORE

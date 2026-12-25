@@ -147,7 +147,8 @@ function RunOnce([string]$name) {
         }
         # A background window gets throttled presents.
         $game.Refresh()
-        if ($game.MainWindowHandle -ne [IntPtr]::Zero) {
+        # Not on a locked PC: the key tap would only turn the monitors on.
+        if (-not (Get-Process LogonUI -ErrorAction SilentlyContinue) -and $game.MainWindowHandle -ne [IntPtr]::Zero) {
             [MenuOnlineFg]::keybd_event(0x12, 0, 0, [UIntPtr]::Zero); [MenuOnlineFg]::keybd_event(0x12, 0, 2, [UIntPtr]::Zero)
             [MenuOnlineFg]::SetForegroundWindow($game.MainWindowHandle) | Out-Null
         }
