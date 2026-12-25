@@ -17,6 +17,7 @@ REX_EXTERN(sub_82AF8BF0);  // -> the league calendar: +12 the season on the game
 REX_EXTERN(sub_82AF9928);  // (calendar, tier) -> the phase of the league's year
 REX_EXTERN(sub_82975100);  // -> a flag of the league that sub_8293F5A8 hands to the check too (its meaning is not read)
 REX_EXTERN(sub_82B63C38);  // (manager, trade, team, sub_82975100() ? 0 : 1, 0) -> what the trade does to the team
+REX_EXTERN(sub_82B28010);  // (calendar, team, 0) -> whether a player manages the team
 REX_EXTERN(sub_82B57CC0);  // (&settings, club, &today): books the days paid since the last call
 REX_EXTERN(sub_82B5F038);  // (&settings, club, &today) -> the season's payroll
 REX_EXTERN(sub_82B5F478);  // (manager, team) -> the club's money
@@ -72,10 +73,19 @@ uint32_t Ceiling(uint8_t* base, const Day& d) {
   return Summer(base, d) ? cap + cap / 10 : cap;
 }
 
+// The computer's clubs plan with the cap itself in summer too: nobody would bring them under it before the season.
+bool Managed(PPCContext& ctx, uint8_t* base, const Day& d, uint32_t team) {
+  return d.calendar && (Call(ctx, base, sub_82B28010, {d.calendar, team, 0}) & 0xFF);
+}
+uint32_t CeilingOf(PPCContext& ctx, uint8_t* base, const Day& d, uint32_t team) {
+  return Summer(base, d) && !Managed(ctx, base, d, team) ? REX_LOAD_U32(kSettings + 4) : Ceiling(base, d);
+}
+
 // Whether a club may stand over the cap: a league's first season has the real clubs' rosters, with the players they
-// have on long-term injured reserve. Later seasons ask for the cap from the first game on, as the game itself does.
-bool MayBeOver(uint8_t* base, const Day& d) {
-  return d.season <= 0 || d.phase < 2 || d.phase > 4 || Summer(base, d);
+// have on long-term injured reserve. Later seasons ask a general manager for the cap from the first game on, as the game
+// itself does; the computer's clubs play, with no more room than any club over the cap has.
+bool MayBeOver(PPCContext& ctx, uint8_t* base, const Day& d, uint32_t team) {
+  return d.season <= 0 || d.phase < 2 || d.phase > 4 || Summer(base, d) || !Managed(ctx, base, d, team);
 }
 
 // The yearly salaries a club had before its general manager began to move players: what an over-the-cap club may not
@@ -87,6 +97,7 @@ thread_local uint32_t g_asker = 0, g_team = ~0u;  // of the club check
 thread_local uint32_t g_finish = 0;               // Roster Moves is closing: its roster service
 thread_local bool g_moving = false;               // a recount between two moves
 thread_local uint32_t g_call_up = ~0u;            // the team a call-up is asked for
+thread_local uint32_t g_trader = ~0u;             // the team a trade is asked for
 
 struct Bench { uint32_t skaters, goalies, hurt_skaters, hurt_goalies; };
 Bench BenchOf(PPCContext& ctx, uint8_t* base, uint32_t list) {
@@ -142,7 +153,8 @@ extern "C" REX_FUNC(sub_82B5F0E0) {
   const uint32_t limits = REX_LOAD_U32(settings);
   const uint32_t floor = REX_LOAD_U32(limits), cap = REX_LOAD_U32(limits + 4), minimum = REX_LOAD_U32(limits + 8);
   const Day day = Now(ctx, base);
-  const uint32_t ceiling = Ceiling(base, day);
+  const uint32_t whose = caller == kClubCheck ? g_team : g_call_up != ~0u ? g_call_up : g_trader;
+  const uint32_t ceiling = whose == ~0u ? Ceiling(base, day) : CeilingOf(ctx, base, day, whose);
   const bool over = (payroll > ceiling + kSlack && day.phase != 4) || yearly > ceiling + kAbove || yearly > kHighest;
 
   uint32_t result = 0, team = g_team;
@@ -160,14 +172,14 @@ extern "C" REX_FUNC(sub_82B5F0E0) {
       }
     } else if (g_asker == kAddOnAdvance) {
       if (over) result = 1;  // no more players for it
-    } else if (over && !MayBeOver(base, day)) {
+    } else if (over && !MayBeOver(ctx, base, day, team)) {
       result = 1;
     }
   } else {
     const uint32_t old = ctx.r22.u32;  // the club's money before the deal
     const uint32_t was = REX_LOAD_U32(old + 4);
     what = "deal of club";
-    team = g_call_up;
+    team = whose;
     if (over) {
       result = 1;
       if (g_call_up != ~0u && yearly > was) {
@@ -226,6 +238,15 @@ extern "C" REX_FUNC(sub_82967808) {
   __imp__sub_82967808(ctx, base);
 }
 
+// sub_82B63C38(r3 = manager, r4 = trade, r5 = team, r6, r7): what the trade does to the team.
+REX_EXTERN(__imp__sub_82B63C38);
+extern "C" REX_FUNC(sub_82B63C38) {
+  const uint32_t outer = g_trader;
+  g_trader = ctx.r5.u32;
+  __imp__sub_82B63C38(ctx, base);
+  g_trader = outer;
+}
+
 // sub_829D1BE8(r3 = roster service, r4 = team, r5): Roster Moves closes; 0 = saved, else what is wrong.
 REX_EXTERN(__imp__sub_829D1BE8);
 extern "C" REX_FUNC(sub_829D1BE8) {
@@ -262,7 +283,7 @@ extern "C" REX_FUNC(sub_82B696A8) {
   const uint32_t team = ctx.r6.u32, user = REX_LOAD_U32(kCapUser);
   uint32_t payroll = Call(ctx, base, sub_82B5F038, {ctx.r3.u32, ctx.r4.u32, ctx.r5.u32});
   if (user) payroll = Call(ctx, base, sub_82B65790, {user, team, payroll, 1, 0});
-  const uint32_t ceiling = Ceiling(base, Now(ctx, base));
+  const uint32_t ceiling = CeilingOf(ctx, base, Now(ctx, base), team);
   ctx.r3.u64 = payroll < ceiling ? ceiling - payroll : 0;
 }
 
@@ -273,7 +294,7 @@ void nhl_payroll_budget(PPCContext& ctx, uint8_t* base, uint32_t manager, uint32
   if (!nhl_season_k || !REX_LOAD_U8(kCapInUse)) return;
   const uint32_t yearly = REX_LOAD_U32(Call(ctx, base, sub_82B5F478, {manager, team}) + 4);
   const uint32_t days = std::max(REX_LOAD_U32(kSettings + 24), 1u);
-  if (yearly <= REX_LOAD_U32(kSettings + 4) || !MayBeOver(base, Now(ctx, base))) return;
+  if (yearly <= REX_LOAD_U32(kSettings + 4) || !MayBeOver(ctx, base, Now(ctx, base), team)) return;
   ctx.r3.s64 = std::max<int32_t>(ctx.r3.s32, int32_t(yearly / days));
 }
 
@@ -281,7 +302,7 @@ void nhl_payroll_budget(PPCContext& ctx, uint8_t* base, uint32_t manager, uint32
 // contract, summer's. sub_82B992F8, on an advance and where the CPU "fixes" the clubs of a new league,
 // scales all contracts of a club the check finds something wrong with until they fit between the two: a season's
 // contracts are the real ones and stay.
-constexpr uint32_t kFitFloor = 0x82B99350, kFitCap = 0x82B99358;
+constexpr uint32_t kFitFloor = 0x82B9934C, kFitCap = 0x82B99354;
 REX_EXTERN(__imp__sub_82B4F690);
 extern "C" REX_FUNC(sub_82B4F690) {
   const uint32_t caller = uint32_t(ctx.lr);

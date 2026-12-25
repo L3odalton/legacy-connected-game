@@ -127,18 +127,32 @@ void nhl_season_league(PPCContext& ctx, uint8_t* base, uint32_t league, bool gm_
   nhl_season_k = k;
 }
 
-// sub_82BBCAE8(r3 = the salary cap table, r4 = row, r5 = season from 0): dollars. The rows are the floor (0), the
-// cap (1), the lowest salary (3) and a rookie's highest (4). The season file has the real ones.
-REX_EXTERN(__imp__sub_82BBCAE8);
-extern "C" REX_FUNC(sub_82BBCAE8) {
-  const uint32_t row = ctx.r4.u32;
-  const int32_t season = std::max(ctx.r5.s32, 0), year = kFirst + nhl_season_k + season;
-  __imp__sub_82BBCAE8(ctx, base);
-  if (g_caps.empty() || year < g_caps.front().year) return;
+// sub_82BBCAE8(r3 = the salary cap table, r4 = row, r5 = season from 0): dollars, the floor (row 0) or the cap (1).
+// sub_82BBCBB8 has the same arguments for the lowest salary (3) and a rookie's highest (4). The season file has the
+// real ones.
+namespace {
+bool RealFigure(PPCContext& ctx, uint32_t row, int32_t season) {
+  const int32_t year = kFirst + nhl_season_k + std::max(season, 0);
+  if (g_caps.empty() || year < g_caps.front().year) return false;
   const Cap& c = g_caps[std::min<size_t>(year - g_caps.front().year, g_caps.size() - 1)];
   const uint32_t value = row == 0 ? c.floor : row == 1 ? c.cap : row == 3 ? c.lowest : row == 4 ? c.rookie : 0;
   if (value) ctx.r3.u64 = value;
-  if (row < 2) g_table[row] = ctx.r3.u32;
+  return true;
+}
+}  // namespace
+REX_EXTERN(__imp__sub_82BBCAE8);
+extern "C" REX_FUNC(sub_82BBCAE8) {
+  const uint32_t row = ctx.r4.u32;
+  const int32_t season = ctx.r5.s32;
+  __imp__sub_82BBCAE8(ctx, base);
+  if (RealFigure(ctx, row, season) && row < 2) g_table[row] = ctx.r3.u32;
+}
+REX_EXTERN(__imp__sub_82BBCBB8);
+extern "C" REX_FUNC(sub_82BBCBB8) {
+  const uint32_t row = ctx.r4.u32;
+  const int32_t season = ctx.r5.s32;
+  __imp__sub_82BBCBB8(ctx, base);
+  RealFigure(ctx, row, season);
 }
 
 // sub_82AF9D58(r3 = the league calendar): the season has changed, the salary cap's settings follow. The game keeps

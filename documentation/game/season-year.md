@@ -41,7 +41,7 @@ The PS3 port's functions are the ones it changes for the same purpose, matched b
 | `sub_82A9DF78`, `sub_82A75080` | `func_002C2940`, `func_002C2214` | award winners' seasons | shown year |
 | `sub_829DC830` | `func_00370E84` | player statistics by season | shown year |
 | `sub_82B1B9D8` | `func_00272BD4` | a league is loaded | sets k |
-| `sub_82BBCAE8` | `func_004A8C00` | salary cap table (floor, cap, lowest, rookie) | the season file's `cap` lines by year |
+| `sub_82BBCAE8`, `sub_82BBCBB8` | `func_004A8C00`, `func_004A8D70` | salary cap table (floor, cap; lowest, rookie) | the season file's `cap` lines by year |
 | `sub_829CF1D0`, `sub_82B1E368`, `sub_82B1E988`, `sub_82B3BDC8`, `sub_82B445D0`, `sub_82BAD200` | not changed there | a date's year held against the data's (season statistics, a day's events, schedules, a new league's first season) | the date's year - k |
 | `sub_82B5F0E0` and others | not changed there | what is wrong with a club's payroll | see below |
 | `sub_82970DE0`, `sub_829CB6C8`, `sub_82AA6CD0`, `sub_82B906F8` | not changed there | a draft pick in texts, trade lists, trade offers and phone calls | shown year |
@@ -61,7 +61,7 @@ the season file's `cap` lines (2026-27: floor 76.9M, cap 104.0M, lowest 850,000)
 | --- | --- |
 | A contract below the season's lowest salary counts as the lowest | online the server's records; at a season change the game (`sub_82B6DF90`) |
 | A one-way contract on the farm counts above the lowest + 375,000 | the game itself (`sub_82B4F7E0`: 1,225,000 in 2026-27) |
-| Summer (phases 7, 8 and 1, and 2 before the first day): a tenth more than the cap | `Ceiling` |
+| Summer (phases 7, 8 and 1, and 2 before the first day): a tenth more than the cap for a club with a general manager, the cap for the computer's | `CeilingOf` |
 | The floor and the lowest salary keep no club from playing | `sub_82B5F0E0` |
 | Over the cap: play, but no dearer | below |
 
@@ -75,7 +75,8 @@ the lowest, 5 two at a fifth, 6 too many players) is asked about a club as it is
 redoes its roster (`sub_82B9AAC0`), already when its general manager opens a roster screen (`sub_831A3360`).
 
 - In a league's first season a club over the cap passes: the rosters are the real clubs' with the players they have on
-  long-term injured reserve. From the second season on the cap counts from the first day, as in the game itself.
+  long-term injured reserve. From the second season on the cap counts from the first day for a general manager, as in the
+  game itself; a club of the computer's still plays.
 - Trades, signings and call-ups that raise its payroll are refused, the others go through. `g_before` is what the club paid
   before its general manager began to move players, so a man sent down makes room for one who earns no more, and Roster
   Moves refuses to close (`sub_829D1BE8`, message 38) with a dearer roster.
@@ -90,10 +91,10 @@ redoes its roster (`sub_82B9AAC0`), already when its general manager opens a ros
 - After a season change the cap and the floor are the season file's; the game lifts them to its dearest clubs.
 
 **Offline** (Season, Be a GM) the same functions decide. Only the contracts below the lowest salary keep their salary until
-the first season change; the check does not mind them. CPU clubs sign up to the cap itself, not the summer's.
+the first season change; the check does not mind them.
 
 **Not the real rule**: the game cannot tell who started over the cap, so in a league's first weeks a club may use the tenth
-and keep it that season; from July 1 to the season change it holds the ended season's cap (the new one is not in yet).
+and keep it that season. The next season's figures count from the end of the playoffs (phase 5, about June 21).
 
 The log has a line per club whenever its figures change: `[payroll] club 19: 23 players, payroll 111930000, ... -> 0`.
 
