@@ -22,6 +22,7 @@ set it before launching. Context for the probes is in [probes-and-diagnostics.md
 
 ## Conventions
 
+- The release build ignores all of these but a few ([workflows/release-build.md](../workflows/release-build.md)).
 - "On" depends on the call site; the common patterns are `v && *v && *v != '0'` (set, non-empty, not `0`),
   `std::getenv(name) != nullptr` (any value, even empty, turns it on), and default-ON switches that only the value `0`
   disables. The Effect column says which applies where the code is explicit; otherwise set it to `1`.

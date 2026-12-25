@@ -89,6 +89,7 @@ symbols with a quick grep before relying on them.
 | [tools/card-art.md](tools/card-art.md) | How the player card backgrounds' pictures are made (Blender scenes, flat art, packing) |
 | [tools/python-tools.md](tools/python-tools.md) | The roughly 190 standalone scripts in `tools/`: what each reads and writes |
 | [tools/datatools-rust.md](tools/datatools-rust.md) | `rinkside-data`: Rust ports of the data tools (same arguments, byte-identical output), the golden check, the callers to switch |
+| [workflows/release-build.md](workflows/release-build.md) | Dev and release build from one source: what the release leaves out, its allowlist, its check |
 | [workflows/testing-and-rigs.md](workflows/testing-and-rigs.md) | Test rules, E2E rigs in `tools/`, scripted pad, unit tests, test env switches |
 | [workflows/rig-test-plan.md](workflows/rig-test-plan.md) | Plan to make the rigs find bugs quickly and unattended: watchdogs, suite runner, determinism checks, match replay, menu monkey (rated to-do list) |
 | [workflows/test-optimization-guide.md](workflows/test-optimization-guide.md) | Every way to make the tests faster, catch more and reproduce failures (studio practice mapped to this repo): context for coding the rig plan |

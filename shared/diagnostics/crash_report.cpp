@@ -25,6 +25,8 @@
 
 #include "shared/diagnostics/crash_report.h"
 
+#include "shared/app/build_kind.h"
+
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -175,8 +177,8 @@ bool OpenReport() {
                 t.wHour, t.wMinute, t.wSecond);
   g_file = CreateFileW(path, GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
   if (g_file == INVALID_HANDLE_VALUE) return false;
-  Add("NHL Legacy crash report\nversion: %s\nonline: %s\ntime (UTC): %04u-%02u-%02u %02u:%02u:%02u.%03u\n", g_version,
-      g_online ? "yes" : "no", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond, t.wMilliseconds);
+  Add("NHL Legacy crash report\nversion: %s\nbuild: %s\nonline: %s\ntime (UTC): %04u-%02u-%02u %02u:%02u:%02u.%03u\n", g_version,
+      nhl::build_kind::Line(), g_online ? "yes" : "no", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond, t.wMilliseconds);
   Add("thread: %lu\n", GetCurrentThreadId());
   return true;
 }

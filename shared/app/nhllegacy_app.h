@@ -19,6 +19,7 @@
 #include "shared/diagnostics/dev_watch.h"
 #include "shared/app/fast_boot.h"
 #include "online/client/social/discord_presence.h"
+#include "shared/app/build_kind.h"
 #include "shared/performance/frame_pacing.h"
 #include "shared/diagnostics/headless.h"
 #include "shared/media/shader_seed.h"
@@ -204,6 +205,15 @@ class NhllegacyApp : public rex::ReXApp {
 
   static std::unique_ptr<rex::ui::WindowedApp> Create(
       rex::ui::WindowedAppContext& ctx) {
+    // The SDK has read the command line. The release build puts back every flag that is not for
+    // players, before anything uses them; what the game itself sets comes later.
+    if (nhl::build_kind::Release()) {
+      for (const std::string& flag : rex::cvar::ListModifiedFlags()) {
+        if (nhl::build_kind::TakesFlag(flag)) continue;
+        rex::cvar::ResetToDefault(flag);
+        taken_flags_ += (taken_flags_.empty() ? "--" : ", --") + flag;
+      }
+    }
     return std::unique_ptr<NhllegacyApp>(new NhllegacyApp(ctx, "nhllegacy",
         PPCImageConfig));
   }
@@ -617,6 +627,8 @@ class NhllegacyApp : public rex::ReXApp {
         paths.game_data_root = candidate;
       }
     }
+    // The SDK's own settings file beside the exe (nhllegacy.toml) sets the same flags.
+    if (nhl::build_kind::Release()) paths.config_path.clear();
   }
 
   // NHL Legacy probes cache:\ during boot; rexruntime 0.8.0 only mounts
@@ -886,12 +898,13 @@ class NhllegacyApp : public rex::ReXApp {
                    ? gs->memory()->TranslateVirtual<const uint8_t*>(0u)
                    : nullptr;
       };
-      tunable_store_ =
-          std::make_unique<nhllegacy::TunableRuntimeStore>(std::move(vbase_provider));
+      // The release build has none: the values change the play of friend games.
+      if (!nhl::build_kind::Release())
+        tunable_store_ = std::make_unique<nhllegacy::TunableRuntimeStore>(std::move(vbase_provider));
       // If nhl_tunables.json already has saved overrides, kick the build after a
       // registration delay so they are loaded for the next friend game even if
       // the overlay is never opened (the overlay writes them live there).
-      if (std::filesystem::exists(nhllegacy::TunablesOverridePath())) {
+      if (tunable_store_ && std::filesystem::exists(nhllegacy::TunablesOverridePath())) {
         unsigned delay_ms = 12000;
         if (const char* d = std::getenv("NHL_DUMP_DELAY_MS"); d && *d)
           delay_ms = static_cast<unsigned>(strtoul(d, nullptr, 0));
@@ -1227,6 +1240,10 @@ class NhllegacyApp : public rex::ReXApp {
       logger->flush_on(spdlog::level::warn);
     });
     spdlog::flush_every(std::chrono::seconds(1));
+    REXLOG_INFO("[build] {}", nhl::build_kind::Line());
+    if (const std::string& names = nhl::build_kind::TakenVariables(); !names.empty())
+      REXLOG_INFO("[build] ignored variables: {}", names);
+    if (!taken_flags_.empty()) REXLOG_INFO("[build] ignored flags: {}", taken_flags_);
   }
 
   // Other available hooks:
@@ -1234,6 +1251,8 @@ class NhllegacyApp : public rex::ReXApp {
   // void OnCreateDialogs(ui::ImGuiDrawer* drawer) override {}
 
  private:
+  static inline std::string taken_flags_;  // by Create, for the log
+
   // 1080p render (1.5x): the saved choice (nhl_settings.h render_1080p), or
   // NHL_VK_SS=1.5 for test rigs; any other NHL_VK_SS value turns it off.
   static bool Render1080pRequested() {

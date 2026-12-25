@@ -28,6 +28,7 @@ The build has three stages, in this order:
 | Build and install the SDK | `tools/build/_ffx_sdk_build_install.bat [Release]` |
 | Dev build of the game | `tools/build/_game_ffx_build.bat` -> `out/build/win-amd64-vk-ffx/nhllegacy.exe` |
 | Optimized build | `tools/build/_build_vk_opt.bat configure`, then `tools/build/_build_vk_opt.bat` -> `out/build/win-amd64-vk-opt` |
+| Release build (what players get) | `tools/build/_build_vk_opt.bat release` -> `out/build/win-amd64-vk-opt/release` ([workflows/release-build.md](workflows/release-build.md)) |
 | PGO profile | `tools/build/_build_vk_pgogen.bat`, `tools/e2e/pgo_capture.ps1` -> `tools/build/pgo/nhllegacy.profdata`, used by the optimized build |
 | Build caches and the junction "view" | `tools/build/build_view.ps1`, `tools/build/_env.bat` (`RINKSIDE_CACHE_DIR`, `RINKSIDE_BUILD_VIEW`), `documentation/workflows/build-speed.md` |
 | CMake options and the source list | `CMakeLists.txt` (`NHLLEGACY_SOURCES`, `NHLLEGACY_VULKAN_BACKEND`, ...) |

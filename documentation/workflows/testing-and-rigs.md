@@ -618,6 +618,7 @@ Compiled with clang and run directly; production source is included or linked un
   reference (`Decimal`, bound 2^-46). Param `-Compiler`.
 - `tools/tests/test_favorite_schedule.ps1` + `.cpp` (`-Live`): `shared/frontend/favorite_schedule.cpp` (parser, worker, cache, HTTP; times, club ids such as
   `Club("TOR") == 27`); `-Live` also fetches for ANA, TOR, SEA, VGK, UTA. Needs `third_party/rexglue-sdk/thirdparty/tomlplusplus/vendor` (so not in CI).
+- `tools/tests/test_build_kind.ps1` + `.cpp`: what the dev and the release build take from outside ([release-build.md](release-build.md)).
 - `tools/tests/test_settings_file.ps1` + `.cpp`: the writer of `nhl_enhancements.ini` (`shared/renderer/core/nhl_settings.h`): two threads saving at once, a file
   that cannot be read, cannot be replaced, or is held for a moment. Param `-Compiler`.
 - `tools/tests/test_modern_team_assets.ps1` + `.cpp` (`-GameRoot` required, `-BuildDir`): `shared/frontend/modern_team_assets.cpp` (`Find`, `PrepareAssets`); needs the built game's compiled PNG resource `modern_team_logos.rc.res`.
