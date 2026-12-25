@@ -44,6 +44,7 @@ const Setting kXFilter = { "g6", "Texture filtering", "anisotropic", { "Off", "1
 const Setting kXPlayers[] = { { "g25", "Player models", "player_models", { "Original", "Simple", "Detailed" }, { "0", "1", "2" } },
                               { "g26", "Player ambient occlusion", "player_ssao", { "Original", "Off", "On" }, { "0", "1", "2" } },
                               { "g27", "Player self shadows", "player_self_shadows", { "Original", "Off", "On" }, { "0", "1", "2" } } };
+const Setting kXCorner = { "g30", "Position", "hud_corner", { "Top left", "Top right", "Bottom left", "Bottom right" }, { "0", "1", "2", "3" } };
 const Setting kXCrowd = { "g10", "Crowd", "crowd", { "Full", "Empty seats", "Off" }, { "0", "1", "2" } };
 const Setting kXEffect = { "g11", "Scaling filter", "ffx_effect", { "Bilinear", "FSR 1", "CAS" }, { "bilinear", "fsr", "cas" } };
 const std::vector<const char*> kXScales = { "720p", "1080p", "1440p", "2160p" }, kXSizes = { "720p", "1080p", "1440p", "2160p" }, kXAa = { "Off", "SMAA" };
@@ -79,7 +80,8 @@ constexpr const Preset& kXVeryLow = preset_named("Very Low");
 static_assert(kXVeryLow.ask);
 // What the other keys count as.
 constexpr const char* kXDefaults[][2] = { { "display_mode", "1" }, { "vsync", "1" }, { "shadow_filter_linear", "1" }, { "four_officials", "0" },
-                                          { "window_width", "1920" }, { "window_height", "1080" }, { "monitor", "0" },
+                                          { "window_width", "1920" }, { "window_height", "1080" }, { "monitor", "0" }, { "show_fps", "0" }, { "show_ping", "0" }, { "hud_corner", "1" },
+                                          { "hud_box", "0" }, { "hud_details", "0" }, { "hud_low", "0" }, { "hud_graph", "0" }, { "goal_cards", "1" },
                                           { "ffx_cas_sharpness", "" }, { "ffx_fsr_sharpness", "" } };     // "": not saved yet
 
 // Whether the file's settings are that preset, read as the game reads them.
@@ -367,6 +369,25 @@ void App::draw_graphics(ImVec2 o, ImVec2 size)
             place(item.id, column);
         }
         on_off("g23", "Four officials", "four_officials", "1", "0");
+
+        // These show together with the frame rate.
+        auto with_fps = [&](const char* id, const char* label, const char* key) {
+            if (yes(video["show_fps"])) return on_off(id, label, key, "1", "0");
+            const char* shown = yes(video[key]) ? "On" : "Off";
+            const ImVec2 r = next(label), size_of = measure(shown, 14);
+            text(r - ImVec2(size_of.x + 10 * S, size_of.y / 2), shown, 14, C.dim);
+        };
+        below("On-screen counter", 7);
+        on_off("g28", "FPS", "show_fps", "1", "0");
+        with_fps("g32", "Frame details", "hud_details");
+        with_fps("g33", "1% low", "hud_low");
+        with_fps("g34", "Frame time graph", "hud_graph");
+        on_off("g29", "Ping", "show_ping", "1", "0");
+        choice(kXCorner);
+        on_off("g31", "Background box", "hud_box", "1", "0");
+
+        below("Goal cards", 1);
+        on_off("g35", "Show goal cards", "goal_cards", "1", "0");
         columns_end();
         ImGui::SetCursorScreenPos(ImVec2(at.x, std::max(p.y, left_end) + 28 * S));
         ImGui::Dummy(ImVec2(1, 1));

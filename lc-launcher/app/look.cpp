@@ -328,9 +328,9 @@ bool toggle(const char* id, ImVec2 at, ImVec2 room, bool* v)
     return hit;
 }
 
-bool slider(const char* id, ImVec2 at, ImVec2 room, float track, int* v, int max, int step)
+bool slider(const char* id, ImVec2 at, ImVec2 room, float track, int* v, int max, int step, const char* unit)
 {
-    const float number = 30 * S, r = 8 * S, h = 4 * S;
+    const float number = (*unit ? 54 : 30) * S, r = 8 * S, h = 4 * S;
     const ImVec2 a = at + ImVec2(room.x - number - track, room.y / 2);      // the track's left end
     ImGui::SetCursorScreenPos(at);
     ImGui::PushStyleColor(ImGuiCol_NavCursor, IM_COL32_BLACK_TRANS);
@@ -353,7 +353,7 @@ bool slider(const char* id, ImVec2 at, ImVec2 room, float track, int* v, int max
     dl->AddRectFilled(a - ImVec2(0, h / 2), a + ImVec2(track, h / 2), C.edge, h / 2);
     dl->AddRectFilled(a - ImVec2(0, h / 2), knob + ImVec2(0, h / 2), fill, h / 2);
     dl->AddCircleFilled(knob, r, fill);
-    const std::string n = std::to_string(*v);
+    const std::string n = std::to_string(*v) + unit;
     const ImVec2 size = measure(n, 14);
     text(at + ImVec2(room.x - size.x, (room.y - size.y) / 2), n, 14, C.text);
     return done;

@@ -850,6 +850,7 @@ void App::draw_home(ImVec2 o, ImVec2 size)
         shown_tab = tab;
         keys = false;
         fresh.clear();
+        game_set_read = -1;
         if (tab == Tab::Settings || tab == Tab::Help) enter_settings();
     }
     // A page comes in from the side its menu row lies on, what is inside of one from the right.

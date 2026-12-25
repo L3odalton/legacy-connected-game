@@ -4,14 +4,17 @@
 #include <SDL3/SDL.h>
 
 #include <algorithm>
+#include <fstream>
 #include <utility>
 
 #include "../bug_report.h"
 #include "../ini.h"
+#include "cards.h"
 #include "imgui_internal.h"
 #include "look.h"
 #include "pages.h"
 #include "plat.h"
+#include "xbox.h"
 
 using namespace look;
 namespace fs = std::filesystem;
@@ -38,37 +41,67 @@ const std::vector<Keys> kKeys = {
 
 constexpr size_t kArrows = 1, kShapes = 2;
 
-// The cards of a page: a title, a box and rows with a line between them.
-struct Cards {
-    static constexpr float kRow = 50, kPad = 16;
-    float w;
-    ImVec2 p{};
-    int row = 0;
-    void open(ImVec2 at, const char* title, float height)
-    {
-        text(at, title, 14, C.text, Font::Bold);
-        p = at + ImVec2(0, 28 * S);
-        panel(p, p + ImVec2(w, height));
-        row = 0;
-    }
-    // Returns the row's right edge, half way down. more: a second line, in a small font.
-    ImVec2 next(const std::string& label, const std::string& more = {}, float right = 0)
-    {
-        const float rh = kRow * S, pad = kPad * S;
-        if (row++) ImGui::GetWindowDrawList()->AddLine(p + ImVec2(pad, 0), p + ImVec2(w - pad, 0), C.line, S);
-        if (more.empty()) text(p + ImVec2(pad, (rh - measure(label, 14).y) / 2), label, 14, C.text);
-        else {
-            text(p + ImVec2(pad, 6 * S), label, 14, C.text);
-            text(p + ImVec2(pad, 27 * S), more.find('\\') != std::string::npos ? shorten(more, 12, w - 2 * pad - right) : cut(more, 12, w - 2 * pad - right), 12, C.dim);
-        }
-        const ImVec2 r = p + ImVec2(w - pad, rh / 2);
-        p.y += rh;
-        return r;
-    }
-};
+// The game's own settings of the Xbox 360 build that stand here: labels, values and what counts without a
+// key are those of its menu (rinkside, nhl_overlay.cpp, General), the controller's of pad_tuning.h.
+const App::Choices kMenuTheme = { "gm1", "Theme", "menu_theme", "light", { "Light", "Dark", "System" }, { "light", "dark", "system" } },
+    kMenuSize = { "gm2", "Menu size", "menu_scale", "100", { "80%", "90%", "100%", "110%", "125%" }, { "80", "90", "100", "110", "125" }, "%" },
+    kChatTheme = { "gc0", "Theme", "chat_theme", "dark", { "Dark", "Light", "Like the menu" }, { "dark", "light", "menu" } },
+    kChatSize = { "gc1", "Chat size", "chat_scale", "100", { "80%", "90%", "100%", "110%", "125%" }, { "80", "90", "100", "110", "125" }, "%" },
+    kChatBack = { "gc3", "Background", "chat_opacity", "30", { "20%", "30%", "50%", "70%", "90%" }, { "20", "30", "50", "70", "90" }, "%" },
+    kVibration = { "gp1", "Vibration", "pad_rumble", "100", { "Off", "25%", "50%", "75%", "100%" }, { "0", "25", "50", "75", "100" }, "%" };
 }  // namespace
 
 // ---- the servers ------------------------------------------------------------------
+
+// Read again from time to time: the game's menu changes them too.
+void App::read_game_set()
+{
+    if (game_set_read >= 0 && (ImGui::GetTime() < game_set_read + 1 || ImGui::IsAnyItemActive())) return;
+    game_set_read = ImGui::GetTime();
+    game_set = xbox::settings(dir);
+}
+
+std::string App::game_value(const char* key, const char* fallback) const
+{
+    const auto it = game_set.find(key);
+    return it == game_set.end() || it->second.empty() ? fallback : it->second;
+}
+
+void App::set_game(const char* key, const std::string& value)
+{
+    game_set[key] = value;
+    xbox::set(dir, { { key, value } });
+}
+
+// A value that is none of the list, written by hand or by a later version, is shown as it is and stays.
+void App::game_choice(Cards& c, const Choices& s, int column)
+{
+    const std::string now = game_value(s.key, s.fallback);
+    int at = -1;
+    for (int i = 0; i < (int)s.values.size(); i++) if (now == s.values[i]) at = i;
+    const std::string shown = at < 0 ? now + s.unit : s.names[at];
+    const float room = c.w - 2 * Cards::kPad * S - measure(s.label, 14).x - 24 * S, bh = 32 * S;
+    float width = std::max(116 * S, measure(shown, 14).x + 36 * S);
+    for (const char* n : s.names) width = std::max(width, measure(n, 14).x + 36 * S);
+    width = std::min(width, room);
+    const ImVec2 size(width, bh);
+    std::vector<std::string> fit;       // a microphone's name can be longer than the row
+    for (const char* n : s.names) fit.push_back(cut(n, 14, width - 24 * S));
+    std::vector<const char*> names;
+    for (const std::string& n : fit) names.push_back(n.c_str());
+    const int n = dropdown(s.id, c.next(s.label) - ImVec2(width, bh / 2), size, cut(shown, 14, width - 34 * S), names, at);
+    place(s.id, column);
+    if (n >= 0) set_game(s.key, s.values[n]);
+}
+
+void App::game_switch(Cards& c, const char* id, const char* label, const char* key, bool fallback, int column, bool inverse)
+{
+    const std::string now = game_value(key, fallback ? "1" : "0");
+    bool on = (now == "1" || now == "true") != inverse;
+    const ImVec2 box(116 * S, 32 * S);
+    if (toggle(id, c.next(label) - ImVec2(box.x, box.y / 2), box, &on)) set_game(key, on != inverse ? "1" : "0");
+    place(id, column);
+}
 
 // Read when the start page and one of the two pages open.
 void App::enter_settings()
@@ -249,11 +282,48 @@ void App::draw_settings(ImVec2 o, ImVec2 size)
         place("overtime", column);
     }
 
+    if (xbox_game) {
+        read_game_set();
+        c.open(ImVec2(left.x, c.p.y + 24 * S), "Controller", 3 * Cards::kRow * S);
+        game_choice(c, kVibration, column);
+        game_switch(c, "gp2", "Ignore extra controllers", "pad_mute_p2", false, column);
+        game_switch(c, "gp3", "Keyboard and mouse in menus", "menu_kbm", true, column);
+    }
+
     column = two;
     float bottom = c.p.y;
     c.open(two ? left + ImVec2(c.w + gap, 0) : ImVec2(left.x, c.p.y + 24 * S), "Installation", 2 * Cards::kRow * S);
     if (put("open", "Folder", plat::utf8(dir), "Open")) plat::open(dir);
     if (put("repair", "Game files", xbox_game ? "Xbox 360 disc" : european ? "European disc, update 1.01" : "US disc, update 1.01", "Repair", !locked() && !getting)) repair();
+    if (xbox_game) {
+        const float x = c.p.x;
+        c.open(ImVec2(x, c.p.y + 24 * S), "Game menu", 4 * Cards::kRow * S);
+        game_switch(c, "gm0", "Full-screen menu", "fullscreen_menu", false, column);
+        game_choice(c, kMenuTheme, column);
+        game_choice(c, kMenuSize, column);
+        // The game keeps the language picked at its start in a file, and asks while there is none.
+        const path file = xbox::user(dir) / "language.txt";
+        static std::string picked;      // what was in it
+        std::ifstream f(file);
+        const bool there = f.good();
+        if (there) std::getline(f, picked);
+        f.close();
+        const ImVec2 r = c.next("Ask for language");
+        if (there || !picked.empty()) {
+            bool ask = !there;
+            if (toggle("gm3", r - ImVec2(box.x, box.y / 2), box, &ask)) {
+                std::error_code ec;
+                if (ask) fs::remove(file, ec);
+                else std::ofstream(file, std::ios::trunc) << picked << "\n";
+            }
+            place("gm3", column);
+        } else text(r - ImVec2(measure("On", 14).x + 10 * S, measure("On", 14).y / 2), "On", 14, C.dim);     // no language to keep yet
+        c.open(ImVec2(x, c.p.y + 24 * S), "Chat", 4 * Cards::kRow * S);
+        game_choice(c, kChatTheme, column);
+        game_choice(c, kChatSize, column);
+        game_switch(c, "gc2", "Pop-up messages", "chat_hidden", false, column, true);
+        game_choice(c, kChatBack, column);
+    }
     columns_end();
 
     ImGui::SetCursorScreenPos(ImVec2(at.x, std::max(bottom, c.p.y) + 28 * S));

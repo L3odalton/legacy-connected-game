@@ -2,6 +2,9 @@
 - NHL Legacy 360: graphics presets High, Default, Low and Very Low.
 - NHL Legacy 360: new settings for 3D scene resolution, 2x MSAA, SMAA anti-aliasing, scaling filter and sharpness, window size, monitor, 2160p, and player models, ambient occlusion and self shadows.
 - NHL Legacy 360: new page Sound with ten volumes, from commentary to goal songs.
+- NHL Legacy 360: more frame rates to choose from, with the one of your monitor.
+- NHL Legacy 360: the on-screen counter can show a frame time graph and the 1% low. It is off until you turn it on.
+- NHL Legacy 360: voice chat, controller, chat and the game's own menu can now be set in the launcher.
 - NHL Legacy 360: sharper text at higher resolutions.
 - NHL Legacy 360: V-Sync follows the display's refresh rate.
 - NHL Legacy 360: videos no longer show green frames.

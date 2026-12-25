@@ -44,7 +44,7 @@ bool toggle(const char* id, ImVec2 at, ImVec2 room, bool* v);
 // 0..max on a track at the right end of room, the number behind it. As with toggle, all of room takes
 // the selection. step: what the arrows or the D-pad add. v follows the mouse; true comes once, when it lets go of a
 // changed value, and at every step of the arrows.
-bool slider(const char* id, ImVec2 at, ImVec2 room, float track, int* v, int max, int step);
+bool slider(const char* id, ImVec2 at, ImVec2 room, float track, int* v, int max, int step, const char* unit = "");
 // Shows now; pressed, it opens the list of names. Returns the one that was picked, else -1.
 int dropdown(const char* id, ImVec2 at, ImVec2 size, const std::string& now, const std::vector<const char*>& names, int chosen);
 bool menu_item(const char* id, ImVec2 at, ImVec2 size, Icon i, const std::string& label, bool chosen);
