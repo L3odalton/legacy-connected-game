@@ -115,7 +115,11 @@ bool button(const char* id, ImVec2 at, ImVec2 size, const std::string& label, Ki
     if (kind == Kind::Primary) dl->AddRectFilled(at, b, fade(over ? C.fill_hover : C.fill, a), 4 * S);
     else {
         if (over) dl->AddRectFilled(at, b, C.hover, 4 * S);
-        dl->AddRect(at, b, fade(C.edge, a), 4 * S);
+        if (kind != Kind::Link) dl->AddRect(at, b, fade(C.edge, a), 4 * S);
+    }
+    if (kind == Kind::Link) {
+        text(at + (size - measure(label, text_size)) * 0.5f, label, text_size, fade(over ? C.text : C.dim, a));
+        return hit;
     }
     const ImVec2 t = measure(label, text_size, Font::Bold);
     text(at + (size - t) * 0.5f, label, text_size, fade(kind == Kind::Primary ? kWhite : C.text, a), Font::Bold);

@@ -25,7 +25,7 @@ std::string shorten(const std::string& s, float size, float width);   // "C:\Use
 
 std::string cut(const std::string& s, float size, float width);       // its start and "..."
 
-enum class Kind { Primary, Quiet };
+enum class Kind { Primary, Quiet, Link };
 float button_width(const std::string& label);
 bool button(const char* id, ImVec2 at, ImVec2 size, const std::string& label, Kind kind, bool enabled = true, float text_size = 14);
 bool check(const char* id, ImVec2 at, const std::string& label, bool* v);

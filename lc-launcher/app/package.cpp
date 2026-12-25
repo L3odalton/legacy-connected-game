@@ -5,6 +5,7 @@
 #include <cstring>
 #include <fstream>
 #include <memory>
+#include <sstream>
 #include <thread>
 
 #include "miniz.h"
@@ -231,15 +232,49 @@ std::string install(const Source& s, const fs::path& dir, std::atomic<double>& f
     return unpack(s, dir, frac, cancel, false);
 }
 
-Build installed(const fs::path& dir)
+static Build build_of(std::istream& f)
 {
     Build b;
-    std::ifstream f(dir / kBuild);
     for (std::string l; std::getline(f, l);) {
+        if (!l.empty() && l.back() == '\r') l.pop_back();
         if (l.rfind("version = ", 0) == 0) b.version = l.substr(10);
         else if (l.rfind("id = ", 0) == 0) b.id = l.substr(5);
     }
     return b;
+}
+
+Build installed(const fs::path& dir)
+{
+    std::ifstream f(dir / kBuild);
+    return build_of(f);
+}
+
+Build brought(const Source& s)
+{
+    if (!s.zip_size) return s.folder.empty() ? Build() : installed(s.folder);
+    Build b;
+    mz_zip_archive zip = {};
+    FILE* f = _wfopen(s.exe.c_str(), L"rb");
+    if (!f) return b;
+    _fseeki64(f, (long long)s.exe_size, SEEK_SET);
+    if (mz_zip_reader_init_cfile(&zip, f, s.zip_size, 0)) {
+        size_t n = 0;
+        if (void* p = mz_zip_reader_extract_file_to_heap(&zip, kBuild, &n, 0)) {
+            std::istringstream t(std::string((const char*)p, n));
+            b = build_of(t);
+            mz_free(p);
+        }
+        mz_zip_reader_end(&zip);
+    }
+    fclose(f);
+    return b;
+}
+
+bool older(const Build& a, const Build& b)
+{
+    int x[3] = {}, y[3] = {};
+    if (sscanf(a.version.c_str(), "%d.%d.%d", x, x + 1, x + 2) != 3 || sscanf(b.version.c_str(), "%d.%d.%d", y, y + 1, y + 2) != 3) return false;
+    return std::lexicographical_compare(x, x + 3, y, y + 3);
 }
 
 std::string update(const Source& s, const fs::path& dir, std::atomic<double>& frac, const std::atomic<bool>& cancel)

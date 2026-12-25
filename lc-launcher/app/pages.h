@@ -90,9 +90,12 @@ private:
     std::string load_error;
     // the folder
     bool dir_used = false;          // a complete installation is there
+    package::Build has, brings;     // the program in dir, and the one we carry
+    bool fresher = false;           // ours takes the place of the one in dir
+    bool removing = false;          // started only to uninstall
     bool x360 = false;              // this launcher is NHL Legacy 360: it installs and starts the Xbox 360 build
     std::string title;              // the build's name (build_name)
-    std::string dir_error, dir_note;
+    std::string dir_error, dir_note, busy_there;
     bool repairing = false;         // the setup writes the game files of dir again
     bool menu = true, desktop = false;
     // the work in the background
@@ -317,6 +320,7 @@ private:
     void install();
     void remove();
     void go(Page p, const char* first);
+    void draw_installed(ImVec2 o, ImVec2 size);
 
     void draw_setup(ImVec2 at, ImVec2 size);
     void draw_list(ImVec2 at, ImVec2 size);

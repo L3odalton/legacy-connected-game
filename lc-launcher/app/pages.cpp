@@ -100,14 +100,15 @@ App::~App()
 
 void App::start(const std::vector<std::string>& args, const path& exe)
 {
-    path program;
-    bool removing = false;
+    path program, into;
     for (size_t i = 0; i < args.size(); i++) {
         if (args[i] == "--remove" && i + 1 < args.size()) { dir = plat::from_utf8(args[++i]); removing = true; }
         else if (args[i] == "--program" && i + 1 < args.size()) program = plat::from_utf8(args[++i]);
+        else if (args[i] == "--dir" && i + 1 < args.size()) into = plat::from_utf8(args[++i]);
     }
     source = package::find(exe, program);
     given = source.server;
+    brings = package::brought(source);
     const path here = exe.parent_path();
     std::error_code ec;
     x360 = package::xbox(source, removing ? dir : here);
@@ -118,9 +119,10 @@ void App::start(const std::vector<std::string>& args, const path& exe)
         path old = plat::registered_dir(title);
         if (old.empty() && !x360) old = plat::registered_before();
         if (!source.zip_size && fs::exists(here / "program_files.txt", ec)) dir = here;   // the game files are gone
+        else if (!into.empty()) dir = into;
         else dir = old.empty() ? plat::programs_dir() / title : old;
         check_dir();
-        go(Page::Setup, dir_used ? "install" : "iso");
+        go(Page::Setup, dir_used ? "update" : "iso");
     }
     Ini ini;
     if (ini.load((dir / "nhl_settings.ini").wstring())) {
@@ -248,10 +250,15 @@ void App::check_dir()
 {
     std::error_code ec;
     dir_error.clear();
+    busy_there.clear();
     if (repairing) { dir_used = false; return; }    // the folder is this one, and has room
     dir_used = game_there(dir, x360);
     if (!can_write(dir)) { dir_error = "Only an administrator can write here. Choose another folder."; dir_used = false; return; }
-    if (dir_used) { dir_note = "Already installed here. Saves and settings stay."; return; }
+    if (dir_used) {
+        has = package::installed(dir);
+        fresher = (has.id.empty() || has.id != brings.id) && !package::older(brings, has);
+        return;
+    }
     // A folder stays where it is and is only read.
     const uint64_t all = (x360 ? xbox::kNeeds : game.src.empty() || fs::is_regular_file(game.src, ec) ? 10 : 3) * kGB;
     const uint64_t have = x360 ? package::folder_size(xbox::game(dir)) : package::folder_size(dir / "game") + package::folder_size(dir / "data");
@@ -337,7 +344,8 @@ void App::install()
     const std::string theme = look::light ? "light" : "dark";
     job = Job::Install;
     worker = std::thread([this, theme, whole = !dir_used, anew = repairing] {
-        work_error = package::install(source, dir, program_frac, progress.cancel);
+        work_error = whole ? package::install(source, dir, program_frac, progress.cancel) : package::update(source, dir, program_frac, progress.cancel);
+        if (!whole && work_error.empty()) plat::rename_app(dir, title);
         if (work_error.empty() && whole && game.xbox) {
             std::string log;
             work_error = xbox::install(dir, game.src, anew, game_frac, progress.cancel, log);
@@ -367,7 +375,10 @@ void App::install()
             if (!given.empty()) ini.set("online", "server", given);
             ini.save((dir / "nhl_settings.ini").wstring(), kIniHead);
             const std::string v = package::installed(dir).version;
-            work_error = plat::register_app(dir, title, v.empty() ? APP_VERSION : v, package::folder_size(dir), menu, desktop);
+            // An update leaves the shortcuts as the player has them, and Windows' entry to an installation elsewhere.
+            std::error_code e;
+            if (!whole && fs::exists(plat::registered_dir(title) / package::kLauncher, e)) plat::registered_version(dir, title, v);
+            else work_error = plat::register_app(dir, title, v.empty() ? APP_VERSION : v, package::folder_size(dir), menu, desktop);
         }
         std::error_code ec;
         if (work_error.empty()) fs::remove(loaded_update(), ec);   // it is in the installation now
@@ -411,7 +422,7 @@ void App::poll()
     if (job == Job::Report) { report_made(); return; }
     if (work_error.empty() && std::exchange(repairing, false)) go(Page::Home, "repair");
     else if (work_error.empty()) installed();
-    else if (work_error == "cancelled") { work_error.clear(); check_dir(); go(Page::Setup, "install"); }
+    else if (work_error == "cancelled") { work_error.clear(); check_dir(); go(Page::Setup, dir_used ? "update" : "install"); }
     else focus = "again";
 }
 
@@ -448,8 +459,44 @@ float App::row(ImVec2 at, float width, const char* title, const std::vector<std:
     return inner + 2 * pad;
 }
 
+// The folder holds the game already.
+void App::draw_installed(ImVec2 o, ImVec2 size)
+{
+    const float w = page_width(size, 640), pad = 28 * S, in = w - 2 * pad;
+    static float card = 0;                          // of the last frame
+    const std::string head = fresher ? "Update " + title : title;
+    const ImVec2 hs = measure(head, 26, Font::Bold);
+    const float x = o.x + std::round((size.x - w) / 2);
+    float y = o.y + std::max(16 * S, std::round((size.y - card - hs.y - 16 * S) / 2));
+    text(ImVec2(o.x + (size.x - hs.x) / 2, y), head, 26, C.text, Font::Bold);
+    y += hs.y + 16 * S;
+    panel(ImVec2(x, y), ImVec2(x + w, y + card));
+    const float top = y;
+    y += 12 * S;
+    const std::string v = !fresher || has.version == brings.version || has.version.empty() || brings.version.empty()
+                              ? (fresher && !brings.version.empty() ? brings.version : has.version) : has.version + " \u2192 " + brings.version;
+    if (!v.empty()) y += row(ImVec2(x + pad, y), in, "Version", { { v, C.dim } }, false, {}, true);
+    std::vector<std::pair<std::string, ImU32>> l = { { shorten(plat::utf8(dir), 13, in - button_width("Change") - 20 * S), C.dim } };
+    if (!dir_error.empty()) l.push_back({ dir_error, C.error });
+    y += row(ImVec2(x + pad, y), in, "Folder", l, false, { { "dir", "Change", Kind::Quiet, [this] { choose(Pick::Target); } } }, v.empty());
+    y += 6 * S;
+    const std::string wrong = !source.ok() ? "This download is not complete. Download it again." : busy_there;
+    if (!wrong.empty()) y += text(ImVec2(x + pad, y), wrong, 13, C.error, Font::Regular, in).y + 12 * S;
+    if (button("update", ImVec2(x + pad, y), ImVec2(in, 40 * S), fresher ? "Update" : "Open", Kind::Primary, source.ok() && dir_error.empty(), 15)) {
+        if (!fresher) { if (plat::start(dir / package::kLauncher, {}, dir)) quit = true; }
+        else if (!plat::first(dir / package::kLauncher)) busy_there = title + " is open. Close it first.";
+        else install();
+    }
+    focus_on("update");
+    card = y + 40 * S + pad - top;
+    const float uw = measure("Uninstall", 13).x + 20 * S;
+    if (button("uninstall", ImVec2(o.x + (size.x - uw) / 2, top + card + 12 * S), ImVec2(uw, 28 * S), "Uninstall", Kind::Link, true, 13)) { work_error.clear(); go(Page::Remove, "no"); }
+    focus_on("uninstall");
+}
+
 void App::draw_setup(ImVec2 o, ImVec2 size)
 {
+    if (dir_used && !repairing) { draw_installed(o, size); return; }
     const bool loading = loader.joinable();
     const float w = page_width(size), pad = 28 * S, in = w - 2 * pad;
     static float height = 0;                        // of the last frame; the text decides it
@@ -468,7 +515,7 @@ void App::draw_setup(ImVec2 o, ImVec2 size)
     const ImVec2 left(x + pad, 0);
     auto at_y = [&] { return ImVec2(left.x, y); };
 
-    if (!dir_used) {
+    {
         std::vector<std::pair<std::string, ImU32>> l;
         std::vector<RowButton> b;
         if (!game.src.empty()) {
@@ -499,7 +546,7 @@ void App::draw_setup(ImVec2 o, ImVec2 size)
     const ImU32 dc = dir_error.empty() ? C.dim : C.error;
     if (!repairing) {
     y += row(at_y(), in, "Install to", { { shorten(plat::utf8(dir), 13, in - button_width("Change") - 20 * S), dc }, { dir_error.empty() ? dir_note : dir_error, dc } },
-             false, { { "dir", "Change", Kind::Quiet, [this] { choose(Pick::Target); } } }, dir_used);
+             false, { { "dir", "Change", Kind::Quiet, [this] { choose(Pick::Target); } } });
 
     ImGui::GetWindowDrawList()->AddLine(at_y(), at_y() + ImVec2(in, 0), C.line, S);
     y += 17 * S;
@@ -512,8 +559,8 @@ void App::draw_setup(ImVec2 o, ImVec2 size)
     }
 
     if (!source.ok()) y += text(at_y(), "This download is not complete. Download it again.", 13, C.error).y + 10 * S;
-    const bool ready = source.ok() && dir_error.empty() && !loading && (dir_used || (!game.src.empty() && (x360 || !update.src.empty())));
-    if (button("install", at_y(), ImVec2(in, 40 * S), repairing ? "Repair" : dir_used ? "Use this installation" : "Install", Kind::Primary, ready, 15)) install();
+    const bool ready = source.ok() && dir_error.empty() && !loading && !game.src.empty() && (x360 || !update.src.empty());
+    if (button("install", at_y(), ImVec2(in, 40 * S), repairing ? "Repair" : "Install", Kind::Primary, ready, 15)) install();
     focus_on("install");
     y += 40 * S;
     if (repairing) {
@@ -608,7 +655,7 @@ void App::draw_installing(ImVec2 o, ImVec2 size)
     const ImVec2 a(o.x + std::round((size.x - w) / 2), o.y + std::round((size.y - h) / 2));
     panel(a, a + ImVec2(w, h));
     ImVec2 p = a + ImVec2(pad, pad);
-    text(p, failed ? "Installation stopped" : repairing ? "Repairing" : "Installing", 20, C.text, Font::Bold);
+    text(p, failed ? (dir_used ? "The update failed" : "Installation stopped") : repairing ? "Repairing" : dir_used ? "Updating" : "Installing", 20, C.text, Font::Bold);
     p.y += 38 * S;
     if (failed) {
         text(p, work_error, 14, C.error, Font::Regular, in);
@@ -616,7 +663,7 @@ void App::draw_installing(ImVec2 o, ImVec2 size)
         const float bw = (in - 10 * S) / 2;
         if (button("again", p, ImVec2(bw, 40 * S), "Try again", Kind::Primary)) install();
         focus_on("again");
-        if (button("back", p + ImVec2(bw + 10 * S, 0), ImVec2(bw, 40 * S), "Back", Kind::Quiet)) { work_error.clear(); check_dir(); go(Page::Setup, "install"); }
+        if (button("back", p + ImVec2(bw + 10 * S, 0), ImVec2(bw, 40 * S), "Back", Kind::Quiet)) { work_error.clear(); check_dir(); go(Page::Setup, dir_used ? "update" : "install"); }
         return;
     }
     // The parts' share of the time, roughly; without an ISO the first is skipped.
@@ -624,7 +671,8 @@ void App::draw_installing(ImVec2 o, ImVec2 size)
     const int step = progress.step, steps = progress.steps, k = step + (steps == 4 ? 1 : 0);
     double f = .05 * program_frac;
     const double gf = game_frac;
-    if (gf >= 0) f = .02 * program_frac + .98 * gf;
+    if (dir_used) f = program_frac;
+    else if (gf >= 0) f = .02 * program_frac + .98 * gf;
     else if (step) {
         double before = 0, all = 0;
         for (int i = steps == 4 ? 2 : 1; i <= 5; i++) { all += kShare[i]; if (i < k) before += kShare[i]; }
@@ -667,7 +715,11 @@ void App::draw_remove(ImVec2 o, ImVec2 size)
     const float bw = (in - 10 * S) / 2;
     if (button("remove", p, ImVec2(bw, 40 * S), busy() ? "Uninstalling" : "Uninstall", Kind::Primary, !busy())) remove();
     focus_on("remove");
-    if (button("no", p + ImVec2(bw + 10 * S, 0), ImVec2(bw, 40 * S), "Cancel", Kind::Quiet, !busy())) quit = true;
+    if (button("no", p + ImVec2(bw + 10 * S, 0), ImVec2(bw, 40 * S), "Cancel", Kind::Quiet, !busy())) {
+        if (removing) quit = true;
+        else { work_error.clear(); check_dir(); go(Page::Setup, "uninstall"); }
+    }
+    focus_on("no");
 }
 
 void App::draw(ImVec2 o, ImVec2 size)

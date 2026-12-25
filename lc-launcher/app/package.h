@@ -37,6 +37,8 @@ std::string install(const Source& s, const fs::path& dir, std::atomic<double>& f
 // version. Both are empty for a program that was put there by hand.
 struct Build { std::string version, id; };
 Build installed(const fs::path& dir);
+Build brought(const Source& s);         // the one the download brings
+bool older(const Build& a, const Build& b);     // by the version
 
 // Puts the program of a newer download (s) in the place of the one in dir. It is unpacked
 // whole before the first file moves, and an error puts every file back. What the player has
