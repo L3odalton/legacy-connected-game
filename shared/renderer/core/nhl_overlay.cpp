@@ -32,6 +32,7 @@
 #include <rex/filesystem.h>
 #include <rex/logging.h>
 #include <rex/ui/keybinds.h>
+#include <rex/ui/presenter.h>
 
 
 #include "online/client/ui/nhl_chat_overlay.h"
@@ -1479,26 +1480,26 @@ void NhlEnhancementsDialog::DrawGraphicsTab() {
   }
   rinkside::Section("Frame rate");
   {
-    static const int kCaps[] = {0, 60, 120, 144, 165, 240, -1};
-    static const char* const kCapNames[] = {"Game default (30 / 60)", "60 fps", "120 fps",
-                                            "144 fps", "165 fps", "240 fps", "Uncapped"};
-    const auto saved_cap = [] {
-      const int saved = nhl::LoadFpsCap(nhl::kDefaultFpsCap);
-      for (int i = 0; i < int(std::size(kCaps)); ++i) {
-        if (kCaps[i] == saved) return i;
-      }
-      return 0;
-    };
-    static int cap_index = saved_cap();
-    if (reload) cap_index = saved_cap();
+    static int cap = nhl::LoadFpsCap(nhl::kDefaultFpsCap);
+    if (reload) cap = nhl::LoadFpsCap(nhl::kDefaultFpsCap);
     RowBegin("Frame rate",
              "How many pictures per second the game draws. Higher feels smoother but works your PC "
              "harder. Game default is what the console did (30 or 60). With V-Sync on, the display's "
              "refresh rate is the upper limit. "
              "The game speed stays the same either way.",
              combo_w, true);
-    if (rinkside::Combo("##fps", &cap_index, kCapNames, int(std::size(kCapNames)))) {
-      nhl::SaveFpsCap(kCaps[cap_index]);
+    const bool cap_open = ImGui::BeginCombo("##fps", nhl::FpsCapName(cap).c_str(),
+                                            ImGuiComboFlags_NoArrowButton | ImGuiComboFlags_HeightLargest);
+    rinkside::ComboChevron(cap_open);
+    if (cap_open) {
+      for (const int choice : nhl::FpsCapChoices(rex::ui::Presenter::GetDisplayTiming().refresh_hz)) {
+        if (ImGui::Selectable(nhl::FpsCapName(choice).c_str(), choice == cap) && choice != cap) {
+          cap = choice;
+          nhl::SaveFpsCap(cap);
+        }
+        if (choice == cap) ImGui::SetItemDefaultFocus();
+      }
+      ImGui::EndCombo();
     }
     RowEnd();
     bool vsync_on = REXCVAR_GET(vsync);

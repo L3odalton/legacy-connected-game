@@ -231,7 +231,7 @@ Used from: `NhllegacyApp::OnPreSetup` (reads at launch), the overlay (writes on 
 | `fullscreen_kind` | 1 or 2 | - | `SaveFullscreenKind` | The kind F11 goes to from windowed. |
 | `monitor` | 0..16 (0 = default) | restart | hand-edit / env `NHL_VK_MONITOR` | Display index. No overlay or launcher control. |
 | `vsync` | bool | restart (SDK cvar `vsync`) | V-Sync | Overlay writes the cvar live too, but it is marked Restart. |
-| `fps_cap` | -1 uncapped (default `kDefaultFpsCap`), 0 game pacing, else fps (max 500) | restart (`nhl::frame_pacing::Configure`) | Frame rate | See `shared/performance/frame_pacing.cpp`. |
+| `fps_cap` | -1 uncapped (default `kDefaultFpsCap`), 0 game pacing, else fps (max 500) | restart (`nhl::frame_pacing::Configure`) | Frame rate | See `shared/performance/frame_pacing.cpp`. `FpsCapChoices` is the list of the menu, and the launcher has the same: 0, 30, 40, 60, 90, 120, 144, 165, 240, -1 and the display's own rate where that is another. Any other value in the file is shown as it is and kept. With V-Sync on, a cap is even only where the display's rate is a multiple of it (30 on 60 Hz, 30, 40 and 60 on 120 Hz, or variable refresh): otherwise frames stay up for changing numbers of refreshes. |
 | `ffx_effect` | `bilinear` (default) / `cas` / `fsr` / ... | restart | Upscaling (only when SDK has `REX_HAS_FIDELITYFX_SDK`) | Present-time FidelityFX effect. The F1 menu offers `bilinear`, `fsr`, `cas`. |
 | `ffx_cas_sharpness`, `ffx_fsr_sharpness` | double | restart | - | Sharpness cvars `present_cas_additional_sharpness`, `present_fsr_sharpness_reduction`. |
 | `grade_enable`, `grade_exposure`, `grade_contrast`, `grade_saturation`, `grade_brightness`, `grade_temperature`, `grade_tint`, `grade_tonemap` | bool + doubles; identity defaults 0/1/1/0/0/0/0 | copied to `present_grade_*` cvars at launch only if `grade_enable`; sliders set them live | F1 Developer > Color grade | Color grade compute pass (section 7). With the current SDK build the cvars are not consumed, so this has no visible effect. |
@@ -801,7 +801,7 @@ order, each row is a `RowBegin(label, help, control_width, restart)` / `RowEnd()
 | Chat | Pop-up messages | toggle | `ShowChatPopups` (`chat_hidden`) |
 | Chat | Background | 20/30/50/70/90 % | `chat_opacity`, `SetChatOpacity` |
 | Graphics | Preset (Restart) | Default / Low / Very Low (asks first; Custom is only shown) | `SaveGraphicsPreset`: writes the single keys, no key of its own (section 3.5) |
-| Frame rate | Frame rate (Restart) | Game default (30/60), 60, 120, 144, 165, 240, Uncapped | `fps_cap` (values 0,60,120,144,165,240,-1) |
+| Frame rate | Frame rate (Restart) | Game default (30/60), 30, 40, 60, 90, 120, 144, 165, 240, Uncapped, and the display's rate | `fps_cap` (`FpsCapChoices`) |
 | Frame rate | V-Sync (Restart) | toggle | SDK cvar `vsync` + `vsync` key |
 | Goal cards | Show goal cards | toggle | `ShowGoalCards` (`online/client/ui/nhl_scorer_banner.cpp`), key `goal_cards` (default on); live, this copy's screen only |
 | On-screen counter | FPS, Ping, Position, Background box, Frame details | toggles/combo | `DrawCounterSettings`; keys `show_fps`, `show_ping`, `hud_corner`, `hud_box`, `hud_details` |

@@ -21,6 +21,7 @@
 #include <string>
 #include <system_error>
 #include <thread>
+#include <vector>
 
 #ifndef __APPLE__
 #include <rex/filesystem.h>  // rex::filesystem::GetExecutableFolder
@@ -407,6 +408,22 @@ inline void SaveVsync(bool v) { SaveSetting("vsync", v ? "1" : "0"); }
 constexpr int kDefaultFpsCap = -1;
 inline int LoadFpsCap(int fallback) { return LoadInt("fps_cap", fallback, -1, 500); }
 inline void SaveFpsCap(int v) { SaveSetting("fps_cap", std::to_string(v)); }
+// What the Frame rate row offers, here and in the launcher (its graphics.cpp): 0 is the game's own
+// 30 / 60, -1 no cap. The display's own rate is added when the list doesn't have it; Windows may
+// say it one too low (59 for 59.94). Any other value in the file is shown, and kept.
+inline std::vector<int> FpsCapChoices(int refresh_hz) {
+  std::vector<int> caps = {0, 30, 40, 60, 90, 120, 144, 165, 240, -1};
+  if (refresh_hz < 24 || refresh_hz > 500) return caps;
+  for (const int cap : caps) {
+    if (cap > 0 && std::abs(cap - refresh_hz) <= 1) return caps;
+  }
+  caps.insert(std::find_if(caps.begin() + 1, caps.end(), [&](int cap) { return cap < 0 || cap > refresh_hz; }),
+              refresh_hz);
+  return caps;
+}
+inline std::string FpsCapName(int cap) {
+  return cap == 0 ? "Game default (30 / 60)" : cap < 0 ? "Uncapped" : std::to_string(cap) + " fps";
+}
 
 // Monitor index: 0 = default (current), 1.. = a specific display.
 inline int LoadMonitor(int fallback) { return LoadInt("monitor", fallback, 0, 16); }
