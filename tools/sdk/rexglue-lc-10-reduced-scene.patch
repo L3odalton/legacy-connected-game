@@ -357,7 +357,7 @@ index 189225414a56..dd85751aa664 100644
  
    if (render_target_cache_->GetPath() == RenderTargetCache::Path::kHostRenderTargets) {
 diff --git a/src/graphics/vulkan/render_target_cache.cpp b/src/graphics/vulkan/render_target_cache.cpp
-index 0e0053cfaa5b..7abc4ee3e834 100644
+index 43aca8fec9c9..507b43b03347 100644
 --- a/src/graphics/vulkan/render_target_cache.cpp
 +++ b/src/graphics/vulkan/render_target_cache.cpp
 @@ -126,6 +126,10 @@ namespace shaders {
@@ -423,7 +423,7 @@ index 0e0053cfaa5b..7abc4ee3e834 100644
      code = is_multisampled ? shaders::resolve_direct_depth_2xmsaa_cs
                             : shaders::resolve_direct_depth_1xmsaa_cs;
      code_size = is_multisampled ? sizeof(shaders::resolve_direct_depth_2xmsaa_cs)
-@@ -6981,6 +7013,16 @@ bool VulkanRenderTargetCache::IsResolveRedundant(const draw_util::ResolveInfo& r
+@@ -6983,6 +7015,16 @@ bool VulkanRenderTargetCache::IsResolveRedundant(const draw_util::ResolveInfo& r
    return false;
  }
  
@@ -440,7 +440,7 @@ index 0e0053cfaa5b..7abc4ee3e834 100644
  bool VulkanRenderTargetCache::PrepareDirectResolve(const draw_util::ResolveInfo& resolve_info,
                                                     draw_util::ResolveCopyShaderIndex copy_shader,
                                                     DirectResolve& direct_resolve_out) {
-@@ -7076,12 +7118,22 @@ bool VulkanRenderTargetCache::PrepareDirectResolve(const draw_util::ResolveInfo&
+@@ -7078,12 +7120,22 @@ bool VulkanRenderTargetCache::PrepareDirectResolve(const draw_util::ResolveInfo&
        source_x > 0x1FFF || source_y > 0x1FFF) {
      return false;
    }
@@ -463,7 +463,7 @@ index 0e0053cfaa5b..7abc4ee3e834 100644
    pipeline_key.copy_shader = draw_util::ResolveCopyShaderIndex::kFast32bpp1x2xMSAA;
    pipeline_key.draw_resolution_scaled = false;
    direct_resolve_out.pipeline = GetDirectResolvePipeline(pipeline_key);
-@@ -7098,7 +7150,13 @@ bool VulkanRenderTargetCache::PrepareDirectResolve(const draw_util::ResolveInfo&
+@@ -7100,7 +7152,13 @@ bool VulkanRenderTargetCache::PrepareDirectResolve(const draw_util::ResolveInfo&
                             : 0;
    };
    // See resolve_direct.xesli.

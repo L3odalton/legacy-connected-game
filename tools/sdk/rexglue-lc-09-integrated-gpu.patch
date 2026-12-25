@@ -13,14 +13,14 @@ Patch: rexglue-lc-09-integrated-gpu.patch
  include/rex/graphics/pipeline/render_target/cache.h     |   8 +++
  include/rex/graphics/pipeline/shader/spirv_translator.h |   5 ++
  include/rex/graphics/util/draw_extent_estimator.h       |  12 ++++-
- include/rex/graphics/vulkan/render_target_cache.h       |  44 ++++++++++++++++
+ include/rex/graphics/vulkan/render_target_cache.h       |  44 +++++++++++++++
  src/graphics/pipeline/render_target/cache.cpp           | 123 ++++++++++++++++++++++++++++++++++++++++--
  src/graphics/pipeline/shader/spirv_translator_fetch.cpp |  20 +++++--
  src/graphics/util/draw_extent_estimator.cpp             |  27 +++++++++-
  src/graphics/vulkan/command_processor.cpp               |  16 ++++++
  src/graphics/vulkan/pipeline_cache.cpp                  |  26 +++++++++
- src/graphics/vulkan/render_target_cache.cpp             | 132 ++++++++++++++++++++++++++++++++++++++--------
- 11 files changed, 383 insertions(+), 31 deletions(-)
+ src/graphics/vulkan/render_target_cache.cpp             | 134 ++++++++++++++++++++++++++++++++++++++--------
+ 11 files changed, 385 insertions(+), 31 deletions(-)
 
 diff --git a/include/rex/graphics/flags.h b/include/rex/graphics/flags.h
 index 386f9c8ea025..d4472c1eff83 100644
@@ -603,7 +603,7 @@ index 92f2e90b0511..b61c30160d36 100644
  }
  
 diff --git a/src/graphics/vulkan/render_target_cache.cpp b/src/graphics/vulkan/render_target_cache.cpp
-index f4e2aff862b6..0e0053cfaa5b 100644
+index f4e2aff862b6..43aca8fec9c9 100644
 --- a/src/graphics/vulkan/render_target_cache.cpp
 +++ b/src/graphics/vulkan/render_target_cache.cpp
 @@ -76,7 +76,8 @@ REXCVAR_DEFINE_STRING(render_target_path_vulkan, "", "GPU/Vulkan",
@@ -751,7 +751,7 @@ index f4e2aff862b6..0e0053cfaa5b 100644
        }
  
        if (stencil_clear_rectangle_count) {
-@@ -6905,6 +6925,62 @@ VkPipeline VulkanRenderTargetCache::GetDirectResolvePipeline(DirectResolvePipeli
+@@ -6905,6 +6925,64 @@ VkPipeline VulkanRenderTargetCache::GetDirectResolvePipeline(DirectResolvePipeli
    return pipeline;
  }
  
@@ -764,8 +764,10 @@ index f4e2aff862b6..0e0053cfaa5b 100644
 +  }
 +  constexpr uint32_t kUnreadFrames = 30, kRefreshFrames = 4;
 +  const uint32_t address = resolve_info.copy_dest_extent_start;
-+  for (const ResolveReads& reads : resolve_reads_) {
++  for (ResolveReads& reads : resolve_reads_) {
 +    if (reads.address == address) {
++      // Tiles can differ in length: a read of the longest part counts.
++      reads.length = std::max(reads.length, resolve_info.copy_dest_extent_length);
 +      // The tiles of one picture in the same frame, depth and color in different ones.
 +      return resolve_frame_ - reads.last_read_frame > kUnreadFrames &&
 +             resolve_frame_ % kRefreshFrames != (resolve_info.IsCopyingDepth() ? 0u : 2u);
@@ -814,7 +816,7 @@ index f4e2aff862b6..0e0053cfaa5b 100644
  bool VulkanRenderTargetCache::PrepareDirectResolve(const draw_util::ResolveInfo& resolve_info,
                                                     draw_util::ResolveCopyShaderIndex copy_shader,
                                                     DirectResolve& direct_resolve_out) {
-@@ -6913,7 +6989,13 @@ bool VulkanRenderTargetCache::PrepareDirectResolve(const draw_util::ResolveInfo&
+@@ -6913,7 +6991,13 @@ bool VulkanRenderTargetCache::PrepareDirectResolve(const draw_util::ResolveInfo&
      return false;
    }
    const bool is_full = copy_shader == draw_util::ResolveCopyShaderIndex::kFull32bpp;
@@ -829,7 +831,7 @@ index f4e2aff862b6..0e0053cfaa5b 100644
      return false;
    }
  
-@@ -6943,7 +7025,7 @@ bool VulkanRenderTargetCache::PrepareDirectResolve(const draw_util::ResolveInfo&
+@@ -6943,7 +7027,7 @@ bool VulkanRenderTargetCache::PrepareDirectResolve(const draw_util::ResolveInfo&
        is_depth ? resolve_info.depth_edram_info : resolve_info.color_edram_info;
    if (bool(rt_key.is_depth) != is_depth || rt_key.Is64bpp() || edram_info.format_is_64bpp ||
        rt_key.msaa_samples != edram_info.msaa_samples ||
@@ -838,7 +840,7 @@ index f4e2aff862b6..0e0053cfaa5b 100644
        edram_info.pitch_tiles != dump_pitch || !dump_pitch) {
      return false;
    }
-@@ -6968,7 +7050,7 @@ bool VulkanRenderTargetCache::PrepareDirectResolve(const draw_util::ResolveInfo&
+@@ -6968,7 +7052,7 @@ bool VulkanRenderTargetCache::PrepareDirectResolve(const draw_util::ResolveInfo&
    const auto sample_select = resolve_info.copy_dest_coordinate_info.copy_sample_select;
    uint32_t first_sample = 0;
    if (is_multisampled) {
@@ -847,7 +849,7 @@ index f4e2aff862b6..0e0053cfaa5b 100644
        first_sample = 1;
      } else if (sample_select != xenos::CopySampleSelect::k0 &&
                 !(is_full && sample_select == xenos::CopySampleSelect::k01)) {
-@@ -6981,13 +7063,14 @@ bool VulkanRenderTargetCache::PrepareDirectResolve(const draw_util::ResolveInfo&
+@@ -6981,13 +7065,14 @@ bool VulkanRenderTargetCache::PrepareDirectResolve(const draw_util::ResolveInfo&
    const uint32_t msaa_samples_y_log2 = uint32_t(is_multisampled);
    const uint32_t base_offset_tiles =
        (edram_info.base_tiles - rt_key.base_tiles) & (xenos::kEdramTileCount - 1);
@@ -864,7 +866,7 @@ index f4e2aff862b6..0e0053cfaa5b 100644
        source_y + (uint32_t(resolve_info.coordinate_info.edram_offset_y_div_8) << 3) + height >
            GetRenderTargetHeight(dump_pitch, rt_key.msaa_samples) ||
        source_x > 0x1FFF || source_y > 0x1FFF) {
-@@ -6995,7 +7078,9 @@ bool VulkanRenderTargetCache::PrepareDirectResolve(const draw_util::ResolveInfo&
+@@ -6995,7 +7080,9 @@ bool VulkanRenderTargetCache::PrepareDirectResolve(const draw_util::ResolveInfo&
    }
  
    DirectResolvePipelineKey pipeline_key;
@@ -875,7 +877,7 @@ index f4e2aff862b6..0e0053cfaa5b 100644
    pipeline_key.dump_pipeline_key.is_depth = rt_key.is_depth;
    pipeline_key.copy_shader = draw_util::ResolveCopyShaderIndex::kFast32bpp1x2xMSAA;
    pipeline_key.draw_resolution_scaled = false;
-@@ -7007,7 +7092,8 @@ bool VulkanRenderTargetCache::PrepareDirectResolve(const draw_util::ResolveInfo&
+@@ -7007,7 +7094,8 @@ bool VulkanRenderTargetCache::PrepareDirectResolve(const draw_util::ResolveInfo&
        is_depth ? direct_resolve_pipeline_layout_depth_ : direct_resolve_pipeline_layout_color_;
    direct_resolve_out.source_descriptor_set = render_target.GetDescriptorSetTransferSource();
    auto host_sample = [&](uint32_t guest_sample) {

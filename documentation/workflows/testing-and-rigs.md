@@ -618,6 +618,8 @@ Compiled with clang and run directly; production source is included or linked un
   reference (`Decimal`, bound 2^-46). Param `-Compiler`.
 - `tools/tests/test_favorite_schedule.ps1` + `.cpp` (`-Live`): `shared/frontend/favorite_schedule.cpp` (parser, worker, cache, HTTP; times, club ids such as
   `Club("TOR") == 27`); `-Live` also fetches for ANA, TOR, SEA, VGK, UTA. Needs `third_party/rexglue-sdk/thirdparty/tomlplusplus/vendor` (so not in CI).
+- `tools/tests/test_settings_file.ps1` + `.cpp`: the writer of `nhl_enhancements.ini` (`shared/renderer/core/nhl_settings.h`): two threads saving at once, a file
+  that cannot be read, cannot be replaced, or is held for a moment. Param `-Compiler`.
 - `tools/tests/test_modern_team_assets.ps1` + `.cpp` (`-GameRoot` required, `-BuildDir`): `shared/frontend/modern_team_assets.cpp` (`Find`, `PrepareAssets`); needs the built game's compiled PNG resource `modern_team_logos.rc.res`.
 - `tools/tests/test_observer_feed.cpp`: observer TICK frame parser and per-slot input rules (`online/client/spectating/observer.h`) vs the spec's test vector.
   Build: `clang++ -std=c++20 -I. tools/tests/test_observer_feed.cpp -o test_observer_feed.exe`.

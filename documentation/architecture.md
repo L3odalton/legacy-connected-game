@@ -20,7 +20,7 @@ Windows x86-64 process; **SDK** = the ReXGlue SDK (source pinned and patched und
 | Concept or task | File or folder, symbol |
 |---|---|
 | App entry point (the host `main`) | `shared/app/main.cpp` (`REX_DEFINE_APP(nhllegacy, NhllegacyApp::Create)`) |
-| App lifecycle hooks (cvars, VFS mount, overlay, exit) | `shared/app/nhllegacy_app.h`: `NhllegacyApp::OnPreSetup`, `OnConfigurePaths`, `OnPreLaunchModule`, `OnPostSetup`, `OnCreateDialogs`, `LaunchModule`, `OnShutdown` |
+| App lifecycle hooks (cvars, VFS mount, overlay, exit) | `shared/app/nhllegacy_app.h`: `NhllegacyApp::OnPreSetup`, `OnConfigurePaths`, `OnPreLaunchModule`, `OnPostLaunchModule`, `OnPostSetup`, `OnCreateDialogs`, `LaunchModule`, `OnShutdown` |
 | Which sources are compiled in | `CMakeLists.txt` (`NHLLEGACY_SOURCES`, then the `if(NHLLEGACY_VULKAN_BACKEND)` block) |
 | Recompiled game code (do not edit) | `generated/default/nhllegacy_recomp.*.cpp`, `nhllegacy_init.h`, `nhllegacy_register.cpp`; not tracked, made by `rexglue codegen` |
 | Codegen config (XEX path, setjmp/longjmp) | `nhllegacy_manifest.toml` |
