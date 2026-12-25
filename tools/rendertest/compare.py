@@ -22,7 +22,7 @@ def load(path, size=None):
     im = Image.open(path).convert("RGB")
     if size and im.size != size:
         im = im.resize(size, Image.LANCZOS)
-    return np.asarray(im, dtype=np.float32)
+    return np.asarray(im, dtype=np.float64)
 
 
 def blur(a, r=3):
@@ -35,8 +35,8 @@ def blur(a, r=3):
 
 def ssim(a, b):
     """Mean structural similarity over luma, with 7 x 7 windows."""
-    la = (a @ np.array([0.299, 0.587, 0.114], dtype=np.float32))[..., None]
-    lb = (b @ np.array([0.299, 0.587, 0.114], dtype=np.float32))[..., None]
+    la = (a @ np.array([0.299, 0.587, 0.114], dtype=np.float64))[..., None]
+    lb = (b @ np.array([0.299, 0.587, 0.114], dtype=np.float64))[..., None]
     ma, mb = blur(la), blur(lb)
     va, vb, cov = blur(la * la) - ma * ma, blur(lb * lb) - mb * mb, blur(la * lb) - ma * mb
     c1, c2 = (0.01 * 255) ** 2, (0.03 * 255) ** 2
