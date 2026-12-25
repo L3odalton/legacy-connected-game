@@ -62,11 +62,11 @@ Day Now(PPCContext& ctx, uint8_t* base) {
   return d;
 }
 
-// From July 1 (phase 7) to the season's first day a club may be 10% over the cap. Phase 1 is a new league before its
+// From July 1 (phase 8) to the season's first day a club may be 10% over the cap. Phase 1 is a new league before its
 // season. The first day is the first game's offline; online it is the start of the first schedule period, and in later
 // seasons the season change on October 1, where phase 2 begins too.
 bool Summer(uint8_t* base, const Day& d) {
-  return d.phase == 7 || d.phase == 8 || d.phase == 1 || (d.phase == 2 && d.today < REX_LOAD_U32(kSettings + 16));
+  return d.phase == 8 || d.phase == 1 || (d.phase == 2 && d.today < REX_LOAD_U32(kSettings + 16));
 }
 uint32_t Ceiling(uint8_t* base, const Day& d) {
   const uint32_t cap = REX_LOAD_U32(kSettings + 4);

@@ -61,12 +61,12 @@ the season file's `cap` lines (2026-27: floor 76.9M, cap 104.0M, lowest 850,000)
 | --- | --- |
 | A contract below the season's lowest salary counts as the lowest | online the server's records; at a season change the game (`sub_82B6DF90`) |
 | A one-way contract on the farm counts above the lowest + 375,000 | the game itself (`sub_82B4F7E0`: 1,225,000 in 2026-27) |
-| Summer (phases 7, 8 and 1, and 2 before the first day): a tenth more than the cap for a club with a general manager, the cap for the computer's | `CeilingOf` |
+| Summer (phases 8 and 1, and 2 before the first day): a tenth more than the cap for a club with a general manager, the cap for the computer's | `CeilingOf` |
 | The floor and the lowest salary keep no club from playing | `sub_82B5F0E0` |
 | Over the cap: play, but no dearer | below |
 
 **Phases** (`sub_82AF9928`): 1 a new league before its season, 2 the regular season, 3 after the deadline, 4 playoffs, 5
-after them, 6 contracts are renewed (end of June), 7 free agency (July 1), 8 late summer, 9 the league is complete. The
+after them, 6 from June 24, 7 contracts are renewed (June 26 to 30), 8 free agency (from July 1), 9 the league is complete. The
 first day (`sub_82B4F3E8`) is the first game's offline; online the start of the first schedule period, later October 1.
 
 **The check** (`sub_82B5F0E0`: 0 fine, 1 over the cap, 2 under the floor, 3 a salary above a fifth of the cap, 4 one below
