@@ -35,7 +35,7 @@ Get-ChildItem (Split-Path $Exe) -Filter '*.dll' | Copy-Item -Destination $run
 Copy-Item $Exe $run
 '0' | Set-Content (Join-Path $user 'language.txt') -NoNewline
 @('display_mode=0', 'fullscreen=0', 'window_width=640', 'window_height=360', 'render_1080p=0', 'supersampling=1',
-  'anisotropic=0', 'fxaa=0', 'shadow_filter_linear=0', 'ffx_effect=bilinear', 'fps_cap=0') |
+  'anisotropic=0', 'scene_aa=0', 'shadow_filter_linear=0', 'ffx_effect=bilinear', 'fps_cap=0') |
     Set-Content (Join-Path $run 'nhl_enhancements.ini') -Encoding ascii
 
 # Boots on content folder $game, presses START until a profile signs in, a shot every 5 s; returns that run's log text.

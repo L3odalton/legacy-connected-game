@@ -41,7 +41,7 @@ function Step([string]$name, [bool]$ok, [string]$detail = "") {
 $before = [Pwr]::State()
 $results += "INFO  before the game: $(Flags $before)"
 $env:NHL_VK_BACKEND = "1"; $env:NHL_VK_WINDOW = "640x360"; $env:NHL_VK_SS = "1"
-Remove-Item Env:NHL_DEV_PAD -ErrorAction SilentlyContinue
+Remove-Item Env:NHL_DEV_PAD, Env:NHL_NO_DISPLAY_AWAKE -ErrorAction SilentlyContinue
 $p = Start-Process -FilePath $exePath -WorkingDirectory $Dir -PassThru -ArgumentList @(
     "--game_data_root", "`"$GameRoot`"", "--user_data_root", "`"$user`"",
     "--cache_root", "`"$cache`"", "--log_file", "`"$log`"")

@@ -2021,7 +2021,7 @@ impl App {
             "upscale" if i < EFFECTS.len() => s.set_str("ffx_effect", EFFECTS[i]),
             "upscale" => return,
             "aniso" => s.set_int("anisotropic", i as i32),
-            "aa" => s.set_bool("fxaa", i == 1),
+            "aa" => s.set_bool("scene_aa", i == 1),
             "vsync" => s.set_bool("vsync", i == 1),
             "shadows" => s.set_bool("shadow_filter_linear", i == 1),
             "hud_fps" => s.set_bool("show_fps", i == 1),
@@ -2995,7 +2995,7 @@ impl App {
             gs.int("supersampling", 1),
             gs.bool("render_1080p", false),
             gs.int("anisotropic", 5),
-            gs.bool("fxaa", false),
+            gs.bool("scene_aa", true),
             self.mic_names.join("\n"),
             gs.bool("voice", true),
             gs.bool("pad_mute_p2", false),
@@ -3031,7 +3031,7 @@ impl App {
         v.upscale_names = names;
         let aniso = gs.int("anisotropic", 5);
         v.aniso_index = if (0..=5).contains(&aniso) { aniso } else { 5 };
-        v.aa_index = gs.bool("fxaa", false) as i32;
+        v.aa_index = gs.bool("scene_aa", true) as i32;
         v.vsync = hud.0;
         v.soft_shadows = hud.1;
         v.hud_fps = hud.2;

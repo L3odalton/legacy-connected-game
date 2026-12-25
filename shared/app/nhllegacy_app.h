@@ -470,9 +470,6 @@ class NhllegacyApp : public rex::ReXApp {
                     scale, 1280 * scale, 720 * scale);
       }
 
-      // Text as fine as the picture (1.5x: glyphs at 2x, scaled down).
-      nhl::hires_text::SetScale(Render1080pRequested() ? 2 : REXCVAR_GET(draw_resolution_scale_x));
-
       // FidelityFX present-time scaler (FSR/CAS). Only present when the SDK was
       // built with REXGLUE_ENABLE_FIDELITYFX=ON; the cvars are restart-required,
       // so apply the persisted overlay choices here before SetupPresentation.
@@ -520,7 +517,7 @@ class NhllegacyApp : public rex::ReXApp {
         const char* aa = std::getenv("NHL_SCENE_AA");
         const bool forced = aa && *aa;
         REXCVAR_SET(scene_anti_aliasing, std::string(forced ? aa : "smaa"));
-        REXCVAR_SET(skip_guest_fxaa, !forced && !nhl::LoadFxaa(/*fallback=*/true));
+        REXCVAR_SET(skip_guest_fxaa, !forced && !nhl::LoadSceneAa(/*fallback=*/true));
         // The scene's textures half a mip sharper: measured in motion against a 4x picture it
         // is closer and flickers less at every scale (at 2x and 3x the mip already follows
         // the real pixels). NHL_SCENE_MIP_BIAS overrides.
@@ -641,6 +638,13 @@ class NhllegacyApp : public rex::ReXApp {
       nhl::hang::Start();
       nhl::dev::StartWatch(gs->memory()->TranslateVirtual<uint8_t*>(0));
     }
+#if defined(NHL_HAVE_VULKAN_BACKEND)
+    // Text as fine as the picture (1.5x: glyphs at 2x, scaled down). Not before here: the
+    // graphics card may not have got the scale that was asked for.
+    if (std::getenv("NHL_VK_BACKEND")) {
+      nhl::hires_text::SetScale(Render1080pRequested() ? 2 : REXCVAR_GET(draw_resolution_scale_x));
+    }
+#endif
     nhl::fast_boot::Start();
     // Custom Audio from NHL_MUSIC_DIR, and the season's goal horns.
     nhl::user_music::Install(game_data_root() / "_mods" / "goal_horns");
@@ -657,10 +661,16 @@ class NhllegacyApp : public rex::ReXApp {
     // Windows' idle timer the way the keyboard and mouse do, so a laptop playing on a pad alone
     // fell asleep mid-game at its sleep timeout. ES_CONTINUOUS holds for this thread's life (the
     // UI thread: the whole session) and goes away with the process.
-    if (!SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED))
+    // NHL_NO_DISPLAY_AWAKE=1 leaves the display out, for scripted runs: asking for it also turns
+    // monitors that are asleep back on.
+    const char* no_display = std::getenv("NHL_NO_DISPLAY_AWAKE");
+    const bool keep_display = !(no_display && no_display[0] == '1');
+    if (!SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED | (keep_display ? ES_DISPLAY_REQUIRED : 0)))
       REXLOG_WARN("[power] could not keep the PC awake (SetThreadExecutionState failed)");
-    else
+    else if (keep_display)
       REXLOG_INFO("[power] keeping the PC and display awake while the game runs");
+    else
+      REXLOG_INFO("[power] keeping the PC awake while the game runs, the display may sleep (NHL_NO_DISPLAY_AWAKE)");
     const std::filesystem::path cache_dir = cache_root() / "guest";
     std::error_code ec;
     std::filesystem::create_directories(cache_dir, ec);

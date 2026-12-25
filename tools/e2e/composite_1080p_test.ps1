@@ -38,7 +38,7 @@ New-Item -ItemType Directory -Force $out | Out-Null
 # Light test settings (small window, no extras); the resolution comes from NHL_VK_SS.
 Set-Content -Path (Join-Path (Split-Path $exePath) "nhl_enhancements.ini") -Value (@(
     "display_mode=0", "fullscreen=0", "window_width=640", "window_height=360", "render_1080p=0",
-    "supersampling=1", "anisotropic=0", "fxaa=0", "shadow_filter_linear=0", "ffx_effect=bilinear",
+    "supersampling=1", "anisotropic=0", "scene_aa=0", "shadow_filter_linear=0", "ffx_effect=bilinear",
     "fps_cap=60") -join "`n")
 
 function Invoke-Load([string]$tag, [string]$ss) {

@@ -134,7 +134,7 @@ New-Item -ItemType Directory -Force (Join-Path $run "user") | Out-Null
 Set-Content -Path (Join-Path $run "user\language.txt") -Value "0" -Encoding ascii
 $ini = Join-Path (Split-Path $exePath) "nhl_enhancements.ini"
 $light = [ordered]@{ display_mode = "0"; fullscreen = "0"; window_width = "640"; window_height = "360"; render_1080p = "0";
-    supersampling = "1"; anisotropic = "0"; fxaa = "0"; shadow_filter_linear = "0"; ffx_effect = "bilinear"; fps_cap = "0" }
+    supersampling = "1"; anisotropic = "0"; scene_aa = "0"; shadow_filter_linear = "0"; ffx_effect = "bilinear"; fps_cap = "0" }
 $iniBackup = Join-Path $out "nhl_enhancements.ini.before"
 if (Test-Path $ini) { Copy-Item $ini $iniBackup }   # put back at the end
 $lines = @(if (Test-Path $ini) { Get-Content $ini } else { @() })

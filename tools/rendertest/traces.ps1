@@ -8,6 +8,7 @@
 # -Capture plays the match of run.ps1 (seed 1, CPU against CPU, a goal on demand) through
 # tools\e2e\bench_playnow.ps1 with trace_pad.txt and leaves <name>.xtr in out\rendertest\traces\, with
 # <name>_live.png, the picture the game showed about then. The traces hold game data: they stay here.
+# A replay fails too when another anti-aliasing ran than the one that is set (scene_aa.ps1).
 # -Replay writes out\rendertest\replay_<Tag>\<name>.png and <name>.log.
 param(
     [switch]$Capture,
@@ -27,6 +28,7 @@ $repo = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
 $exePath = if ([IO.Path]::IsPathRooted($Exe)) { $Exe } else { Join-Path $repo $Exe }
 if (-not (Test-Path $exePath)) { throw "build not found: $exePath" }
 if (-not $Ffmpeg) { $Ffmpeg = Join-Path $repo "tools\release\vendor\ffmpeg\ffmpeg.exe" }
+. (Join-Path $PSScriptRoot "scene_aa.ps1")
 $traces = Join-Path $repo "out\rendertest\traces"
 $names = @("team_select", "opening_faceoff", "open_play", "goal_banner", "replay", "pause_menu")
 
@@ -92,7 +94,7 @@ function Invoke-Replay {
     $work = Join-Path $out "work"
     New-Item -ItemType Directory -Force (Join-Path $work "user"), (Join-Path $work "cache") | Out-Null
     $vars = @("NHL_VK_BACKEND=1", "NHL_VK_WINDOW=1280x720", "NHL_VK_FULLSCREEN=0", "NHL_VK_SS=$Scale",
-              "NHL_HEADLESS=1", "NHL_MUTE=1") + $common
+              "NHL_HEADLESS=1", "NHL_MUTE=1", "NHL_NO_DISPLAY_AWAKE=1") + $common
     if ($Scale -eq "3") { $vars += "NHL_VK_SS_ALLOW_UNSAFE=1" }   # the game stops at 2x without it
     if ($Env) { $vars += $Env -split "," }
     foreach ($kv in $vars) { $k, $v = $kv -split "=", 2; Set-Item "Env:$k" $v }
@@ -110,6 +112,7 @@ function Invoke-Replay {
         if (-not $p.WaitForExit($TimeoutSec * 1000)) { $p.Kill(); $p.WaitForExit(); $why = "no end after $TimeoutSec s" }
         elseif ($p.ExitCode) { $why = "exit code $($p.ExitCode)" }
         elseif (-not (Test-Path $png)) { $why = "no picture" }
+        elseif ($aa = Test-SceneAa $log) { $why = $aa -join "; " }
         if ($why) {
             $failed++
             Remove-Item $png -Force -ErrorAction SilentlyContinue

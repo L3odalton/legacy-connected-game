@@ -1425,7 +1425,7 @@ void NhlEnhancementsDialog::DrawGraphicsTab() {
       REXCVAR_SET(shadow_softness, v.shadow_softness);
       REXCVAR_SET(scene_resolution_percent, v.scene_resolution);
       REXCVAR_SET(skip_unread_resolves, v.scene_resolution < 100);
-      REXCVAR_SET(skip_guest_fxaa, !v.fxaa);
+      REXCVAR_SET(skip_guest_fxaa, !v.scene_aa);
       REXCVAR_SET(scene_msaa, v.scene_msaa);
       nhl::perf::SetCrowdMode(v.crowd);
       nhl::perf::SetHidden((nhl::perf::GetHidden() & nhl::perf::kHideExtraOfficials) | v.perf_hide);
@@ -1557,11 +1557,11 @@ void NhlEnhancementsDialog::DrawGraphicsTab() {
 #endif
 
   rinkside::Section("Image quality");
+  // Internal render resolution: 720p, 1080p (1.5x), 1440p or 2160p (2x and 3x
+  // supersampling, nhl_settings.h). Restart-required, so this shows the saved
+  // choice, not what the running game uses.
+  static int render = nhl::LoadRenderResolutionIndex();
   {
-    // Internal render resolution: 720p, 1080p (1.5x), 1440p or 2160p (2x and 3x
-    // supersampling, nhl_settings.h). Restart-required, so this shows the saved
-    // choice, not what the running game uses.
-    static int render = nhl::LoadRenderResolutionIndex();
     if (reload) render = nhl::LoadRenderResolutionIndex();
     static const char* const kRenders[] = {"720p (console)", "1080p (sharper)",
                                            "1440p (needs a stronger GPU)",
@@ -1590,7 +1590,7 @@ void NhlEnhancementsDialog::DrawGraphicsTab() {
     static int scene = saved_scene();
     if (reload) scene = saved_scene();
     // Only the 720p render has it.
-    ImGui::BeginDisabled(nhl::LoadRenderResolutionIndex() != 0);
+    ImGui::BeginDisabled(render != 0);
     RowBegin("3D scene resolution", nullptr, combo_w);
     if (rinkside::Combo("##scene", &scene, kSceneNames, IM_ARRAYSIZE(kSceneNames))) {
       REXCVAR_SET(scene_resolution_percent, kScenes[scene]);
@@ -1673,22 +1673,22 @@ void NhlEnhancementsDialog::DrawGraphicsTab() {
   }
   {
     static const char* const kAa[] = {"Off", "SMAA"};
-    static int aa = nhl::LoadFxaa(/*fallback=*/true) ? 1 : 0;
-    if (reload) aa = nhl::LoadFxaa(/*fallback=*/true) ? 1 : 0;
+    static int aa = nhl::LoadSceneAa(/*fallback=*/true) ? 1 : 0;
+    if (reload) aa = nhl::LoadSceneAa(/*fallback=*/true) ? 1 : 0;
     RowBegin("Anti-aliasing",
              "Smooths jagged, stair-step edges on players, sticks and rink lines. SMAA keeps the "
              "picture sharper than the game's own filter. HUD and menu text are never filtered.",
              combo_w);
     if (rinkside::Combo("##aa", &aa, kAa, IM_ARRAYSIZE(kAa))) {
       REXCVAR_SET(skip_guest_fxaa, aa == 0);
-      nhl::SaveFxaa(aa == 1);
+      nhl::SaveSceneAa(aa == 1);
     }
     RowEnd();
   }
   {
     bool msaa = REXCVAR_GET(scene_msaa);
     // Only the 720p render can do without it.
-    ImGui::BeginDisabled(nhl::LoadRenderResolutionIndex() != 0);
+    ImGui::BeginDisabled(render != 0);
     RowBegin("2x MSAA", nullptr, ToggleWidth());
     if (rinkside::Toggle("##msaa", &msaa)) {
       REXCVAR_SET(scene_msaa, msaa);  // live

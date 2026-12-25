@@ -503,7 +503,7 @@ Behaviours by feature:
   (caps `[0, 60, 120, 144, 165, 240, -1]`: 0 game's own 30/60, -1 uncapped),
   `display_mode` (0/1/2) and `fullscreen`, `window_width`/`window_height`
   (1280x720 ... 3840x2160), `render` (720p/1080p/1440p: `render_1080p` + `supersampling`), `ffx_effect`
-  (`bilinear`/`fsr`/`cas`), `anisotropic`, `fxaa`, and as switches (index 1 = on) `vsync`,
+  (`bilinear`/`fsr`/`cas`), `anisotropic`, `scene_aa`, and as switches (index 1 = on) `vsync`,
   `shadow_filter_linear` (Soft shadows) and the On-screen counter section's `show_fps`,
   `show_ping`, `hud_corner` (0-3, a dropdown), `hud_box`, `hud_details`, and `goal_cards` (Goal cards) - the F1 menu's
   Graphics page, defaults as `shared/renderer/core/nhl_settings.h`. E2E:

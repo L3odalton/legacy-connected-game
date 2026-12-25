@@ -1342,7 +1342,7 @@
         : ["720p (console)", "1080p (sharper)", "1440p (sharpest)"], S.render_index);
       sel.upscale.set(S.upscale_names, S.upscale_index);
       sel.aniso.set(["Off", "1x", "2x", "4x", "8x", "16x (sharpest)"], S.aniso_index);
-      sel.aa.set(["Off", "FXAA"], S.aa_index);
+      sel.aa.set(["Off", "SMAA"], S.aa_index);
       gfxSw.vsync.set(S.vsync);
       gfxSw.shadows.set(S.soft_shadows);
       gfxSw.hudFps.set(S.hud_fps);

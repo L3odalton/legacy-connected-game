@@ -35,8 +35,29 @@ inline std::filesystem::path SettingsPath() {
 #endif
 }
 
+// Several settings at once on this thread: while one of these lives, the Load* read the
+// file as it was, and the Save* are collected and written together at its end. Each of
+// them opens the file for itself otherwise.
+class SettingsBatch {
+ public:
+  using Map = std::map<std::string, std::string>;
+  SettingsBatch();
+  ~SettingsBatch();
+  SettingsBatch(const SettingsBatch&) = delete;
+  SettingsBatch& operator=(const SettingsBatch&) = delete;
+  static SettingsBatch*& Current() {
+    static thread_local SettingsBatch* current = nullptr;
+    return current;
+  }
+  Map values, changes;
+
+ private:
+  SettingsBatch* outer_;
+};
+
 // Read the whole ini into an ordered key->value map (last value wins on dupes).
 inline std::map<std::string, std::string> LoadSettings() {
+  if (const SettingsBatch* batch = SettingsBatch::Current()) return batch->values;
   std::map<std::string, std::string> kv;
   std::ifstream f(SettingsPath());
   if (!f) return kv;
@@ -50,9 +71,9 @@ inline std::map<std::string, std::string> LoadSettings() {
   return kv;
 }
 
-// Upsert a single key, preserving every other key already in the file. Written to a
+// Upsert keys, preserving every other key already in the file. Written to a
 // temporary file and renamed over the ini, so a crash never leaves it empty.
-inline void SaveSetting(const std::string& key, const std::string& value) {
+inline void SaveSettings(const std::map<std::string, std::string>& changes) {
   const std::filesystem::path path = SettingsPath();
   std::error_code ec;
   // A file that is there but can't be opened now (the launcher writing it) would read
@@ -64,7 +85,7 @@ inline void SaveSetting(const std::string& key, const std::string& value) {
     s.erase(std::remove_if(s.begin(), s.end(), [](char c) { return c == '\r' || c == '\n'; }), s.end());
     return s;
   };
-  kv[one_line(key)] = one_line(value);
+  for (const auto& [key, value] : changes) kv[one_line(key)] = one_line(value);
   std::filesystem::path tmp = path;
   tmp += ".tmp";
   {
@@ -79,6 +100,24 @@ inline void SaveSetting(const std::string& key, const std::string& value) {
   }
   std::filesystem::rename(tmp, path, ec);
   if (ec) std::filesystem::remove(tmp, ec);
+}
+
+inline void SaveSetting(const std::string& key, const std::string& value) {
+  if (SettingsBatch* batch = SettingsBatch::Current()) {
+    batch->values[key] = batch->changes[key] = value;
+    return;
+  }
+  SaveSettings({{key, value}});
+}
+
+inline SettingsBatch::SettingsBatch() : values(LoadSettings()), outer_(Current()) { Current() = this; }
+inline SettingsBatch::~SettingsBatch() {
+  Current() = outer_;
+  if (outer_) {
+    for (const auto& [key, value] : changes) SaveSetting(key, value);
+  } else if (!changes.empty()) {
+    SaveSettings(changes);
+  }
 }
 
 // Typed helpers. Each clamps/validates and returns `fallback` if absent/invalid.
@@ -185,9 +224,10 @@ inline void SaveSceneMsaa(bool v) { SaveSetting("scene_msaa", v ? "1" : "0"); }
 
 // Anti-aliasing of the 3D scene: SMAA in place of the game's own FXAA pass (SDK
 // `scene_anti_aliasing`), or neither (SDK `skip_guest_fxaa`). HUD and menus are never
-// filtered. The key is from the time it was FXAA over the whole picture. Live.
-inline bool LoadFxaa(bool fallback) { return LoadBool("fxaa", fallback); }
-inline void SaveFxaa(bool v) { SaveSetting("fxaa", v ? "1" : "0"); }
+// filtered. Live. Not the key `fxaa` of older builds: that was one more filter over the
+// whole picture, and its "off" left the game's own on, so it says nothing about this one.
+inline bool LoadSceneAa(bool fallback) { return LoadBool("scene_aa", fallback); }
+inline void SaveSceneAa(bool v) { SaveSetting("scene_aa", v ? "1" : "0"); }
 
 // Performance mode crowd (shared/performance/perf_mode.h): 0 full, 1 empty seats, 2 off. Live.
 inline int LoadCrowdMode(int fallback) { return LoadInt("crowd", fallback, 0, 2); }
@@ -405,7 +445,7 @@ enum GraphicsPreset { kPresetDefault = 0, kPresetLow = 1, kPresetVeryLow = 2, kP
 struct GraphicsPresetValues {
   int render_resolution;  // LoadRenderResolutionIndex
   const char* ffx_effect;
-  bool fxaa;
+  bool scene_aa;
   int shadow_softness;
   int anisotropic;
   int crowd;
@@ -415,7 +455,7 @@ struct GraphicsPresetValues {
   bool scene_msaa;
   bool operator==(const GraphicsPresetValues& o) const {
     return render_resolution == o.render_resolution && std::string(ffx_effect) == o.ffx_effect &&
-           fxaa == o.fxaa && shadow_softness == o.shadow_softness && anisotropic == o.anisotropic &&
+           scene_aa == o.scene_aa && shadow_softness == o.shadow_softness && anisotropic == o.anisotropic &&
            crowd == o.crowd && perf_hide == o.perf_hide && fps_cap == o.fps_cap &&
            scene_resolution == o.scene_resolution && scene_msaa == o.scene_msaa;
   }
@@ -431,8 +471,9 @@ inline constexpr GraphicsPresetValues kGraphicsPresets[] = {
     {0, "bilinear", true, 0, 5, 0, 70, kDefaultFpsCap, 75, false},
 };
 inline GraphicsPreset LoadGraphicsPreset() {
+  const SettingsBatch batch;
   const std::string effect = LoadFfxEffect("bilinear");
-  const GraphicsPresetValues now = {LoadRenderResolutionIndex(), effect.c_str(), LoadFxaa(true),
+  const GraphicsPresetValues now = {LoadRenderResolutionIndex(), effect.c_str(), LoadSceneAa(true),
                                     LoadShadowSoftness(0), LoadAnisotropic(5), LoadCrowdMode(0),
                                     LoadPerfHide(0), LoadFpsCap(kDefaultFpsCap),
                                     LoadSceneResolution(100), LoadSceneMsaa(true)};
@@ -442,9 +483,10 @@ inline GraphicsPreset LoadGraphicsPreset() {
   return kPresetCustom;
 }
 inline void SaveGraphicsPreset(const GraphicsPresetValues& v) {
+  const SettingsBatch batch;
   SaveRenderResolutionIndex(v.render_resolution);
   SaveFfxEffect(v.ffx_effect);
-  SaveFxaa(v.fxaa);
+  SaveSceneAa(v.scene_aa);
   SaveShadowSoftness(v.shadow_softness);
   SaveAnisotropic(v.anisotropic);
   SaveCrowdMode(v.crowd);

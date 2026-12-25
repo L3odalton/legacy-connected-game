@@ -134,11 +134,12 @@ set it before launching. Context for the probes is in [probes-and-diagnostics.md
 | `NHL_VK_DEPTH_FORWARD_CHECK` | Any: the depth buffer behind each forwarded clear is read and compared (slow; `[nhl-depth-forward]`) | SDK `render_target_cache.cpp` |
 | `NHL_VK_WINDOW` | `<w>x<h>`: window size for test rigs, whatever the launcher saved | `app.h` |
 | `NHL_MUTE` | `1`: silence to the speakers (SDK `audio_mute`, voice output marked silent); the game's audio still runs and is timed as usual. Every script that starts the game sets it unless already set (`NHL_MUTE=0` to hear test copies) | `app.h`, `voice_wasapi.cpp` |
+| `NHL_NO_DISPLAY_AWAKE` | `1`: the game keeps the PC awake but not the display, so a scripted start does not turn sleeping monitors on. Log line `[power]` says which was chosen. `bench_playnow.ps1`, `traces.ps1` and `cpu.ps1` set it unless already set; `stay_awake_check.ps1` removes it | `nhllegacy_app.h` |
 | `NHL_HEADLESS` | `1`: the window is cloaked by DWM (still composed and painted, so the overlay and presents run as usual; off-screen windows are never painted), has no taskbar button and is never activated (`WH_CBT` and `WH_CALLWNDPROCRET` hooks installed before the SDK creates it). For pad-driven rigs: scripts that bring the game to the front for keyboard input do not work with it | `headless.cpp` |
 | `NHL_VK_FULLSCREEN` | `0` windowed, `1` borderless, `2` fullscreen | `app.h` |
 | `NHL_VK_MONITOR` | Monitor index | `app.h` |
 | `NHL_VK_SS` | Internal-resolution supersampling scale (overrides the saved setting; cap 2); `1.5` = 1080p render (1.5x) | `app.h` |
-| `NHL_SCENE_AA` | Anti-aliasing of the 3D scene, overrides the saved setting `fxaa` at launch: `smaa`, `game` (the game's filter, distances in host pixels), `original` (the game's filter untouched), `off`, `fxaa`, `fxaa_extreme` | `app.h` |
+| `NHL_SCENE_AA` | Anti-aliasing of the 3D scene, overrides the saved setting `scene_aa` at launch: `smaa`, `game` (the game's filter, distances in host pixels), `original` (the game's filter untouched), `off`, `fxaa`, `fxaa_extreme` | `app.h` |
 | `NHL_TEXT_SCALE` | How many times finer than 720p glyphs are drawn, `1`..`4`; default the render scale (2 at 1.5x), `1` = the game's own text | `hires_text.cpp` |
 | `NHL_TEXT_DUMP` | Folder for the glyph pages as PGM pictures, rewritten with every glyph (slow) | `hires_text.cpp` |
 | `NHL_SCENE_MIP_BIAS` | Mip bias of the 3D scene's textures, default `-0.5` at every render scale; `0` = as the game asks | `app.h` |

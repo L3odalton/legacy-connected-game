@@ -206,7 +206,7 @@ read during the launcher's write can't drop every other key), and strips line br
 Used from: `NhllegacyApp::OnPreSetup` (reads at launch), the overlay (writes on change), `online/client/social/voice.cpp`,
 `nhl_chat_overlay.cpp`, and the launcher, which writes the same file
 (`launcher/core/src/game_settings.rs`; keys set in `launcher/app/src/app.rs`:
-`fps_cap`, `display_mode` + `fullscreen`, `window_width/height`, `supersampling` + `render_1080p`, `ffx_effect`, `anisotropic`, `fxaa`, `voice`).
+`fps_cap`, `display_mode` + `fullscreen`, `window_width/height`, `supersampling` + `render_1080p`, `ffx_effect`, `anisotropic`, `scene_aa`, `voice`).
 
 | Key | Values / default | Applied | Set by | Meaning |
 |---|---|---|---|---|
@@ -215,7 +215,7 @@ Used from: `NhllegacyApp::OnPreSetup` (reads at launch), the overlay (writes on 
 | `shadow_filter_linear` | bool, default on | live (SDK cvar `shadow_filter_linear`) | Soft shadows | Bilinear filtering of depth/shadow maps. |
 | `shadow_softness` | 0..4 | live (SDK cvar) | Developer > Shadows (advanced) | Extra depth-domain blur passes. |
 | `anisotropic` | 0..5 (0 off, 1..5 = 1x..16x), default 5 | live (`anisotropic_override`) | Texture filtering | Anisotropic filtering. |
-| `fxaa` | bool, default on | live (`skip_guest_fxaa`; `scene_anti_aliasing` is `smaa` in both cases) | Anti-aliasing | On: SMAA 1x in place of the game's own FXAA pass, so on the scene only, never on HUD, text or menus. Off: neither filter, which also saves that pass. The game's own filter only through `NHL_SCENE_AA` (`original`, or `game` with its sample distances in host pixels), which overrides the key at launch. |
+| `scene_aa` | bool, default on | live (`skip_guest_fxaa`; `scene_anti_aliasing` is `smaa` in both cases) | Anti-aliasing | On: SMAA 1x in place of the game's own FXAA pass, so on the scene only, never on HUD, text or menus. Off: neither filter, which also saves that pass. The game's own filter only through `NHL_SCENE_AA` (`original`, or `game` with its sample distances in host pixels), which overrides the key at launch. The key `fxaa` of older builds is ignored and stays in the file: it switched one more filter over the whole picture, and its 0 left the game's own filter on. So a file with `fxaa=0` gets the default, SMAA. |
 | `crowd` | 0 full (default), 1 empty seats, 2 off | live (`nhl::perf::SetCrowdMode`) | Performance > Crowd | Hides crowd draws (section 3.2). `NHL_CROWD` overrides. |
 | `scene_resolution` | 50 to 100, default 100 | live | Graphics > 3D scene resolution | Size of the 3D scene at the 720p render (section 3.5). |
 | `scene_msaa` | bool, default on | live | Graphics > 2x MSAA | Off: the 3D scene has one sample at the 720p render (section 3.5; Low preset). |
@@ -435,7 +435,10 @@ and 5 at 75 on a Radeon with two compute units, and thin sticks break up.
   (`scene_mip_bias`).
 * If such a tile cannot be resolved that way, the log says so and the scene is drawn at full size from then on.
 
-Below 100 the app also sets `skip_unread_resolves`: full-screen copies that no draw has read for 30 frames (scene depth
+Where it cannot act (render scale above 1x, `NHL_TAA`, another render target path) the log says once "[scene]
+scene_resolution_percent=.. scene_msaa=.. not used" and why.
+
+Below 100 the app also sets `skip_unread_resolves`, which acts only in frames whose scene really is smaller: full-screen copies that no draw has read for 30 frames (scene depth
 outside of close-ups, the picture without the HUD) run every fourth frame. The first frame that needs one again may
 see it up to three frames old.
 
@@ -444,7 +447,13 @@ pixels wide) with one sample, by the same change of `RB_SURFACE_INFO`. A surface
 was with two in EDRAM, so the game's 4x clear rectangles still cover it. Same conditions as the scene resolution, and the two
 work together.
 
-Setting "Anti-aliasing" off (`fxaa=0`, SDK cvar `skip_guest_fxaa`, live) leaves out the draw of the game's FXAA pass
+The scene's draws are recognised in one more place: `TemporalPass::IsMainSceneDraw` finds the game's filter pass for SMAA and
+gives the scene's textures their mip bias. Both tests take the sample count from `scene_msaa_samples()`. If the filter is not
+recognised, the game's own FXAA runs and the picture still looks fine, so the log states what ran: "[scene-aa] active: smaa
+(set: smaa), scene at 100 % with 1 sample(s)", once and again after a change. `run.ps1` and `traces.ps1` fail when the two
+names differ (`tools/rendertest/scene_aa.ps1`).
+
+Setting "Anti-aliasing" off (`scene_aa=0`, SDK cvar `skip_guest_fxaa`, live) leaves out the draw of the game's FXAA pass
 (pixel shader `798AC034734C6A98`), and with it the SMAA that takes its place: the pass draws over the picture it filters,
 so that picture stays. The scene's 2x MSAA is a setting of its own.
 
@@ -454,7 +463,7 @@ Presets (`nhl::kGraphicsPresets`, `shared/renderer/core/nhl_settings.h`); the ov
 |---|---|---|---|
 | `render_1080p`, `supersampling` | 0, 1 | 0, 1 | 0, 1 |
 | `ffx_effect` | bilinear | bilinear | bilinear |
-| `fxaa` | 1 | 1 | 1 |
+| `scene_aa` | 1 | 1 | 1 |
 | `shadow_softness` | 0 | 0 | 0 |
 | `anisotropic` | 5 (16x) | 5 (16x) | 5 (16x) |
 | `crowd` | 0 (full) | 0 (full) | 0 (full) |
@@ -465,8 +474,9 @@ Presets (`nhl::kGraphicsPresets`, `shared/renderer/core/nhl_settings.h`); the ov
 
 Low contains only what gained more than the measurement's noise of 3 fps on a Radeon with two compute units, and of that only
 what the picture does not suffer much from. Live matches at 1280x720, median fps in play / in goal scenes and replays:
-Default 51 / 33, Low 62 / 37, Very Low 74 / 44. Gains of single settings: camera flashes and 2x texture filtering 0 / 0, glass reflections and
-particles 2 / 1, shadows 1 / 0, ice reflections 3.5 / 1, scene at 85 % 3 / 1.
+Default 51 / 33, Low 55 / 35, Very Low 68 / 43. On top of Low: ice reflections off 3 / 1, scene at 75 % 5 / 4. In place of Low's one
+sample: SMAA off gains 8 / 4, but every edge is jagged. Measured against Default earlier: camera flashes and 2x texture
+filtering 0 / 0, glass reflections and particles 2 / 1, shadows 1 / 0, scene at 85 % 3 / 1.
 
 Very Low is for when the frame rate matters more than the picture: sticks break up, small text on the jerseys is soft. The
 overlay asks before it sets it (`DrawVeryLowQuestion`), unless the settings already are Very Low.
@@ -761,7 +771,7 @@ order, each row is a `RowBegin(label, help, control_width, restart)` / `RowEnd()
 | Image quality | 2x MSAA | Toggle, disabled above 720p | cvar and key `scene_msaa` (section 3.5) |
 | Image quality | Upscaling (Restart) | Off / FSR 1 / CAS | only with `REX_HAS_FIDELITYFX_SDK`; cvar `present_effect`, key `ffx_effect` |
 | Image quality | Texture filtering | Off,1x..16x | cvar `anisotropic_override`, key `anisotropic` |
-| Image quality | Anti-aliasing | Off / SMAA | cvar `skip_guest_fxaa`, key `fxaa` |
+| Image quality | Anti-aliasing | Off / SMAA | cvar `skip_guest_fxaa`, key `scene_aa` |
 | Image quality | Soft shadows | toggle | cvar `shadow_filter_linear` |
 | Performance | Crowd | Full / Empty seats / Off | `nhl::perf::SetCrowdMode`, key `crowd` (section 3.2) |
 | Performance | Post effects, Ice reflections, Glass reflections, Shadows, Coaches, Camera flashes, Particles, Four officials | toggles (on = shown) | `nhl::perf::SetHidden`, keys `perf_hide` and `four_officials` (off by default) (section 3.2) |
