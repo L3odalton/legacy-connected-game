@@ -529,8 +529,8 @@ void App::start_game()
         // clock. Online the server decides: overtime in real time for everybody, as in the PS3 build.
         Ini ini;
         ini.load((dir / "nhl_settings.ini").wstring());
-        // Custom Audio: the playlists are the folders in music\, as loud as the page Music says.
-        s.env.insert(s.env.end(), { { "NHL_MUSIC_DIR", plat::utf8(dir / "music") }, { "NHL_USERMUSIC_GAIN", ini.get("game", "usermusic_gain", "12") } });
+        // Custom Audio: the playlists are the folders in music\, as loud as the page Sound says.
+        s.env.insert(s.env.end(), { { "NHL_MUSIC_DIR", plat::utf8(dir / "music") }, { "NHL_USERMUSIC_GAIN", xbox::music_gain(dir) } });
         if (ini.get("game", "skip_intro", "0") != "1") s.env.insert(s.env.end(), { { "NHL_LC_INTRO", "1" }, { "NHL_MENU_SPEED", "0" } });
         if (online) {
             s.env.insert(s.env.end(), { { "NHL_ONLINE", "1" }, { "NHL_ONLINE_SERVER", kBind }, { "NHL_ONLINE_IP", kBind },
@@ -619,9 +619,10 @@ void App::draw_photo(ImVec2 o, ImVec2 size)
 }
 
 namespace {
-struct Item { App::Tab tab; const char* id; const char* label; Icon icon; bool offline; };
+struct Item { App::Tab tab; const char* id; const char* label; Icon icon; bool offline, xbox = false; };     // xbox: only with that build's game
 constexpr Item kItems[] = { { App::Tab::Play, "t0", "Play", Icon::Play, false }, { App::Tab::Graphics, "t1", "Graphics", Icon::Screen, false },
-                            { App::Tab::Music, "t2", "Music", Icon::Music, false }, { App::Tab::Mods, "t3", "Rosters & mods", Icon::Folder, true },
+                            { App::Tab::Music, "t2", "Music", Icon::Music, false }, { App::Tab::Sound, "t6", "Sound", Icon::Sound, false, true },
+                            { App::Tab::Mods, "t3", "Rosters & mods", Icon::Folder, true },
                             { App::Tab::Settings, "t4", "Settings", Icon::Gear, false },
                             { App::Tab::Help, "t5", "Help", Icon::Info, false } };
 }  // namespace
@@ -812,7 +813,7 @@ void App::draw_home(ImVec2 o, ImVec2 size)
     frame_start = SDL_GetTicks();
     ImGuiContext& g = *ImGui::GetCurrentContext();
     // Music and mods are made for the PS3 build's files; the Xbox 360 build has neither page yet.
-    auto hidden = [&](const Item& i) { return (i.offline && online); };
+    auto hidden = [&](const Item& i) { return (i.offline && online) || (i.xbox && !xbox_game); };
     // LB and RB turn the menu's pages.
     if (const int d = ImGui::IsKeyPressed(ImGuiKey_GamepadR1, false) - ImGui::IsKeyPressed(ImGuiKey_GamepadL1, false); d && g.OpenPopupStack.empty()) {
         const int n = (int)std::size(kItems);
@@ -844,6 +845,7 @@ void App::draw_home(ImVec2 o, ImVec2 size)
     const ImVec2 at = o + ImVec2(side, 0), in(size.x - side, size.y);
     if (tab == Tab::Music ? view == View::Servers || view == View::RemoveMod || view == View::VeryLow : view != (tab == Tab::Settings ? View::Servers : tab == Tab::Mods ? View::RemoveMod : tab == Tab::Graphics ? View::VeryLow : View::Main)) view = View::Main;
     if (tab != Tab::Music) music_read = -1;
+    if (tab != Tab::Sound) sound_read = -1;
     if (tab != shown_tab) {
         shown_tab = tab;
         keys = false;
@@ -864,6 +866,7 @@ void App::draw_home(ImVec2 o, ImVec2 size)
     case Tab::Play: draw_play(at, in); break;
     case Tab::Graphics: draw_graphics(at, in); break;
     case Tab::Music: draw_music(at, in); break;
+    case Tab::Sound: draw_sound(at, in); break;
     case Tab::Mods: draw_mods(at, in); break;
     case Tab::Help: draw_help(at, in); break;
     case Tab::Settings: if (view == View::Servers) draw_servers(at, in); else draw_settings(at, in); break;

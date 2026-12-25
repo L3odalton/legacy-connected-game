@@ -1,7 +1,7 @@
 // The launcher's pages: setting the game up, the installation and the removal (pages.cpp),
 // the start page, the sign-in and the way into the game (home.cpp), the graphics
-// (graphics.cpp), the music (music.cpp), the mods and the roster (mods.cpp), the settings and
-// the help (settings.cpp).
+// (graphics.cpp), the music (music.cpp), the volumes (sound.cpp), the mods and the roster (mods.cpp),
+// the settings and the help (settings.cpp).
 #pragma once
 #include <atomic>
 #include <functional>
@@ -30,7 +30,7 @@ struct SDL_Texture;
 struct App {
     using path = std::filesystem::path;
     enum class Page { Setup, Browse, Installing, Home, SignIn, News, Remove, Removed };
-    enum class Tab { Play, Graphics, Music, Mods, Settings, Help };
+    enum class Tab { Play, Graphics, Music, Sound, Mods, Settings, Help };     // in the order of kItems (home.cpp)
     enum class Pick { Iso, GameFolder, Update, Target, Songs, Pack, Mod };
 
     SDL_Window* window = nullptr;
@@ -163,6 +163,11 @@ private:
     void load_video();
     void set_video(const std::vector<std::pair<const char*, const char*>>& values);
     void draw_graphics(ImVec2 at, ImVec2 size);
+
+    // the page Sound, of the Xbox 360 build
+    std::vector<int> volumes;                       // as kVolumes (sound.cpp)
+    double sound_read = -1;                         // when they were last read
+    void draw_sound(ImVec2 at, ImVec2 size);
 
     // the page Music
     enum class View { Main, List, Name, Delete, Export, Import, Servers, RemoveMod, VeryLow };    // Servers: of Settings, RemoveMod: of Mods, VeryLow: of Graphics

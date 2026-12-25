@@ -34,13 +34,16 @@ void panel(ImVec2 a, ImVec2 b);
 void progress(ImVec2 at, float width, double frac);
 void cross(ImVec2 center, bool over);              // the X that takes something out of a list
 void tick(ImVec2 at, float size, ImU32 col);
-enum class Icon { Sun, Moon, Minimize, Maximize, Restore, Close, Folder, File, Drive, Play, Screen, Music, Shield, Gear, Info };
+enum class Icon { Sun, Moon, Minimize, Maximize, Restore, Close, Folder, File, Drive, Play, Screen, Music, Sound, Shield, Gear, Info };
 void icon(Icon i, ImVec2 center, ImU32 col);
 // One of two, side by side; returns true when the choice has changed.
 bool choice(const char* id, ImVec2 at, ImVec2 size, const char* a, const char* b, bool* first);
 // A switch at the right end of room. All of room takes the selection and the mouse, so that up
 // and down find it in a column of wider boxes; the frame is only around the switch.
 bool toggle(const char* id, ImVec2 at, ImVec2 room, bool* v);
+// 0..max on a track at the right end of room, the number behind it. As with toggle, all of room takes
+// the selection. step: what the arrows or the D-pad add. Returns true when the value has changed.
+bool slider(const char* id, ImVec2 at, ImVec2 room, float track, int* v, int max, int step);
 // Shows now; pressed, it opens the list of names. Returns the one that was picked, else -1.
 int dropdown(const char* id, ImVec2 at, ImVec2 size, const std::string& now, const std::vector<const char*>& names, int chosen);
 bool menu_item(const char* id, ImVec2 at, ImVec2 size, Icon i, const std::string& label, bool chosen);

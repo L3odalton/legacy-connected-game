@@ -429,7 +429,7 @@ void App::draw_music(ImVec2 o, ImVec2 size)
         head(p, "Custom Audio", { "new", "New playlist", [&] { if (!locked()) { naming_new = true; typed.clear(); music_error.clear(); show(View::Name, "field"); } } }, col);
         q = p + ImVec2(0, bh + 10 * S);
         const float rows = (float)std::max<size_t>(1, lists.size());
-        panel(q, q + ImVec2(w, (rows + 1) * rh));
+        panel(q, q + ImVec2(w, (rows + !xbox_game) * rh));
         if (lists.empty()) label(q, "No playlists", 14, C.dim);
         const Playlist* open = nullptr;
         for (size_t i = 0; i < lists.size(); i++) {
@@ -448,12 +448,14 @@ void App::draw_music(ImVec2 o, ImVec2 size)
             if (target == lists[i].folder) marked(a, a + ImVec2(w, rh));
         }
         const ImVec2 a = q + ImVec2(0, rows * rh), box(116 * S, 32 * S);
-        line(a, w, false);
-        label(a, "Volume", 14, C.text);
-        if (const int n = dropdown("volume", a + ImVec2(w - pad - box.x, (rh - box.y) / 2), box, kVolumes[volume], kVolumes, volume); n >= 0)
-            save("game", "usermusic_gain", kGains[volume = n]);
-        place("volume", col);
-        bottom = std::max(bottom, a.y + rh);
+        if (!xbox_game) {       // that build's is on the page Sound
+            line(a, w, false);
+            label(a, "Volume", 14, C.text);
+            if (const int n = dropdown("volume", a + ImVec2(w - pad - box.x, (rh - box.y) / 2), box, kVolumes[volume], kVolumes, volume); n >= 0)
+                save("game", "usermusic_gain", kGains[volume = n]);
+            place("volume", col);
+        }
+        bottom = std::max(bottom, a.y + (xbox_game ? 0 : rh));
         if (open) { list = *open; at_list = "list" + std::to_string(open - lists.data()); music_error.clear(); show(View::List, "add"); }
         break;
     }

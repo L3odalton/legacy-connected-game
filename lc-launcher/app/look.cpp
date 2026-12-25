@@ -226,6 +226,15 @@ void icon(Icon i, ImVec2 c, ImU32 col)
         dl->AddCircle(at(3.5f, 3), 2 * S, col, 0, w);
         break;
     }
+    case Icon::Sound: {
+        const ImVec2 p[] = { at(-7, -2.5f), at(-4, -2.5f), at(0, -6), at(0, 6), at(-4, 2.5f), at(-7, 2.5f) };
+        dl->AddPolyline(p, 6, col, ImDrawFlags_Closed, w);
+        for (const float d : { 3.0f, 6.0f }) {
+            dl->PathArcTo(at(0.5f, 0), d * S, -.25f * IM_PI, .25f * IM_PI, 16);
+            dl->PathStroke(col, 0, w);
+        }
+        break;
+    }
     case Icon::Shield:
         dl->PathLineTo(at(0, -7));
         dl->PathLineTo(at(6, -4.8f));
@@ -317,6 +326,34 @@ bool toggle(const char* id, ImVec2 at, ImVec2 room, bool* v)
     }
     dl->AddCircleFilled(at + ImVec2(*v ? size.x - r : r, r), *v ? 7 * S : 6 * S, *v ? kWhite : C.dim);
     return hit;
+}
+
+bool slider(const char* id, ImVec2 at, ImVec2 room, float track, int* v, int max, int step)
+{
+    const float number = 30 * S, r = 8 * S, h = 4 * S;
+    const ImVec2 a = at + ImVec2(room.x - number - track, room.y / 2);      // the track's left end
+    ImGui::SetCursorScreenPos(at);
+    ImGui::PushStyleColor(ImGuiCol_NavCursor, IM_COL32_BLACK_TRANS);
+    ImGui::InvisibleButton(id, room, ImGuiButtonFlags_EnableNav);
+    ImGui::PopStyleColor();
+    const int was = *v;
+    if (ImGui::IsItemFocused()) *v += step;
+    // The mouse holds it only when it was pressed on the track, not on the label.
+    const ImGuiIO& io = ImGui::GetIO();
+    if (ImGui::IsItemActive() && ImGui::IsMouseDown(0) && ImGui::IsMousePosValid() && io.MouseClickedPos[0].x >= a.x - r) *v = (int)std::lround((io.MousePos.x - a.x) / track * max);
+    *v = std::clamp(*v, 0, max);
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    if (ImGui::IsItemFocused() && io.NavVisible)
+        dl->AddRect(a - ImVec2(r + 5 * S, r + 5 * S), a + ImVec2(track + r + 5 * S, r + 5 * S), ImGui::GetColorU32(ImGuiCol_NavCursor), r + 5 * S, 0, 2 * S);
+    const ImVec2 knob = a + ImVec2(track * *v / max, 0);
+    const ImU32 fill = ImGui::IsItemHovered() || ImGui::IsItemActive() ? C.fill_hover : C.fill;
+    dl->AddRectFilled(a - ImVec2(0, h / 2), a + ImVec2(track, h / 2), C.edge, h / 2);
+    dl->AddRectFilled(a - ImVec2(0, h / 2), knob + ImVec2(0, h / 2), fill, h / 2);
+    dl->AddCircleFilled(knob, r, fill);
+    const std::string n = std::to_string(*v);
+    const ImVec2 size = measure(n, 14);
+    text(at + ImVec2(room.x - size.x, (room.y - size.y) / 2), n, 14, C.text);
+    return *v != was;
 }
 
 int dropdown(const char* id, ImVec2 at, ImVec2 size, const std::string& now, const std::vector<const char*>& names, int chosen)

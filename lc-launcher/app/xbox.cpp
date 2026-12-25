@@ -9,6 +9,7 @@
 #include <thread>
 #include <vector>
 
+#include "../ini.h"
 #include "child.h"
 #include "pages.h"
 #include "plat.h"
@@ -130,6 +131,15 @@ void set(const fs::path& dir, const std::vector<std::pair<std::string, std::stri
     }
     std::error_code ec;
     fs::rename(tmp, file, ec);
+}
+
+std::string music_gain(const fs::path& dir)
+{
+    const auto now = settings(dir);
+    if (const auto it = now.find("usermusic_gain"); it != now.end() && !it->second.empty()) return it->second;
+    Ini ini;
+    ini.load((dir / "nhl_settings.ini").wstring());
+    return ini.get("game", "usermusic_gain", "12");
 }
 
 void prepare_settings(const fs::path& dir)
