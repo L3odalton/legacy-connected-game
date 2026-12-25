@@ -5,7 +5,8 @@
 //   NHL_CPU_SAMPLE_STACKS=<name;...>  threads (name substrings) to record call
 //                                     stacks for (default "GPU Commands")
 //   NHL_CPU_SAMPLE_LONG=<ms>          keep only the samples of game frames that took at
-//                                     least this long (what a hitch waits for or computes)
+//                                     least this long (what a hitch waits for or computes),
+//                                     and only the threads named in _STACKS
 //
 // A background thread wakes about every millisecond, briefly suspends each
 // other thread of the process, reads its instruction pointer (and for the stack
@@ -237,8 +238,8 @@ void Run(double delay_s, double seconds) {
     if (const uint64_t now_swap = nhl::graphics::VkSwapCount(); long_ms > 0.0 && now_swap != swap) {
       const auto now = std::chrono::steady_clock::now();
       const double frame_ms = std::chrono::duration<double, std::milli>(now - frame_start).count();
-      // More than one swap since the last look: none of them was long.
-      if (whole_frame && frame_ms >= long_ms && now_swap == swap + 1) {
+      // Short frames that ended since the last look, about a millisecond ago, are in it too.
+      if (whole_frame && frame_ms >= long_ms) {
         for (const Pending& p : pending) keep(*p.thread, p.rip, p.stack, p.frames);
         ticks += pending_ticks;
         REXLOG_INFO("[cpu-sample] kept a frame of {:.1f} ms, {} ticks", frame_ms, pending_ticks);
@@ -271,6 +272,7 @@ void Run(double delay_s, double seconds) {
       auto it = handles.find(tid);
       if (it == handles.end()) continue;
       ThreadSamples& t = threads[tid];
+      if (long_ms > 0.0 && !t.want_stacks) continue;
       CONTEXT ctx{};
       ctx.ContextFlags = CONTEXT_CONTROL | CONTEXT_INTEGER;
       uint64_t frames[kMaxFrames] = {};
@@ -285,8 +287,8 @@ void Run(double delay_s, double seconds) {
       }
       ResumeThread(it->second);
       if (!ok) continue;
-      if (!t.stack_hi) {
-        // First sample of this thread: find its committed stack region. Done
+      if (!t.stack_hi || ctx.Rsp < t.stack_lo) {
+        // First sample of this thread, or its stack has grown: find the committed region. Done
         // after resuming; the next sample uses it.
         MEMORY_BASIC_INFORMATION mbi{};
         if (VirtualQuery(reinterpret_cast<void*>(ctx.Rsp), &mbi, sizeof(mbi))) {
