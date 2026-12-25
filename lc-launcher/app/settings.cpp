@@ -48,7 +48,8 @@ const App::Choices kMenuSize = { "gm2", "F1 menu size", "menu_scale", "100", { "
                   { "", "0", "5", "10", "15", "20", "25", "30", "35", "40", "50" }, "%" },
     kDeadRight = { "gp5", "Right stick dead zone", "pad_rs_deadzone", "", { "Default (27%)", "0%", "5%", "10%", "15%", "20%", "25%", "30%", "35%", "40%", "50%" },
                    { "", "0", "5", "10", "15", "20", "25", "30", "35", "40", "50" }, "%" },
-    kVibration = { "gp1", "Vibration", "pad_rumble", "100", { "Off", "25%", "50%", "75%", "100%" }, { "0", "25", "50", "75", "100" }, "%" };
+    kVibration = { "gp1", "Vibration", "pad_rumble", "100", { "Off", "25%", "50%", "75%", "100%" }, { "0", "25", "50", "75", "100" }, "%" },
+    kIcons = { "gp6", "Button icons", "button_icons", "0", { "Automatic", "Xbox", "PlayStation" }, { "0", "1", "2" } };
 // The languages on the disc; the place is the game's number for it.
 const std::vector<const char*> kLanguages = { "English", "Swedish", "German", "Finnish", "French", "Czech", "Russian" };
 }  // namespace
@@ -302,10 +303,11 @@ void App::draw_settings(ImVec2 o, ImVec2 size)
     if (put("open", "Folder", plat::utf8(dir), "Open")) plat::open(dir);
     if (put("repair", "Game files", xbox_game ? "Xbox 360 disc" : european ? "European disc, update 1.01" : "US disc, update 1.01", "Repair", !locked() && !getting)) repair();
     if (xbox_game) {
-        c.open(ImVec2(c.p.x, c.p.y + 24 * S), "Controller", 5 * Cards::kRow * S);
+        c.open(ImVec2(c.p.x, c.p.y + 24 * S), "Controller", 6 * Cards::kRow * S);
         game_choice(c, kDeadLeft, column);
         game_choice(c, kDeadRight, column);
         game_choice(c, kVibration, column);
+        game_choice(c, kIcons, column);
         game_switch(c, "gp2", "Ignore extra controllers", "pad_mute_p2", false, column);
         game_switch(c, "gp3", "Keyboard and mouse in menus", "menu_kbm", true, column);
     }
