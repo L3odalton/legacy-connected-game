@@ -15,6 +15,8 @@
 
 REX_EXTERN(sub_82AF8BF0);  // -> the league calendar: +12 the season on the game's count, +16 today
 REX_EXTERN(sub_82AF9928);  // (calendar, tier) -> the phase of the league's year
+REX_EXTERN(sub_82975100);  // -> a flag of the league that sub_8293F5A8 hands to the check too (its meaning is not read)
+REX_EXTERN(sub_82B63C38);  // (manager, trade, team, sub_82975100() ? 0 : 1, 0) -> what the trade does to the team
 REX_EXTERN(sub_82B57CC0);  // (&settings, club, &today): books the days paid since the last call
 REX_EXTERN(sub_82B5F038);  // (&settings, club, &today) -> the season's payroll
 REX_EXTERN(sub_82B5F478);  // (manager, team) -> the club's money
@@ -59,8 +61,9 @@ Day Now(PPCContext& ctx, uint8_t* base) {
   return d;
 }
 
-// From July 1 (phase 7) to the last day before the season's first game a club may be 10% over the cap. Phase 1 is a
-// new league before its season; phase 2 begins two days before the first game, and online right at the season change.
+// From July 1 (phase 7) to the season's first day a club may be 10% over the cap. Phase 1 is a new league before its
+// season. The first day is the first game's offline; online it is the start of the first schedule period, and in later
+// seasons the season change on October 1, where phase 2 begins too.
 bool Summer(uint8_t* base, const Day& d) {
   return d.phase == 7 || d.phase == 8 || d.phase == 1 || (d.phase == 2 && d.today < REX_LOAD_U32(kSettings + 16));
 }
@@ -201,6 +204,26 @@ void nhl_payroll_club_check(PPCContext& ctx, uint8_t* base) {
   __imp__sub_82B5F9B0(ctx, base);
   g_asker = asker;
   g_team = team;
+}
+
+// sub_82967808(r3 = trade service: +4 the trade with its two teams, +3208 the side that is wrong): the roster limits of
+// a trade, 59 = fine. Online sub_82972BD8 leaves out the club check before it (sub_8293F5A8), when a trade is proposed
+// and when an advance carries it out, so the cap would hold no trade back: 18 is the answer that check gives.
+REX_EXTERN(__imp__sub_82967808);
+extern "C" REX_FUNC(sub_82967808) {
+  const uint32_t caller = uint32_t(ctx.lr), service = ctx.r3.u32, manager = REX_LOAD_U32(kManager);
+  if (nhl_season_k && REX_LOAD_U8(kCapInUse) && manager && caller == 0x82972E18) {
+    const uint32_t rules = (Call(ctx, base, sub_82975100, {}) & 0xFF) ? 0 : 1;
+    for (uint32_t side = 0; side < 2; ++side) {
+      const uint32_t team = uint32_t(int32_t(int8_t(REX_LOAD_U32(service + 4 + 4 * side))));
+      if (Call(ctx, base, sub_82B63C38, {manager, service + 4, team, rules, 0}) != 1) continue;
+      REXLOG_INFO("[payroll] a trade of teams {} and {} is refused: {} over the cap", int8_t(REX_LOAD_U32(service + 4)),
+                  int8_t(REX_LOAD_U32(service + 8)), team);
+      REX_STORE_U32(service + 3208, side);
+      return void(ctx.r3.u64 = 18);
+    }
+  }
+  __imp__sub_82967808(ctx, base);
 }
 
 // sub_829D1BE8(r3 = roster service, r4 = team, r5): Roster Moves closes; 0 = saved, else what is wrong.

@@ -229,7 +229,10 @@ An NHL team over the salary cap by the game's count gets the same refusal outsid
 `sub_82B5F0E0` is a payroll (`sub_82B5F038`) over the cap (71,400,000) + 4,000 while the phase (`sub_82AF9928`) isn't
 4, or over the cap + ~3,000,000 in any phase. The payroll, in dollars, is the NHL team's `contStatus` 0 salaries,
 plus the part over 950,000 of each one-way `contStatus` 0 contract on its AHL affiliate, plus 250,000 (matched to the
-dollar on the rig with a trace of both functions, 2026-12-07). New Jersey (71,550,000) and Anaheim (71,780,000) are over
+dollar on the rig with a trace of both functions, 2026-12-07). The 950,000 is the lowest salary + 375,000
+(`sub_82B4F7E0`); the 250,000 is New Jersey's own charge, `cbaexpenseyear0` in the game's table `stockteamsalaryextras`,
+other clubs have other ones. A league of a season with real limits follows `game/season-year.md`, "Payroll against the
+real limits". New Jersey (71,550,000) and Anaheim (71,780,000) are over
 it in the official template, so their GMs could play no game (the 32-team league's Devils report); in a league the
 minimum-salary repair can push a team at the cap over it too. Fix `cap` (after `players` and `unlisted`, and on every
 template): each NHL team over the cap has every counted salary lowered 1% (never under the minimum), repeatedly, until

@@ -43,7 +43,7 @@ The PS3 port's functions are the ones it changes for the same purpose, matched b
 | `sub_82B1B9D8` | `func_00272BD4` | a league is loaded | sets k |
 | `sub_82BBCAE8` | `func_004A8C00` | salary cap table (floor, cap, lowest, rookie) | the season file's `cap` lines by year |
 | `sub_829CF1D0`, `sub_82B1E368`, `sub_82B1E988`, `sub_82B3BDC8`, `sub_82B445D0`, `sub_82BAD200` | not changed there | a date's year held against the data's (season statistics, a day's events, schedules, a new league's first season) | the date's year - k |
-| `sub_82B5F0E0` | the same rule, not changed there | what is wrong with a club's payroll | see below |
+| `sub_82B5F0E0` and others | not changed there | what is wrong with a club's payroll | see below |
 | `sub_82970DE0`, `sub_829CB6C8`, `sub_82AA6CD0`, `sub_82B906F8` | not changed there | a draft pick in texts, trade lists, trade offers and phone calls | shown year |
 | `sub_82976468`, `sub_829E3328` | not changed there | a player's draft | see below |
 
@@ -53,13 +53,49 @@ The draft age tells them apart (`nhl_season_draft_year`), so nothing stored chan
 
 ## Payroll against the real limits
 
-A club whose check (`sub_82B5F9B0`) finds a problem cannot play a GM Connected game ("Your team has problems with its
-roster"), and each advance lets the CPU redo its roster and lines. With the season file of 2026-27
-(sums of its contracts, not seen in the game) no club is under the $76.9M floor, 7 are over the $104.0M cap and 15 have a
-contract under the $850,000 minimum. The 28 of 32 clubs that failed in the test league of 2026-12-25 came from an older
-roster template (2026-12-11). In a season with a season file the club check leaves out the minimum and the
-floor; the cap still counts. Signing a player still asks for the season's minimum, and the CPU's planning
-(`sub_82B62F70`) still sees the floor. The check starts when a league is loaded, not in the session that made it.
+`online/client/gm-connected/payroll.cpp`, only while `nhl_season_k` is set and the league plays with a cap. The figures are
+the season file's `cap` lines (2026-27: floor 76.9M, cap 104.0M, lowest 850,000), online the league's states 18, 19 and
+15. The record is `0x83A15328`: floor, cap, lowest, rookie, +16 the season's first day, +20 its last, +24 its days.
+
+| Rule | Where |
+| --- | --- |
+| A contract below the season's lowest salary counts as the lowest | online the server's records; at a season change the game (`sub_82B6DF90`) |
+| A one-way contract on the farm counts above the lowest + 375,000 | the game itself (`sub_82B4F7E0`: 1,225,000 in 2026-27) |
+| Summer (phases 7, 8 and 1, and 2 before the first day): a tenth more than the cap | `Ceiling` |
+| The floor and the lowest salary keep no club from playing | `sub_82B5F0E0` |
+| Over the cap: play, but no dearer | below |
+
+**Phases** (`sub_82AF9928`): 1 a new league before its season, 2 the regular season, 3 after the deadline, 4 playoffs, 5
+after them, 6 contracts are renewed (end of June), 7 free agency (July 1), 8 late summer, 9 the league is complete. The
+first day (`sub_82B4F3E8`) is the first game's offline; online the start of the first schedule period, later October 1.
+
+**The check** (`sub_82B5F0E0`: 0 fine, 1 over the cap, 2 under the floor, 3 a salary above a fifth of the cap, 4 one below
+the lowest, 5 two at a fifth, 6 too many players) is asked about a club as it is (`sub_82B5F9B0`) and about a deal
+(`sub_82B62F70`, which lets a 1 pass when the yearly salaries do not rise). A club that fails it cannot play, and the game
+redoes its roster (`sub_82B9AAC0`), already when its general manager opens a roster screen (`sub_831A3360`).
+
+- In a league's first season a club over the cap passes: the rosters are the real clubs' with the players they have on
+  long-term injured reserve. From the second season on the cap counts from the first day, as in the game itself.
+- Trades, signings and call-ups that raise its payroll are refused, the others go through. `g_before` is what the club paid
+  before its general manager began to move players, so a man sent down makes room for one who earns no more, and Roster
+  Moves refuses to close (`sub_829D1BE8`, message 38) with a dearer roster.
+- Online the game leaves the cap out of every trade (`sub_82972BD8` skips `sub_8293F5A8`). The hook on `sub_82967808` asks
+  for it there, when a trade is proposed and again when an advance carries it out.
+- Emergency: with fewer than 18 healthy skaters or 2 healthy goalies because of injuries, a man at up to the lowest salary +
+  100,000 may still come up. The CPU fills a roster on an advance (`sub_83172068`).
+- The money the game fills a roster with (`sub_82B639C8`) is what such a club pays now. With the plain cap the Rangers
+  (118.1M) had 19 of their best players sent to the farm when Roster Moves opened.
+- `sub_82B992F8` scales all contracts of a club that fails the check until they fit between floor and cap, on an advance and
+  where the CPU "fixes" the clubs of a new league. It does not here.
+- After a season change the cap and the floor are the season file's; the game lifts them to its dearest clubs.
+
+**Offline** (Season, Be a GM) the same functions decide. Only the contracts below the lowest salary keep their salary until
+the first season change; the check does not mind them. CPU clubs sign up to the cap itself, not the summer's.
+
+**Not the real rule**: the game cannot tell who started over the cap, so in a league's first weeks a club may use the tenth
+and keep it that season; from July 1 to the season change it holds the ended season's cap (the new one is not in yet).
+
+The log has a line per club whenever its figures change: `[payroll] club 19: 23 players, payroll 111930000, ... -> 0`.
 
 ## Checks
 
