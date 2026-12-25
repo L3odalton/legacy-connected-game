@@ -105,7 +105,8 @@ class NhlEnhancementsDialog : public rex::ui::ImGuiDialog {
                         std::function<int()> display_mode = {},
                         std::function<void(int, int)> set_window_size = {},
                         ITunableStore* tunables = nullptr,
-                        std::function<void()> dev_scan_stick_list = {});
+                        std::function<void()> dev_scan_stick_list = {},
+                        std::function<void(int)> rumble = {});
   ~NhlEnhancementsDialog();
 
  protected:
@@ -144,7 +145,7 @@ class NhlEnhancementsDialog : public rex::ui::ImGuiDialog {
   bool DrawInvitePicker(ImGuiIO& io, const PadState& pad);
   void DrawGamePopupList(ImGuiIO& io, const std::vector<nhl::online::InviteFriend>& friends,
                          bool loaded, int selected, int first);
-  // Without RinkSide's services (nhl_quick_menu.inc): the menu with Friends and Settings, the invite
+  // Without RinkSide's services (nhl_quick_menu.inc): the menu with Friends and the settings' tabs, the invite
   // card and the friend picker, instead of the pages and prompts above.
   static bool PlainMenu();
   quick::Canvas QuickCanvas(ImGuiIO& io);
@@ -196,6 +197,9 @@ class NhlEnhancementsDialog : public rex::ui::ImGuiDialog {
   std::function<void(int, int)> set_window_size_;
   ITunableStore* tunables_ = nullptr;
   std::function<void()> dev_scan_stick_list_;
+  // Vibrates the controller in use at a percent of full strength (0 stops it), and when to stop it.
+  std::function<void(int)> rumble_;
+  double rumble_until_ = 0;
 
   // "Developer Tools" section (RE diagnostics over the live guest).
   void DrawDevTools();

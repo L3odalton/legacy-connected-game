@@ -247,7 +247,7 @@ Used from: `NhllegacyApp::OnPreSetup` (reads at launch), the overlay (writes on 
 | `hud_details` | bool | live | Counter > Frame details | With the FPS: adds slowest ms and the game's own fps/draws. |
 | `hud_low` | bool, default off | live | Counter > 1% low | With the FPS: the frame rate of the slowest hundredth of the frames of the last ten seconds (their mean frame time), once a second. |
 | `hud_graph` | bool, default off | live | Counter > Frame time graph | With the FPS: the last three seconds, a column for each 60th of one (the longest frame in it), from 0 to three times the target frame time, which is the line (`frame_pacing::TargetFps`: the cap or the display's rate). |
-| `goal_cards` | bool, default on | live | Goal cards | The card over a player who scores in EASHL (`ShowGoalCards`); this screen only. |
+| `goal_cards` | bool, default on | live | Goal cards | The card over a player who scores in EASHL (`ShowGoalCards`); this screen only. Our build (no RinkSide account) has no goal cards, whatever this says. |
 | `menu_theme` | `light` (default) / `dark` / `system` | live | Header theme picker | `enum MenuTheme`. `system` reads Windows' app theme (re-checked every 5 s). |
 | `fullscreen_menu` | bool, default off | live | Graphics > Menu > Full-screen menu | Also selects full-screen settings on supported screens. Independent of F11 and display mode. |
 | `menu_scale` | 60..160, default 100 | live | Menu size (80/90/100/110/125) | |
@@ -775,6 +775,29 @@ Constructor arguments (all wired in `NhllegacyApp::OnCreateDialogs`, `shared/app
 While the menu is open the game keeps running but ignores the pad (`g_block_guest_input`).
 
 ### 5.3 Pages (tabs)
+
+#### Without a RinkSide account (`nhl_quick_menu.inc`, `quick_menu_view.h`)
+
+This is the menu players of this build see (`PlainMenu()`: no `NHL_ACCOUNT_TOKEN` and `NHL_MATCH_SERVER`). Everything
+below this subsection is RinkSide's menu. Tabs, changed with LB/RB, Page Up/Down or a click; the menu opens on the one
+used last (the first time Display), and on Friends while an invite waits:
+
+| Tab | Rows |
+|---|---|
+| Friends | invites, who is online |
+| Display | Display, Window size (windowed), Monitor (more than one), Resolution (360p to 4K), Scaling filter, Sharpness (not Bilinear), Frame rate, V-Sync, F1 menu size |
+| Graphics | Preset (Very Low asks first), Anti-aliasing, 2x MSAA (720p and below), Texture filtering, Soft shadows, Player models, Player ambient occlusion, Player self shadows, Crowd, Post effects, Ice reflections, Glass reflections, Shadows, Coaches, Camera flashes, Particles, Four officials |
+| Overlay | FPS, Ping, Frame details, 1% low, Frame time graph (those three dimmed without FPS), Position, Background box |
+| Sound | the volumes (`shared/media/volumes.h`) |
+| Controller | Vibration, Left and Right stick dead zone, Button icons, Ignore extra controllers, Keyboard and mouse in menus |
+
+Labels, value lists and defaults are the launcher's; the lists both menus of the game use are in `menu_choices.h`. A value
+written by hand that is in no list is shown as it is and kept until the row is changed. A row whose saved value waits for
+the next start shows "Restart" (compared with the values at start, `CaptureRestartValues`). Dead zones, vibration and
+ignoring extra controllers act at once (`nhl::pad_tuning::Reload`); changing the vibration sends a short sample to the
+controller last used. This build has no goal cards, post-match level card or secret reveal: `NhlScorerBanner::OnDraw`
+draws nothing without an account, so `scorer_banner_test.ps1` (unless `-CardOff`) and `card_backgrounds_sheet.ps1` find no
+card in it.
 
 `enum Page { kPageGraphics = 0, kPageFriends = 1, kPageProfile = 2, kPageVoice = 3, kPageDeveloper = 4, kPageMatch = 5 }`;
 `tab_` holds a page id, not a position. Shown pages: Graphics, Friends, Profile, Voice always;

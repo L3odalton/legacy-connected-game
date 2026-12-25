@@ -173,6 +173,9 @@ NhlScorerBanner::NhlScorerBanner(rex::ui::ImGuiDrawer* drawer) : rex::ui::ImGuiD
 }
 
 void NhlScorerBanner::OnDraw(ImGuiIO& io) {
+  // Goal cards, the level card and the secret reveal are RinkSide's: without an account none is shown,
+  // whatever the settings file says.
+  if (!nhl::account::Available()) return;
   DrawLevelCard(io);  // the post-match level card (online/client/profile/level_card.h), over the game's own progress screen
   DrawSecretReveal(io);
   if (BackgroundSheetEnabled()) DrawBackgroundSheet(ImGui::GetForegroundDrawList(), ImGui::GetBackgroundDrawList(), drawer_, io.DisplaySize, ImGui::GetTime());

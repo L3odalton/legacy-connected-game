@@ -209,7 +209,8 @@ bool Enabled() {
   static const bool on = [] {
     const char* v = std::getenv("NHL_LEVEL_CARD");
     StartTest();
-    return !(v && *v == '0');
+    // No account, no card: it is not drawn then (NhlScorerBanner), so it must not take the A button either.
+    return !(v && *v == '0') && nhl::account::Available();
   }();
   return on;
 }

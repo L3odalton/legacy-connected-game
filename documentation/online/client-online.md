@@ -314,8 +314,8 @@ shared with Windows. See [Mac testing](../macos.md#friends-and-invitations).
     played has been left, no menu, picker or text field is open. One after another; one put off waits in the menu.
   - Menu: F1, Guide, or View held and Menu pressed (`shared/input/view_menu.h`: the game never sees half of the pair). In an online match the pad
     has to hold them 0.5 s. A match against the CPU pauses: the game is told of the menu as the Xbox told it of the Guide
-    (`NotifySystemUi`, XN_SYS_UI), opens its pause menu and stays there. Friends (invites, who is online) and Settings (what acts at once; the rest is the launcher's).
-    Accept is offered only where leaving is safe (`AcceptAllowed()`: not on a loading screen).
+    (`NotifySystemUi`, XN_SYS_UI), opens its pause menu and stays there. Tabs: Friends (invites, who is online) and the settings
+    ([renderer.md](../renderer.md) 5.3, "Without a RinkSide account"). Accept is offered only where leaving is safe (`AcceptAllowed()`: not on a loading screen).
   - Text 28 px at 1080 lines, times the height, times `menu_scale`. Pictures of all of it: `tools/e2e/invite_ui_test.ps1`.
 - Used by: the overlay (`src/overlay*`, F1), `shared/input/input_block.cpp`, `online/client/social/chat_hooks.cpp`, spectating.
 

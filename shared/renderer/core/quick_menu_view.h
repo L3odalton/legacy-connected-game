@@ -170,8 +170,9 @@ struct Row {
   int level = 0, max = 10;        // kLevel
   ImU32 value_ink = color::kDim;
   ImU32 dot = 0;                  // kPerson: the dot before the name, 0 none
-  bool dim = false;               // kPerson: not to be chosen for anything
-  bool Focusable() const { return type == kPerson || type == kChoice || type == kLevel; }
+  bool dim = false;               // kPerson: not to be chosen for anything; kChoice: not to be changed now
+  bool restart = false;           // changed, and acts at the next start
+  bool Focusable() const { return type == kPerson || (type == kChoice && !dim) || type == kLevel; }
 };
 
 struct Panel {
@@ -181,8 +182,9 @@ struct Panel {
   int badge = 0;                   // a count on the first tab
   std::vector<Row> rows;
   std::vector<Legend> legends;
-  bool ask_quit = false;
-  int quit_choice = 1;             // 0 Quit, 1 Cancel
+  std::string question;            // asked over the panel until answered ("": none)
+  const char* yes = "";            // the button that does it; the other is Cancel
+  int choice = 1;                  // 0 yes, 1 Cancel
   float width = 1100, height = 900;
 };
 
@@ -193,7 +195,7 @@ struct PanelState {
 struct Hit {
   int tab = -1, over = -1, row = -1;  // over: the row the moving pointer is on; row: the one clicked
   int dir = 0;                        // the click's side of a setting: -1 the left chevron, 1 the rest
-  int quit = -1;                      // the button of the question
+  int answer = -1;                    // the button of the question
   Action action = kNone;
 };
 
@@ -203,9 +205,30 @@ inline void DrawChevron(const Canvas& c, float x, float y, int dir, ImU32 ink) {
   c.d->AddPolyline(points, 3, ink, 0, std::max(2.0f, c.q * 3));
 }
 
+// `text` in lines no wider than `width`.
+inline std::vector<std::string> Wrap(const Canvas& c, const std::string& text, float size, float width) {
+  std::vector<std::string> lines{""};
+  for (size_t at = 0; at < text.size();) {
+    size_t end = text.find(' ', at);
+    if (end == std::string::npos) end = text.size();
+    const std::string word = text.substr(at, end - at);
+    std::string joined = lines.back().empty() ? word : lines.back() + " " + word;
+    if (!lines.back().empty() && c.Width(joined, size) > width) lines.push_back(word);
+    else lines.back() = std::move(joined);
+    at = end + 1;
+  }
+  return lines;
+}
+
+inline void DrawRestartMark(const Canvas& c, float x, float y) {
+  const float w = c.Width("Restart", 20, true) + c.U(20), h = c.U(30);
+  c.Box(x, y - h / 2, w, h, color::kLine, 6);
+  c.Text(x + c.U(10), y, 20, color::kHeading, "Restart", true);
+}
+
 inline Hit DrawPanel(const Canvas& c, const Panel& p, PanelState& state, int focus, float dt) {
   Hit hit;
-  const bool live = !p.ask_quit;  // under the question nothing else is clicked
+  const bool live = p.question.empty();  // under the question nothing else is clicked
   c.d->AddRectFilled({0, 0}, c.screen, color::kShade);
   const float head = c.U(88), foot = c.U(84), pad = c.U(36), row_h = c.U(60), section_h = c.U(62);
   const float w = std::min(c.U(p.width), c.screen.x - c.U(64));
@@ -225,6 +248,19 @@ inline Hit DrawPanel(const Canvas& c, const Panel& p, PanelState& state, int foc
     c.Text(x + pad, head_y, kTitle, color::kText, p.title, true, w - pad * 2);
   } else {
     float tx = x + pad;
+    // The tabs sit closer, then get smaller, until they fit beside the shoulder buttons.
+    const auto button_w = [&](const char* key) {
+      return c.keyboard ? std::max(c.U(40), c.Width(key, 22, true) + c.U(22)) : c.U(54);
+    };
+    float size = 30, space = 40;
+    const auto needed = [&] {
+      float sum = button_w("PgUp") + button_w("PgDn") + c.U(24) * 2 + c.U(20);
+      for (size_t i = 0; i < p.tabs.size(); ++i)
+        sum += c.Width(p.tabs[i], size, true) + c.U(space + 4) + (i == 0 && p.badge > 0 ? c.U(46) : 0);
+      return sum;
+    };
+    while (needed() > w - pad * 2 && space > 20) space -= 4;
+    while (needed() > w - pad * 2 && size > 22) size -= 1;
     const auto shoulder = [&](const char* icon, const char* key, Action action) {
       const float bw = DrawButton(c, tx, head_y, icon, key);
       if (live && c.Clicked(tx, y, bw, head)) hit.action = action;
@@ -233,18 +269,19 @@ inline Hit DrawPanel(const Canvas& c, const Panel& p, PanelState& state, int foc
     shoulder("lb", "PgUp", kPageLeft);
     for (int i = 0; i < int(p.tabs.size()); ++i) {
       const bool on = i == p.tab;
-      const float text = c.Width(p.tabs[i], 30, true);
+      const float text = c.Width(p.tabs[i], size, true);
       const bool badge = i == 0 && p.badge > 0;
-      const float tw = text + (badge ? c.U(46) : 0) + c.U(40);
+      const float tw = text + (badge ? c.U(46) : 0) + c.U(space);
+      const float left = c.U(space / 2);
       if (live && c.Clicked(tx, y, tw, head)) hit.tab = i;
-      c.Text(tx + c.U(20), head_y, 30, on || c.Over(tx, y, tw, head) ? color::kText : color::kFaint, p.tabs[i], true);
+      c.Text(tx + left, head_y, size, on || c.Over(tx, y, tw, head) ? color::kText : color::kFaint, p.tabs[i], true);
       if (badge) {
-        const ImVec2 at(tx + c.U(20) + text + c.U(28), head_y);
+        const ImVec2 at(tx + left + text + c.U(28), head_y);
         c.d->AddCircleFilled(at, c.U(16), color::kFocus, 28);
         const std::string n = std::to_string(p.badge);
         c.Text(at.x - c.Width(n, 20, true) / 2, at.y, 20, color::kText, n, true);
       }
-      if (on) c.Box(tx + c.U(14), y + head - c.U(5), tw - c.U(28), c.U(5), color::kAccent);
+      if (on) c.Box(tx + left - c.U(6), y + head - c.U(5), tw - c.U(space) + c.U(12), c.U(5), color::kAccent);
       tx += tw + c.U(4);
     }
     tx += c.U(20);
@@ -308,7 +345,9 @@ inline Hit DrawPanel(const Canvas& c, const Panel& p, PanelState& state, int foc
           c.Text(tx, mid, kText, r.dim && !on ? color::kFaint : color::kText, r.label, true,
                  limit - std::min(vw, limit * 0.62f) - c.U(24));
         } else {
-          c.Text(x + pad, mid, kText, color::kText, r.label, false, control_x - x - pad - c.U(16));
+          const float room = control_x - x - pad - c.U(16);
+          c.Text(x + pad, mid, kText, r.dim ? color::kFaint : color::kText, r.label, false, room);
+          if (r.restart) DrawRestartMark(c, x + pad + std::min(c.Width(r.label, kText), room - c.U(120)) + c.U(18), mid);
           if (r.type == Row::kLevel) {
             const std::string n = std::to_string(r.level);
             const float bar = control - c.U(120), step = bar / float(r.max);
@@ -318,7 +357,7 @@ inline Hit DrawPanel(const Canvas& c, const Panel& p, PanelState& state, int foc
             c.Text(right - c.U(30), mid, kText, color::kText, n, true, 0, true);
           } else {
             c.Text(control_x + (control - std::min(c.Width(r.value, kText, on), control - c.U(80))) / 2, mid, kText,
-                   on ? color::kText : color::kDim, r.value, on, control - c.U(80));
+                   on ? color::kText : r.dim ? color::kFaint : color::kDim, r.value, on, control - c.U(80));
           }
           if (on) {
             DrawChevron(c, control_x + c.U(12), mid, -1, color::kText);
@@ -346,22 +385,25 @@ inline Hit DrawPanel(const Canvas& c, const Panel& p, PanelState& state, int foc
   if (const Action a = DrawLegends(quiet, x + pad, foot_y, p.legends); a != kNone) hit.action = a;
   c.d->AddRect({x, y}, {x + w, y + full}, color::kLine, c.U(10), 0, std::max(1.0f, c.q));
 
-  if (p.ask_quit) {
+  if (!p.question.empty()) {
     c.d->AddRectFilled({x, y}, {x + w, y + full}, color::kShade, c.U(10));
-    const float bw = std::min(c.U(620), w - c.U(40)), bh = c.U(220);
+    const float bw = std::min(c.U(620), w - c.U(40));
+    const std::vector<std::string> lines = Wrap(c, p.question, kText, bw - c.U(72));
+    const float line = c.U(40), bh = c.U(180) + line * float(lines.size());
     const float bx = std::round((c.screen.x - bw) / 2), by = std::round((c.screen.y - bh) / 2);
     c.Box(bx, by, bw, bh, color::kCard, 10);
     c.d->AddRect({bx, by}, {bx + bw, by + bh}, color::kLine, c.U(10), 0, std::max(1.0f, c.q));
-    c.Text(bx + (bw - c.Width("Quit game?", kTitle, true)) / 2, by + c.U(60), kTitle, color::kText, "Quit game?", true);
-    static const char* const kNames[] = {"Quit", "Cancel"};
+    for (size_t i = 0; i < lines.size(); ++i)
+      c.Text(bx + (bw - c.Width(lines[i], kText)) / 2, by + c.U(52) + line * float(i), kText, color::kText, lines[i]);
+    const char* const names[] = {p.yes, "Cancel"};
     const float cw = (bw - c.U(36) * 2 - c.U(20)) / 2, ch = c.U(68), cy = by + bh - ch - c.U(32);
     for (int i = 0; i < 2; ++i) {
       const float cx = bx + c.U(36) + float(i) * (cw + c.U(20));
-      const bool on = p.quit_choice == i;
+      const bool on = p.choice == i;
       c.Box(cx, cy, cw, ch, on ? color::kFocus : color::kLine, 6);
       if (on) c.d->AddRect({cx, cy}, {cx + cw, cy + ch}, color::kText, c.U(6), 0, std::max(1.5f, c.q * 2.5f));
-      c.Text(cx + (cw - c.Width(kNames[i], kText, true)) / 2, cy + ch / 2, kText, color::kText, kNames[i], true);
-      if (c.Clicked(cx, cy, cw, ch)) hit.quit = i;
+      c.Text(cx + (cw - c.Width(names[i], kText, true)) / 2, cy + ch / 2, kText, color::kText, names[i], true);
+      if (c.Clicked(cx, cy, cw, ch)) hit.answer = i;
     }
   }
   return hit;

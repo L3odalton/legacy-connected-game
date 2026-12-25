@@ -817,6 +817,9 @@ class NhllegacyApp : public rex::ReXApp {
         }
         pad.connected = true;
         pad.buttons |= static_cast<uint16_t>(state.gamepad.buttons);
+        // The controller in use: the last one a button or stick was touched on.
+        if (state.gamepad.buttons || std::abs(int(state.gamepad.thumb_lx)) + std::abs(int(state.gamepad.thumb_ly)) > 12000)
+          menu_pad_user_ = user;
         // Left stick from whichever connected pad is deflected most, so any
         // controller drives the menu.
         const float lx = static_cast<float>(state.gamepad.thumb_lx) / 32767.0f;
@@ -829,6 +832,20 @@ class NhllegacyApp : public rex::ReXApp {
         }
       }
       return pad;
+    };
+    // The F1 menu's vibration sample, to the controller in use only.
+    auto rumble = [this](int percent) {
+      auto* input = static_cast<rex::input::InputSystem*>(runtime()->input_system());
+      if (!input) return;
+      const uint32_t user = menu_pad_user_;
+      rex::input::X_INPUT_STATE state{};
+      uint32_t scripted = 0;  // a test's pad 0 stands for no real controller
+      const bool test = user == 0 && nhl::dev_pad::GetState(0, &state, &scripted);
+      REXLOG_INFO("[pad] rumble sample: pad {}, {}%{}", user, percent, test ? " (scripted pad, not sent)" : "");
+      if (test) return;
+      rex::input::X_INPUT_VIBRATION motors{};
+      motors.left_motor_speed = motors.right_motor_speed = uint16_t(65535 * percent / 100);
+      input->SetState(user, &motors);
     };
     auto perf = []() -> nhl::ui::PerfSnapshot {
       const nhl::graphics::NhlVkPerfSnapshot s = nhl::graphics::ReadVkPerf();
@@ -955,7 +972,7 @@ class NhllegacyApp : public rex::ReXApp {
         drawer, std::move(poll_pad), std::move(perf), std::move(on_exit),
         std::move(set_display_mode), std::move(display_mode), std::move(set_window_size),
         tunable_store_.get(),
-        std::move(dev_scan_stick_list));
+        std::move(dev_scan_stick_list), std::move(rumble));
     REXLOG_INFO("[nhl-vk] enhancements overlay ready (Guide/PS button or F1 to toggle)");
   }
 #endif
@@ -1394,6 +1411,7 @@ class NhllegacyApp : public rex::ReXApp {
   // In-game enhancements overlay (created in OnCreateDialogs under NHL_VK_BACKEND,
   // destroyed in OnShutdown before the SDK tears down the ImGui drawer).
   std::unique_ptr<nhl::ui::NhlEnhancementsDialog> enh_overlay_;
+  uint32_t menu_pad_user_ = 0;  // the controller last used, for the F1 menu's vibration sample
   // nhl::DisplayMode now (the overlay's Display combo, F11).
   std::atomic<int> display_mode_{0};
 

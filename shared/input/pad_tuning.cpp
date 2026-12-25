@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstdlib>
 #include <string>
@@ -22,7 +23,6 @@ enum Curve { kLinear = 0, kSnappy = 1, kExponential = 2, kSCurve = 3 };
 struct Stick {
   float sens = 1.0f, anti = 0.0f, outer = 1.0f;
   int curve = kLinear;
-  int dead = -1;  // percent, -1 the game's own
   // Of the stick model (TuneStick); the dead zone is applied on its own (SetDeadZone).
   bool Identity() const { return sens == 1.0f && anti == 0.0f && outer == 1.0f && curve == kLinear; }
 };
@@ -45,10 +45,21 @@ struct Config {
   Stick left, right;
   std::array<int, kInputs> remap{};  // input -> output index
   bool remapped = false;
-  int rumble = 100;
-  bool mute_p2 = false;
   bool log = false;
 };
+
+// What the F1 menu changes while the game runs (Reload); dead zones in percent, -1 the game's own.
+std::atomic<int> g_dead_left{-1}, g_dead_right{-1}, g_rumble{100};
+std::atomic<bool> g_mute_p2{false};
+
+void LoadLive() {
+  g_dead_left = nhl::LoadInt("pad_ls_deadzone", -1, 0, 50);
+  g_dead_right = nhl::LoadInt("pad_rs_deadzone", -1, 0, 50);
+  g_rumble = nhl::LoadInt("pad_rumble", 100, 0, 100);
+  g_mute_p2 = nhl::LoadBool("pad_mute_p2", false);
+}
+
+std::string DeadName(int percent) { return percent < 0 ? std::string("the game's") : std::to_string(percent) + "%"; }
 
 Stick LoadStick(const char* prefix) {
   const std::string p = prefix;
@@ -57,7 +68,6 @@ Stick LoadStick(const char* prefix) {
   s.anti = nhl::LoadInt(p + "_antidz", 0, 0, 35) / 100.0f;
   s.outer = nhl::LoadInt(p + "_outer", 100, 70, 100) / 100.0f;
   s.curve = nhl::LoadInt(p + "_curve", kLinear, kLinear, kSCurve);
-  s.dead = nhl::LoadInt(p + "_deadzone", -1, 0, 50);
   return s;
 }
 
@@ -84,24 +94,21 @@ const Config& C() {
       pos = comma + 1;
     }
     for (int i = 0; i < kInputs; ++i) c.remapped |= c.remap[i] != i;
-    c.rumble = nhl::LoadInt("pad_rumble", 100, 0, 100);
-    c.mute_p2 = nhl::LoadBool("pad_mute_p2", false);
+    LoadLive();
     const char* v = std::getenv("NHL_PAD_TUNING_LOG");
     c.log = v && *v == '1';
-    if (!c.left.Identity() || !c.right.Identity() || c.remapped || c.rumble != 100 || c.mute_p2) {
+    if (!c.left.Identity() || !c.right.Identity() || c.remapped || g_rumble != 100 || g_mute_p2) {
       std::string map;
       for (int i = 0; i < kInputs; ++i)
         if (c.remap[i] != i) map += std::string(map.empty() ? "" : " ") + kNames[i] + "->" + kNames[c.remap[i]];
       REXLOG_INFO("[pad] advanced controller settings: left {:.2f}x/{:.0f}%/{:.0f}%/curve {}, right "
                   "{:.2f}x/{:.0f}%/{:.0f}%/curve {}, remap [{}], rumble {}%, extra pads {}",
                   c.left.sens, c.left.anti * 100, c.left.outer * 100, c.left.curve, c.right.sens,
-                  c.right.anti * 100, c.right.outer * 100, c.right.curve, map, c.rumble,
-                  c.mute_p2 ? "ignored" : "kept");
+                  c.right.anti * 100, c.right.outer * 100, c.right.curve, map, g_rumble.load(),
+                  g_mute_p2 ? "ignored" : "kept");
     }
-    if (c.left.dead >= 0 || c.right.dead >= 0) {
-      const auto name = [](int percent) { return percent < 0 ? std::string("the game's") : std::to_string(percent) + "%"; };
-      REXLOG_INFO("[pad] dead zone: left {}, right {}", name(c.left.dead), name(c.right.dead));
-    }
+    if (g_dead_left >= 0 || g_dead_right >= 0)
+      REXLOG_INFO("[pad] dead zone: left {}, right {}", DeadName(g_dead_left), DeadName(g_dead_right));
     return c;
   }();
   return c;
@@ -161,7 +168,8 @@ void SetDeadZone(int percent, float g, int16_t& x, int16_t& y) {
 void Apply(uint32_t user_index, X_INPUT_STATE* state) {
   const Config& c = C();
   if (user_index != 0 || !state) return;
-  if (c.left.Identity() && c.right.Identity() && c.left.dead < 0 && c.right.dead < 0 && !c.remapped) return;
+  const int dead_left = g_dead_left, dead_right = g_dead_right;
+  if (c.left.Identity() && c.right.Identity() && dead_left < 0 && dead_right < 0 && !c.remapped) return;
   X_INPUT_GAMEPAD& pad = state->gamepad;
   const uint16_t buttons = pad.buttons;
   const uint8_t lt = pad.left_trigger, rt = pad.right_trigger;
@@ -169,8 +177,8 @@ void Apply(uint32_t user_index, X_INPUT_STATE* state) {
   const int16_t raw[4] = {lx, ly, rx, ry};
   if (!c.left.Identity()) TuneStick(c.left, lx, ly);
   if (!c.right.Identity()) TuneStick(c.right, rx, ry);
-  SetDeadZone(c.left.dead, kGameDeadLeft, lx, ly);
-  SetDeadZone(c.right.dead, kGameDeadRight, rx, ry);
+  SetDeadZone(dead_left, kGameDeadLeft, lx, ly);
+  SetDeadZone(dead_right, kGameDeadRight, rx, ry);
   uint16_t out_buttons = buttons;
   uint8_t out_lt = lt, out_rt = rt;
   if (c.remapped) {
@@ -208,13 +216,27 @@ void Apply(uint32_t user_index, X_INPUT_STATE* state) {
   }
 }
 
-bool IgnoreExtraPads() { return C().mute_p2; }
+void Reload() {
+  C();
+  LoadLive();
+  REXLOG_INFO("[pad] settings now: dead zone left {}, right {}, rumble {}%, extra pads {}", DeadName(g_dead_left),
+              DeadName(g_dead_right), g_rumble.load(), g_mute_p2 ? "ignored" : "kept");
+}
 
-bool RumbleChanged() { return C().rumble != 100; }
+bool IgnoreExtraPads() {
+  C();
+  return g_mute_p2;
+}
+
+bool RumbleChanged() {
+  C();
+  return g_rumble != 100;
+}
 
 X_INPUT_VIBRATION Rumble(const X_INPUT_VIBRATION& in) {
   X_INPUT_VIBRATION out = in;
-  const int pct = C().rumble;
+  C();
+  const int pct = g_rumble;
   if (pct == 100) return out;
   out.left_motor_speed = uint16_t(uint32_t(uint16_t(in.left_motor_speed)) * pct / 100);
   out.right_motor_speed = uint16_t(uint32_t(uint16_t(in.right_motor_speed)) * pct / 100);

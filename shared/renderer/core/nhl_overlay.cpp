@@ -20,6 +20,7 @@
 #include "shared/frontend/branding.h"
 #include "online/client/social/chat.h"
 #include "shared/frontend/modern_teams.h"
+#include "shared/input/pad_tuning.h"
 #include "shared/input/ps_buttons.h"
 #include <map>
 #include <mutex>
@@ -43,6 +44,7 @@
 #include "online/client/ui/nhl_scorer_backgrounds.h"
 #include "online/client/ui/nhl_level_badge.h"
 #include "online/client/ui/nhl_scorer_banner.h"
+#include "shared/renderer/core/menu_choices.h"
 #include "shared/renderer/core/nhl_settings.h"
 #include "shared/renderer/core/rinkside_style.h"
 #include "online/client/profile/account.h"
@@ -322,6 +324,24 @@ void PersonEnd(float top_before) {
 // How wide a pill button is (rinkside::Button, not Primary) for this label.
 float PillWidth(const char* label) { return rinkside::ButtonWidth(label); }
 constexpr int kInviteRows = 7;  // invite list rows on screen; it scrolls past that
+
+// A graphics preset picked in either F1 menu: saved, and set where it acts at once.
+void ApplyGraphicsPreset(const nhl::GraphicsPresetValues& v) {
+  nhl::SaveGraphicsPreset(v);
+  REXCVAR_SET(anisotropic_override, v.anisotropic);
+  REXCVAR_SET(shadow_softness, v.shadow_softness);
+  REXCVAR_SET(scene_resolution_percent, v.scene_resolution);
+  REXCVAR_SET(skip_unread_resolves, v.scene_resolution < 100);
+  REXCVAR_SET(skip_guest_fxaa, !v.scene_aa);
+  REXCVAR_SET(scene_msaa, v.scene_msaa);
+  nhl::player_models::Set(nhl::player_models::kModels, v.player_models);
+  nhl::player_models::Set(nhl::player_models::kAmbientOcclusion, v.player_ssao);
+  nhl::player_models::Set(nhl::player_models::kSelfShadows, v.player_self_shadows);
+  nhl::perf::SetCrowdMode(v.crowd);
+  nhl::perf::SetHidden((nhl::perf::GetHidden() & nhl::perf::kHideExtraOfficials) | v.perf_hide);
+}
+
+void CaptureRestartValues();  // nhl_quick_menu.inc
 }  // namespace
 
 NhlEnhancementsDialog::NhlEnhancementsDialog(rex::ui::ImGuiDrawer* drawer,
@@ -332,7 +352,8 @@ NhlEnhancementsDialog::NhlEnhancementsDialog(rex::ui::ImGuiDrawer* drawer,
                                              std::function<int()> display_mode,
                                              std::function<void(int, int)> set_window_size,
                                              ITunableStore* tunables,
-                                             std::function<void()> dev_scan_stick_list)
+                                             std::function<void()> dev_scan_stick_list,
+                                             std::function<void(int)> rumble)
     : rex::ui::ImGuiDialog(drawer),
       poll_pad_(std::move(poll_pad)),
       perf_(std::move(perf)),
@@ -341,7 +362,9 @@ NhlEnhancementsDialog::NhlEnhancementsDialog(rex::ui::ImGuiDrawer* drawer,
       display_mode_(std::move(display_mode)),
       set_window_size_(std::move(set_window_size)),
       tunables_(tunables),
-      dev_scan_stick_list_(std::move(dev_scan_stick_list)) {
+      dev_scan_stick_list_(std::move(dev_scan_stick_list)),
+      rumble_(std::move(rumble)) {
+  CaptureRestartValues();
   // Keyboard fallback toggle. Backed by a "Keybinds" cvar so it is rebindable
   // and appears in the SDK settings overlay (F4). The base ReXApp::OnKeyDown
   // dispatches registered binds via ProcessKeyEvent.
@@ -794,6 +817,10 @@ void NhlEnhancementsDialog::OnDraw(ImGuiIO& io) {
   // The theme for everything drawn in RinkSide's look (the chat box too), open or not.
   ApplyTheme();
   if (show_fps_ || show_ping_) DrawFpsCounter(io);
+  if (rumble_until_ > 0 && ImGui::GetTime() >= rumble_until_) {  // the vibration setting's short sample
+    rumble_until_ = 0;
+    rumble_(0);
+  }
   // Poll the pad and toggle on the Guide/PS button's rising edge — this works
   // while hidden, so the button both opens AND closes the overlay.
   PadState pad;
@@ -1342,7 +1369,7 @@ void NhlEnhancementsDialog::DrawCounterSettings() {
            ToggleWidth());
   if (rinkside::Toggle("##hud_ping", &show_ping_)) nhl::SaveShowPing(show_ping_);
   RowEnd();
-  static const char* const kCorners[] = {"Top left", "Top right", "Bottom left", "Bottom right"};
+  using nhl::menu_choices::kCorners;
   RowBegin("Position", "The corner of the screen it sits in.", U(300));
   if (rinkside::Combo("##hud_corner", &hud_corner_, kCorners, IM_ARRAYSIZE(kCorners))) {
     nhl::SaveHudCorner(hud_corner_);
@@ -1477,8 +1504,7 @@ bool NhlEnhancementsDialog::DrawVeryLowQuestion() {
                                                ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings);
   ImGui::PopStyleVar(2);
   if (!open) return false;
-  ImGui::TextWrapped("Very Low lowers the 3D resolution and edge smoothing, turns off reflections and particles, and shows "
-                     "simpler players in close-ups.");
+  ImGui::TextWrapped("%s", nhl::menu_choices::kVeryLowQuestion);
   ImGui::Dummy(ImVec2(0, U(8)));
   const bool yes = rinkside::Button("Use Very Low", rinkside::Kind::Solid);
   ImGui::SameLine();
@@ -1551,19 +1577,7 @@ void NhlEnhancementsDialog::DrawGraphicsTab() {
     }
     if (apply) {
       preset = picked;
-      const nhl::GraphicsPresetValues& v = nhl::kGraphicsPresets[preset];
-      nhl::SaveGraphicsPreset(v);
-      REXCVAR_SET(anisotropic_override, v.anisotropic);
-      REXCVAR_SET(shadow_softness, v.shadow_softness);
-      REXCVAR_SET(scene_resolution_percent, v.scene_resolution);
-      REXCVAR_SET(skip_unread_resolves, v.scene_resolution < 100);
-      REXCVAR_SET(skip_guest_fxaa, !v.scene_aa);
-      REXCVAR_SET(scene_msaa, v.scene_msaa);
-      nhl::player_models::Set(nhl::player_models::kModels, v.player_models);
-      nhl::player_models::Set(nhl::player_models::kAmbientOcclusion, v.player_ssao);
-      nhl::player_models::Set(nhl::player_models::kSelfShadows, v.player_self_shadows);
-      nhl::perf::SetCrowdMode(v.crowd);
-      nhl::perf::SetHidden((nhl::perf::GetHidden() & nhl::perf::kHideExtraOfficials) | v.perf_hide);
+      ApplyGraphicsPreset(nhl::kGraphicsPresets[preset]);
       reload = true;
     }
   }
@@ -1696,9 +1710,8 @@ void NhlEnhancementsDialog::DrawGraphicsTab() {
   // larger (restart-required, so this shows the saved choice, not what the running game uses).
   static int render = nhl::LoadRenderResolutionIndex();
   {
-    struct Resolution { const char* name; int render, scene; };
-    static const Resolution kResolutions[] = {{"360p", 0, 50},  {"480p", 0, 67},   {"540p", 0, 75}, {"720p", 0, 100},
-                                              {"1080p", 1, 100}, {"1440p", 2, 100}, {"4K", 3, 100}};
+    using nhl::menu_choices::Resolution;
+    using nhl::menu_choices::kResolutions;
     static int scene = nhl::LoadSceneResolution(/*fallback=*/100);
     if (reload) {
       render = nhl::LoadRenderResolutionIndex();
@@ -1732,8 +1745,8 @@ void NhlEnhancementsDialog::DrawGraphicsTab() {
 #if defined(REX_HAS_FIDELITYFX_SDK)
   {
     // Restart-required, so these show the saved choice, as the render resolution does.
-    static const char* const kEffects[] = {"bilinear", "fsr", "cas"};
-    static const char* const kEffectNames[] = {"Bilinear", "FSR 1", "CAS"};
+    using nhl::menu_choices::kEffects;
+    using nhl::menu_choices::kEffectNames;
     static std::string effect = nhl::LoadFfxEffect(/*fallback=*/"bilinear");
     static int sharpness = nhl::LoadFfxSharpnessPercent(effect);
     if (reload) {
@@ -1801,7 +1814,7 @@ void NhlEnhancementsDialog::DrawGraphicsTab() {
     RowEnd();
   }
   {
-    static const char* const kAa[] = {"Off", "SMAA"};
+    using nhl::menu_choices::kAa;
     static int aa = nhl::LoadSceneAa(/*fallback=*/true) ? 1 : 0;
     if (reload) aa = nhl::LoadSceneAa(/*fallback=*/true) ? 1 : 0;
     RowBegin("Anti-aliasing", nullptr, combo_w);
@@ -1833,8 +1846,8 @@ void NhlEnhancementsDialog::DrawGraphicsTab() {
     RowEnd();
   }
   {
-    static const char* const kModels[] = {"Original", "Simple", "Detailed"};
-    static const char* const kPass[] = {"Original", "Off", "On"};
+    using nhl::menu_choices::kModels;
+    using nhl::menu_choices::kPass;
     static const struct {
       const char* label;
       const char* const* choices;
@@ -1859,7 +1872,7 @@ void NhlEnhancementsDialog::DrawGraphicsTab() {
   }
   rinkside::Section("Performance");
   {
-    static const char* const kCrowd[] = {"Full", "Empty seats", "Off"};
+    using nhl::menu_choices::kCrowd;
     int crowd = nhl::perf::GetCrowdMode();
     RowBegin("Crowd",
              "Hides the fans in the stands to give the graphics card less to draw. Empty seats keeps "

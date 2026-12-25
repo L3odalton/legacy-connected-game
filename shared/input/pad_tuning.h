@@ -5,7 +5,8 @@
 // The idea and the curve maths come from RinkStick Pro (possum0a-pixel), which did this
 // by patching the running process; here it is built in.
 //
-// Settings (nhl_enhancements.ini, read once at start; integers):
+// Settings (nhl_enhancements.ini, integers; read at start, and by Reload() the dead zones, pad_rumble and
+// pad_mute_p2, which the F1 menu changes):
 //   pad_ls_sens / pad_rs_sens      sensitivity x100, 100..300 (default 100)
 //   pad_ls_antidz / pad_rs_antidz  anti-deadzone %, 0..35 (default 0)
 //   pad_ls_outer / pad_rs_outer    outer deadzone %, 70..100 (default 100)
@@ -27,6 +28,10 @@
 #include <rex/input/input.h>
 
 namespace nhl::pad_tuning {
+
+// Takes the dead zones, pad_rumble and pad_mute_p2 as the settings file has them now. Any thread; the
+// pad is read on others.
+void Reload();
 
 // Tunes pad 0's sticks, buttons and triggers in place (other pads: untouched).
 void Apply(uint32_t user_index, rex::input::X_INPUT_STATE* state);

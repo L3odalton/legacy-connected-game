@@ -7,14 +7,19 @@
 #     -Heights 720,...  window heights, 16:9 (default 720, 1080, 1440, 2160)
 #     -Lock <file>      game window lock, created exclusively, deleted at the end ("" = none)
 #
+#     -MenuScale 125    the menu size (menu_scale), percent
+#
 # Checks: a press made within 0.7 s of the card does not answer it; B declines one; Y puts it off (it waits in the menu);
-# no card while the menu is open; the Guide button and View + Menu open the menu.
+# no card while the menu is open; the Guide button and View + Menu open the menu, on the tab used last; Very Low asks
+# first and Cancel keeps the preset; a changed vibration and dead zone are saved and the dead zone acts on the game's
+# pad read at once (the scripted pad is sent no rumble: that sample is only logged).
 # Writes <Dir>\<height>_<xbox|ps>_<what>.png and the logs; exits 1 when a check fails.
 param(
     [Parameter(Mandatory = $true)][string]$GameRoot,
     [Parameter(Mandatory = $true)][string]$Dir,
     [string]$Exe = "out\build\win-amd64-vk-ffx\nhllegacy.exe",
     [int[]]$Heights = @(720, 1080, 1440, 2160),
+    [int]$MenuScale = 100,
     [string]$Lock = (& "$PSScriptRoot\rig\default_lock.ps1"),
     [int]$TimeoutSec = 150
 )
@@ -56,6 +61,10 @@ function LogText {
     try { return (New-Object IO.StreamReader($f)).ReadToEnd() } finally { $f.Close() }
 }
 function Count([string]$pattern) { return [regex]::Matches((LogText), $pattern).Count }
+function Saved([string]$line) { return @(Get-Content $ini) -contains $line }
+function Press([string]$button, [int]$times = 1) {
+    Send (1..$times | ForEach-Object { "$button 100", "wait 120" }); Start-Sleep -Milliseconds (250 * $times + 700)
+}
 # The window as it is shown, the overlay included, and its size against the one asked for.
 function Photo([string]$name) {
     $script:game.Refresh(); $h = $script:game.MainWindowHandle
@@ -73,7 +82,7 @@ function Run([int]$height, [string]$icons) {
     $script:log = Join-Path $Dir "$tag.log"; $script:pad = Join-Path $Dir "$tag.pad.txt"
     Remove-Item $script:log -ErrorAction SilentlyContinue
     Set-Content -Path $script:pad -Value ""
-    Set-Content $ini -Encoding ascii -Value ($keep + @("display_mode=0", "fullscreen=0", "menu_scale=100",
+    Set-Content $ini -Encoding ascii -Value ($keep + @("display_mode=0", "fullscreen=0", "menu_scale=$MenuScale",
             "window_width=$([int]($height * 16 / 9))", "window_height=$height"))
     $env:NHL_DEV_PAD = $script:pad
     $env:NHL_BUTTON_ICONS = if ($icons -eq "ps") { "playstation" } else { "xbox" }
@@ -104,17 +113,30 @@ function Run([int]$height, [string]$icons) {
         Photo "${tag}_card_league"
         Send "A 200"; Start-Sleep -Seconds 1
 
-        # The menu: the invite put off, one more, the friends; then the settings.
+        # The menu: Friends while an invite waits (the one put off), then every tab.
         $cards = Count "\[overlay\] invite card"
         Send "GUIDE 200"; Start-Sleep -Seconds 2
         Check "${tag}: the Guide button opens the menu" ((Count "\[overlay\] menu open") -eq 1)
+        Check "${tag}: a waiting invite opens on Friends" ((Count "\[overlay\] quick page 0") -eq 1)
         Send "invite friendly Kufe77 180"; Start-Sleep -Seconds 2
         Check "${tag}: no card while the menu is open" ((Count "\[overlay\] invite card") -eq $cards)
         Photo "${tag}_friends"
-        Send "RB 200"; Start-Sleep -Seconds 1
-        Photo "${tag}_settings"
-        Send (1..14 | ForEach-Object { "DOWN 120", "wait 150" }); Start-Sleep -Seconds 6
-        Photo "${tag}_settings_display"
+        Press "RB"; Photo "${tag}_display"
+        # V-Sync is the last row but one; changed, it says it waits for the next start.
+        Press "DOWN" 10; Press "UP"; Press "RIGHT"
+        Photo "${tag}_display_restart"
+        Check "${tag}: V-Sync off is saved" (Saved "vsync=0")
+        Press "RIGHT"
+        Press "RB"; Photo "${tag}_graphics"
+        Press "RIGHT" 2  # Default, Low, Very Low: the question
+        Photo "${tag}_very_low"
+        Press "B"
+        Check "${tag}: Cancel keeps Very Low out" (-not (Saved "perf_hide=70"))
+        Press "DOWN" 20
+        Photo "${tag}_graphics_end"
+        Press "RB"; Photo "${tag}_overlay"
+        Press "RB"; Photo "${tag}_sound"
+        Press "RB"; Photo "${tag}_controller"
         Send "Y 200"; Start-Sleep -Seconds 1
         Photo "${tag}_quit"
         Send "B 200", "wait 500", "B 200"; Start-Sleep -Seconds 2
@@ -125,7 +147,21 @@ function Run([int]$height, [string]$icons) {
         Check "${tag}: B declines it" ((Count "invite from Kufe77 declined") -eq 1)
         Send "VIEWMENU"; Start-Sleep -Seconds 1
         Check "${tag}: View + Menu opens the menu" ((Count "\[overlay\] menu open") -eq 2)
+        # The invite put off still waits, so the menu is on Friends: decline it, go to Controller, shut and reopen.
+        Press "X"; Press "RB" 5
+        Send "B 200"; Start-Sleep -Seconds 1; Send "GUIDE 200"; Start-Sleep -Seconds 2
+        Check "${tag}: the menu opens on the tab used last" ((Count "\[overlay\] quick page 5") -eq 3)
+        # Vibration, then the left stick's dead zone: the default passes 9000 of the stick on, 30 % does not.
+        Press "LEFT"
+        Press "DOWN"; Press "RIGHT" 7
+        Photo "${tag}_controller_changed"
+        Check "${tag}: vibration is saved" (Saved "pad_rumble=75")
+        Check "${tag}: the sample goes to the pad in use" ((Count "rumble sample: pad 0, 75%") -eq 1)
+        Check "${tag}: the dead zone is saved" (Saved "pad_ls_deadzone=30")
+        Check "${tag}: both are taken at once" ((Count "settings now: dead zone left 30%, right the game's, rumble 75%") -ge 1)
         Send "B 200"; Start-Sleep -Seconds 1
+        Send "LX 9000 800"; Start-Sleep -Seconds 2
+        Check "${tag}: the game's pad read has the new dead zone" ((Count "ls=\(9000,0\) rs=\(0,0\) -> buttons=0000 lt=0 rt=0 ls=\(0,0\)") -ge 1)
         Send "picker"; Start-Sleep -Seconds 2
         Photo "${tag}_picker"
         Send "B 200"; Start-Sleep -Seconds 1
@@ -137,10 +173,10 @@ function Run([int]$height, [string]$icons) {
 $ini = Join-Path (Split-Path $exePath) "nhl_enhancements.ini"
 $iniBackup = if (Test-Path $ini) { Get-Content $ini } else { $null }
 $keep = @($iniBackup | Where-Object { $_ -and $_ -notmatch '^(display_mode|fullscreen|window_width|window_height|menu_scale)=' })
-$set = @{ NHL_VK_BACKEND = "1"; NHL_MUTE = "1"; NHL_INPUT_FOCUS = "0"; NHL_LOG_ASSET_OPENS = "1"; NHL_FPS_CAP = "60"
+$set = @{ NHL_VK_BACKEND = "1"; NHL_MUTE = "1"; NHL_INPUT_FOCUS = "0"; NHL_LOG_ASSET_OPENS = "1"; NHL_FPS_CAP = "60"; NHL_PAD_TUNING_LOG = "1"
     NHL_ONLINE_FRIENDS = "L3odalton,Kufe77,Puck_Mueller,Blueliner,Torwart_01"
     NHL_HEADLESS = "1"; NHL_SCHEDULE_OFFLINE = "1"; NHL_NO_DISPLAY_AWAKE = "1"  # a hidden window, no other server
-    NHL_MATCH_SERVER = $null; NHL_ONLINE = $null; NHL_ACCOUNT_TOKEN = $null; NHL_DEV_PAD = $null; NHL_BUTTON_ICONS = $null }
+    NHL_MATCH_SERVER = $null; NHL_ONLINE = "0"; NHL_ACCOUNT_TOKEN = $null; NHL_DEV_PAD = $null; NHL_BUTTON_ICONS = $null }
 $before = @{}
 foreach ($k in $set.Keys) { $before[$k] = [Environment]::GetEnvironmentVariable($k); [Environment]::SetEnvironmentVariable($k, $set[$k]) }
 $locked = $false

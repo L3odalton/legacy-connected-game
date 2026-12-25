@@ -121,6 +121,318 @@ struct QuickSetting {
   std::function<void(int)> step;  // -1 or 1
 };
 
+// The pages, in the tabs' order.
+enum QuickPage { kQuickFriends, kQuickDisplay, kQuickGraphics, kQuickOverlay, kQuickSound, kQuickController,
+                 kQuickPages };
+
+// What of the saved settings acts only from the next start, as it was when the game started: a row whose
+// value differs from it says so.
+struct RestartValues {
+  int render = 0, cap = 0, monitor = 0, sharpness_cas = 0, sharpness_fsr = 0;
+  std::string effect;
+  bool vsync = true, coaches_hidden = false;
+} g_boot_values;
+
+void CaptureRestartValues() {
+  const nhl::SettingsBatch batch;
+  RestartValues& b = g_boot_values;
+  b.render = nhl::LoadRenderResolutionIndex();
+  b.cap = nhl::LoadFpsCap(nhl::kDefaultFpsCap);
+  b.monitor = nhl::LoadMonitor(/*fallback=*/0);
+  b.effect = nhl::LoadFfxEffect(/*fallback=*/"bilinear");
+  b.sharpness_cas = nhl::LoadFfxSharpnessPercent("cas");
+  b.sharpness_fsr = nhl::LoadFfxSharpnessPercent("fsr");
+  b.vsync = nhl::LoadVsync(REXCVAR_GET(vsync));
+  b.coaches_hidden = nhl::LoadPerfHide(0) & nhl::perf::kHideCoaches;
+}
+
+// The settings read from the file for a page: when it is entered, after a change, and every second
+// (the launcher writes the same file).
+struct QuickSaved {
+  int window_w = 0, window_h = 0, monitor = 0, render = 0, scene = 100, cap = 0, preset = 0, sharpness = 0;
+  bool aa = true, vsync = true, mute_extra = false;
+  std::string effect, rumble, dead_left, dead_right;
+
+  void Read() {
+    const nhl::SettingsBatch batch;
+    window_w = nhl::LoadWindowWidth(1920), window_h = nhl::LoadWindowHeight(1080);
+    monitor = nhl::LoadMonitor(/*fallback=*/0);
+    render = nhl::LoadRenderResolutionIndex();
+    scene = nhl::LoadSceneResolution(/*fallback=*/100);
+    cap = nhl::LoadFpsCap(nhl::kDefaultFpsCap);
+    preset = nhl::LoadGraphicsPreset();
+    effect = nhl::LoadFfxEffect(/*fallback=*/"bilinear");
+    sharpness = nhl::LoadFfxSharpnessPercent(effect);
+    aa = nhl::LoadSceneAa(/*fallback=*/true);
+    vsync = nhl::LoadVsync(REXCVAR_GET(vsync));
+    mute_extra = nhl::LoadBool("pad_mute_p2", false);
+    rumble = nhl::LoadString("pad_rumble", "100");
+    dead_left = nhl::LoadString("pad_ls_deadzone", "");
+    dead_right = nhl::LoadString("pad_rs_deadzone", "");
+  }
+};
+
+// What a page's rows read and change.
+struct QuickContext {
+  const QuickSaved& saved;
+  bool *show_fps, *show_ping, *box, *details, *low, *graph;
+  int *corner, *menu_scale;
+  bool* ask_very_low;
+  bool* preset_picked;  // a preset was picked since the start
+  const std::function<void(int)>& set_display_mode;
+  const std::function<int()>& display_mode;
+  const std::function<void(int, int)>& set_window_size;
+  std::function<void(int)> vibrate;  // a short sample at this percent
+};
+
+// A page's rows. Values, names and defaults are the launcher's; a value written by hand that is none of a
+// list is shown as it is, and kept until the row is changed.
+std::vector<QuickSetting> QuickSettings(int page, const QuickContext& ctx) {
+  namespace mc = nhl::menu_choices;
+  namespace pm = nhl::player_models;
+  const QuickSaved& saved = ctx.saved;
+  const RestartValues& boot = g_boot_values;
+  std::vector<QuickSetting> out;
+  const auto choice = [&](const char* label, std::vector<std::string> names, int now, std::function<void(int)> set,
+                          const std::string& other = "Custom") {
+    const int count = int(names.size());
+    QuickSetting s;
+    s.row.type = quick::Row::kChoice;
+    s.row.label = label;
+    s.row.value = now >= 0 && now < count ? names[size_t(now)] : other;
+    s.step = [=](int dir) { set(now < 0 ? 0 : (now + dir + count) % count); };
+    out.push_back(std::move(s));
+  };
+  const auto toggle = [&](const char* label, bool now, std::function<void(bool)> set) {
+    choice(label, {"Off", "On"}, now ? 1 : 0, [set](int v) { set(v == 1); });
+  };
+  const auto list = [](const auto& names) {
+    return std::vector<std::string>(std::begin(names), std::end(names));
+  };
+  const auto restart = [&](bool needed) { out.back().row.restart = needed; };
+  const bool coaches_wait = bool(nhl::perf::GetHidden() & nhl::perf::kHideCoaches) != boot.coaches_hidden;
+
+  if (page == kQuickDisplay) {
+    const int mode = ctx.display_mode ? ctx.display_mode() : -1;
+    if (ctx.set_display_mode && mode >= 0)
+      choice("Display", {"Windowed", "Borderless", "Fullscreen"}, mode, ctx.set_display_mode);
+    if (mode == nhl::kWindowed) {
+      static constexpr int kW[] = {1280, 1920, 2560, 3840}, kH[] = {720, 1080, 1440, 2160};
+      int size = -1;
+      for (int i = 0; i < 4; ++i)
+        if (kW[i] == saved.window_w && kH[i] == saved.window_h) size = i;
+      choice("Window size", {"720p", "1080p", "1440p", "2160p"}, size,
+             [set = ctx.set_window_size](int i) {
+               nhl::SaveWindowSize(kW[i], kH[i]);
+               if (set) set(kW[i], kH[i]);
+             },
+             std::to_string(saved.window_w) + " x " + std::to_string(saved.window_h));
+    }
+    // The SDK counts the monitors as EnumDisplayMonitors lists them.
+#ifdef _WIN32
+    const int monitors = std::min(GetSystemMetrics(SM_CMONITORS), 16);
+#else
+    const int monitors = 1;
+#endif
+    if (monitors > 1 || saved.monitor > 0) {
+      std::vector<std::string> names{"Default"};
+      for (int i = 1; i <= monitors; ++i) names.push_back("Monitor " + std::to_string(i));
+      choice("Monitor", names, saved.monitor <= monitors ? saved.monitor : -1, [](int v) { nhl::SaveMonitor(v); },
+             "Monitor " + std::to_string(saved.monitor));
+      restart(saved.monitor != boot.monitor);
+    }
+    {
+      std::vector<std::string> names;
+      int at = -1;
+      for (const auto& r : mc::kResolutions) {
+        if (r.render == saved.render && (saved.render != 0 || r.scene == saved.scene)) at = int(names.size());
+        names.push_back(r.name);
+      }
+      choice("Resolution", names, at,
+             [live = boot.render == 0](int i) {
+               const auto& r = mc::kResolutions[i];
+               nhl::SaveRenderResolutionIndex(r.render);
+               nhl::SaveSceneResolution(r.scene);
+               if (!live) return;  // the running picture is larger than 720p: from the next start
+               REXCVAR_SET(scene_resolution_percent, r.scene);
+               REXCVAR_SET(skip_unread_resolves, r.scene < 100);
+             },
+             std::to_string(720 * saved.scene / 100) + "p");
+      restart(saved.render != boot.render);
+    }
+#if defined(REX_HAS_FIDELITYFX_SDK)
+    {
+      int at = -1;
+      for (int i = 0; i < int(std::size(mc::kEffects)); ++i)
+        if (saved.effect == mc::kEffects[i]) at = i;
+      choice("Scaling filter", list(mc::kEffectNames), at,
+             [](int i) {
+               nhl::SaveFfxEffect(mc::kEffects[i]);
+               if (i != 0 && !nhl::HasFfxSharpness()) nhl::SaveFfxSharpnessPercent(nhl::kDefaultFfxSharpness);
+             },
+             saved.effect);
+      restart(saved.effect != boot.effect);
+      if (saved.effect != "bilinear") {
+        std::vector<std::string> names;
+        for (int percent = 0; percent <= 100; percent += 10) names.push_back(std::to_string(percent) + "%");
+        choice("Sharpness", names, saved.sharpness % 10 ? -1 : saved.sharpness / 10,
+               [](int i) { nhl::SaveFfxSharpnessPercent(i * 10); }, std::to_string(saved.sharpness) + "%");
+        restart(saved.sharpness != (saved.effect == "cas" ? boot.sharpness_cas : boot.sharpness_fsr));
+      }
+    }
+#endif
+    {
+      const std::vector<int> caps = nhl::FpsCapChoices(int(std::lround(rex::ui::Presenter::GetDisplayTiming().refresh_hz)));
+      std::vector<std::string> names;
+      for (const int cap : caps) names.push_back(nhl::FpsCapName(cap));
+      const auto found = std::find(caps.begin(), caps.end(), saved.cap);
+      choice("Frame rate", names, found == caps.end() ? -1 : int(found - caps.begin()),
+             [caps](int i) { nhl::SaveFpsCap(caps[size_t(i)]); }, nhl::FpsCapName(saved.cap));
+      restart(saved.cap != boot.cap);
+    }
+    toggle("V-Sync", saved.vsync, [](bool v) {
+      REXCVAR_SET(vsync, v);
+      nhl::SaveVsync(v);
+    });
+    restart(saved.vsync != boot.vsync);
+    {
+      static constexpr int kScales[] = {80, 90, 100, 110, 125};
+      int at = -1;
+      for (int i = 0; i < int(std::size(kScales)); ++i)
+        if (kScales[i] == *ctx.menu_scale) at = i;
+      choice("F1 menu size", {"80%", "90%", "100%", "110%", "125%"}, at,
+             [scale = ctx.menu_scale](int i) { nhl::SaveMenuScale(*scale = kScales[i]); },
+             std::to_string(*ctx.menu_scale) + "%");
+    }
+  } else if (page == kQuickGraphics) {
+    {
+      std::vector<std::string> names{"High", "Default", "Low", "Very Low"};
+      choice("Preset", names, saved.preset == nhl::kPresetCustom ? -1 : saved.preset,
+             [now = saved.preset, ask = ctx.ask_very_low, picked = ctx.preset_picked](int i) {
+               // Very Low costs visibly much of the picture: it is set only after a yes.
+               if (i == nhl::kPresetVeryLow && now != i) {
+                 *ask = true;
+                 return;
+               }
+               *picked = true;
+               ApplyGraphicsPreset(nhl::kGraphicsPresets[i]);
+             });
+      restart(*ctx.preset_picked && (saved.render != boot.render || saved.cap != boot.cap ||
+                                     saved.effect != boot.effect || coaches_wait));
+    }
+    choice("Anti-aliasing", list(mc::kAa), saved.aa ? 1 : 0, [](int v) {
+      REXCVAR_SET(skip_guest_fxaa, v == 0);
+      nhl::SaveSceneAa(v == 1);
+    });
+    if (saved.render == 0)  // above 720p it is always on
+      toggle("2x MSAA", REXCVAR_GET(scene_msaa), [](bool v) {
+        REXCVAR_SET(scene_msaa, v);
+        nhl::SaveSceneMsaa(v);
+      });
+    const int aniso = REXCVAR_GET(anisotropic_override);
+    choice("Texture filtering", {"Off", "1x", "2x", "4x", "8x", "16x"}, aniso < 0 || aniso > 5 ? 5 : aniso, [](int v) {
+      REXCVAR_SET(anisotropic_override, v);
+      nhl::SaveAnisotropic(v);
+    });
+    toggle("Soft shadows", REXCVAR_GET(shadow_filter_linear), [](bool v) {
+      REXCVAR_SET(shadow_filter_linear, v);
+      nhl::SaveShadowFilterLinear(v);
+    });
+    const auto model = [&](const char* label, const auto& names, pm::Item item, void (*save)(int)) {
+      choice(label, list(names), pm::Get(item), [item, save](int v) {
+        pm::Set(item, v);
+        save(v);
+      });
+    };
+    model("Player models", mc::kModels, pm::kModels, nhl::SavePlayerModels);
+    model("Player ambient occlusion", mc::kPass, pm::kAmbientOcclusion, nhl::SavePlayerSsao);
+    model("Player self shadows", mc::kPass, pm::kSelfShadows, nhl::SavePlayerSelfShadows);
+    choice("Crowd", list(mc::kCrowd), nhl::perf::GetCrowdMode(), [](int v) {
+      nhl::perf::SetCrowdMode(v);
+      nhl::SaveCrowdMode(v);
+    });
+    static constexpr struct {
+      const char* label;
+      uint32_t bit;
+    } kShown[] = {{"Post effects", nhl::perf::kHidePostFx},
+                  {"Ice reflections", nhl::perf::kHideIceReflection},
+                  {"Glass reflections", nhl::perf::kHideGlassReflection},
+                  {"Shadows", nhl::perf::kHideShadows},
+                  {"Coaches", nhl::perf::kHideCoaches},
+                  {"Camera flashes", nhl::perf::kHideCrowdFlashes},
+                  {"Particles", nhl::perf::kHideParticles},
+                  {"Four officials", nhl::perf::kHideExtraOfficials}};
+    for (const auto& item : kShown) {
+      toggle(item.label, !(nhl::perf::GetHidden() & item.bit), [bit = item.bit](bool shown) {
+        const uint32_t next = shown ? nhl::perf::GetHidden() & ~bit : nhl::perf::GetHidden() | bit;
+        nhl::perf::SetHidden(next);
+        if (bit == nhl::perf::kHideExtraOfficials) nhl::SaveFourOfficials(shown);
+        else nhl::SavePerfHide(next & ~uint32_t(nhl::perf::kHideExtraOfficials));
+      });
+      if (item.bit == nhl::perf::kHideCoaches) restart(coaches_wait);
+    }
+  } else if (page == kQuickOverlay) {
+    const auto counter = [&](const char* label, bool* value, void (*save)(bool)) {
+      toggle(label, *value, [value, save](bool v) { save(*value = v); });
+    };
+    counter("FPS", ctx.show_fps, nhl::SaveShowFps);
+    counter("Ping", ctx.show_ping, nhl::SaveShowPing);
+    // These show with the FPS.
+    counter("Frame details", ctx.details, nhl::SaveHudDetails);
+    out.back().row.dim = !*ctx.show_fps;
+    counter("1% low", ctx.low, nhl::SaveHudLow);
+    out.back().row.dim = !*ctx.show_fps;
+    counter("Frame time graph", ctx.graph, nhl::SaveHudGraph);
+    out.back().row.dim = !*ctx.show_fps;
+    choice("Position", list(mc::kCorners), *ctx.corner,
+           [corner = ctx.corner](int v) { nhl::SaveHudCorner(*corner = v); });
+    counter("Background box", ctx.box, nhl::SaveHudBox);
+  } else if (page == kQuickSound) {
+    for (int i = 0; i < nhl::volumes::kCount; ++i) {
+      const auto volume = nhl::volumes::Volume(i);
+      QuickSetting s;
+      s.row.type = quick::Row::kLevel;
+      s.row.label = nhl::volumes::Name(volume);
+      s.row.level = nhl::volumes::Get(volume);
+      s.row.max = nhl::volumes::kMax;
+      s.step = [volume, now = s.row.level](int dir) {
+        if (const int v = std::clamp(now + dir, 0, nhl::volumes::kMax); v != now) nhl::volumes::Set(volume, v, true);
+      };
+      out.push_back(std::move(s));
+    }
+  } else if (page == kQuickController) {
+    // A row of values as the settings file has them; `raw` is what it says now.
+    const auto saved_value = [&](const char* label, std::vector<std::string> names, std::vector<std::string> values,
+                                 const std::string& raw, const char* key, std::function<void(const std::string&)> then) {
+      const auto found = std::find(values.begin(), values.end(), raw);
+      choice(label, std::move(names), found == values.end() ? -1 : int(found - values.begin()),
+             [values, key, then](int i) {
+               nhl::SaveSetting(key, values[size_t(i)]);
+               nhl::pad_tuning::Reload();
+               if (then) then(values[size_t(i)]);
+             },
+             raw + "%");
+    };
+    saved_value("Vibration", {"Off", "25%", "50%", "75%", "100%"}, {"0", "25", "50", "75", "100"}, saved.rumble,
+                "pad_rumble", [vibrate = ctx.vibrate](const std::string& v) { vibrate(std::atoi(v.c_str())); });
+    const std::vector<std::string> dead = {"", "0", "5", "10", "15", "20", "25", "30", "35", "40", "50"};
+    const auto dead_names = [&](const char* game) {
+      std::vector<std::string> names{game};
+      for (size_t i = 1; i < dead.size(); ++i) names.push_back(dead[i] + "%");
+      return names;
+    };
+    saved_value("Left stick dead zone", dead_names("Default (24%)"), dead, saved.dead_left, "pad_ls_deadzone", {});
+    saved_value("Right stick dead zone", dead_names("Default (27%)"), dead, saved.dead_right, "pad_rs_deadzone", {});
+    choice("Button icons", {"Automatic", "Xbox", "PlayStation"}, ps_buttons::Setting(), ps_buttons::SetSetting);
+    toggle("Ignore extra controllers", saved.mute_extra, [](bool v) {
+      nhl::SaveSetting("pad_mute_p2", v ? "1" : "0");
+      nhl::pad_tuning::Reload();
+    });
+    toggle("Keyboard and mouse in menus", nhl::menu_kbm::Enabled(), nhl::menu_kbm::SetEnabled);
+  }
+  return out;
+}
+
 }  // namespace
 
 bool NhlEnhancementsDialog::PlainMenu() { return !nhl::account::Available(); }
@@ -279,144 +591,16 @@ bool NhlEnhancementsDialog::DrawPlainPicker(ImGuiIO& io, const PadState& pad) {
   return true;
 }
 
-// The settings that act at once; those that need a restart are in the launcher.
-static std::vector<QuickSetting> QuickSettings(bool* show_fps, bool* show_ping, int* corner,
-                                               const std::function<void(int)>& set_display_mode,
-                                               const std::function<int()>& display_mode,
-                                               const std::function<void(int, int)>& set_window_size, bool reload) {
-  std::vector<QuickSetting> out;
-  const auto section = [&](const char* label) { out.push_back({{quick::Row::kSection, label}, {}}); };
-  const auto choice = [&](const char* label, std::vector<const char*> names, int now, std::function<void(int)> set) {
-    const int count = int(names.size());
-    QuickSetting s;
-    s.row.type = quick::Row::kChoice;
-    s.row.label = label;
-    s.row.value = now >= 0 && now < count ? names[size_t(now)] : "Custom";
-    s.step = [=](int dir) { set(now < 0 ? 0 : (now + dir + count) % count); };
-    out.push_back(std::move(s));
-  };
-  const auto toggle = [&](const char* label, bool now, std::function<void(bool)> set) {
-    choice(label, {"Off", "On"}, now ? 1 : 0, [set](int v) { set(v == 1); });
-  };
-
-  section("Sound");
-  for (int i = 0; i < nhl::volumes::kCount; ++i) {
-    const auto volume = nhl::volumes::Volume(i);
-    QuickSetting s;
-    s.row.type = quick::Row::kLevel;
-    s.row.label = nhl::volumes::Name(volume);
-    s.row.level = nhl::volumes::Get(volume);
-    s.row.max = nhl::volumes::kMax;
-    s.step = [volume, now = s.row.level](int dir) {
-      if (const int v = std::clamp(now + dir, 0, nhl::volumes::kMax); v != now) nhl::volumes::Set(volume, v, true);
-    };
-    out.push_back(std::move(s));
-  }
-
-  section("Controller");
-  choice("Button icons", {"Automatic", "Xbox", "PlayStation"}, ps_buttons::Setting(), ps_buttons::SetSetting);
-
-  section("Display");
-  toggle("FPS", *show_fps, [=](bool v) { nhl::SaveShowFps(*show_fps = v); });
-  toggle("Ping", *show_ping, [=](bool v) { nhl::SaveShowPing(*show_ping = v); });
-  choice("Position", {"Top left", "Top right", "Bottom left", "Bottom right"}, *corner,
-         [=](int v) { nhl::SaveHudCorner(*corner = v); });
-  // Read when the page is entered, not every frame; meanwhile only this page saves them.
-  static int window_w = 0, window_h = 0, scene = 100;
-  static bool aa = true, native_render = true;
-  if (reload) {
-    window_w = nhl::LoadWindowWidth(1920), window_h = nhl::LoadWindowHeight(1080);
-    scene = nhl::LoadSceneResolution(/*fallback=*/100);
-    aa = nhl::LoadSceneAa(/*fallback=*/true);
-    native_render = nhl::LoadRenderResolutionIndex() == 0;
-  }
-  if (set_display_mode && display_mode) {
-    const int mode = display_mode();
-    choice("Display", {"Windowed", "Borderless", "Fullscreen"}, mode, set_display_mode);
-    if (mode == nhl::kWindowed) {
-      static constexpr int kW[] = {1280, 1920, 2560, 3840}, kH[] = {720, 1080, 1440, 2160};
-      int size = -1;
-      for (int i = 0; i < 4; ++i)
-        if (kW[i] == window_w && kH[i] == window_h) size = i;
-      choice("Window size", {"1280 x 720", "1920 x 1080", "2560 x 1440", "3840 x 2160"}, size, [set_window_size](int i) {
-        nhl::SaveWindowSize(window_w = kW[i], window_h = kH[i]);
-        if (set_window_size) set_window_size(window_w, window_h);
-      });
-    }
-  }
-  if (native_render) {  // only the 720p render has these two
-    static constexpr int kScenes[] = {100, 85, 75, 67, 50};
-    int at = 0;
-    while (at < 4 && scene < kScenes[at]) ++at;
-    choice("3D scene resolution", {"100 %", "85 %", "75 %", "67 %", "50 %"}, at, [](int i) {
-      scene = kScenes[i];
-      REXCVAR_SET(scene_resolution_percent, scene);
-      REXCVAR_SET(skip_unread_resolves, scene < 100);
-      nhl::SaveSceneResolution(scene);
-    });
-  }
-  const int aniso = REXCVAR_GET(anisotropic_override);
-  choice("Texture filtering", {"Off", "1x", "2x", "4x", "8x", "16x"}, aniso < 0 || aniso > 5 ? 5 : aniso, [](int v) {
-    REXCVAR_SET(anisotropic_override, v);
-    nhl::SaveAnisotropic(v);
-  });
-  choice("Anti-aliasing", {"Off", "SMAA"}, aa ? 1 : 0, [](int v) {
-    aa = v == 1;
-    REXCVAR_SET(skip_guest_fxaa, !aa);
-    nhl::SaveSceneAa(aa);
-  });
-  if (native_render)
-    toggle("2x MSAA", REXCVAR_GET(scene_msaa), [](bool v) {
-      REXCVAR_SET(scene_msaa, v);
-      nhl::SaveSceneMsaa(v);
-    });
-  toggle("Soft shadows", REXCVAR_GET(shadow_filter_linear), [](bool v) {
-    REXCVAR_SET(shadow_filter_linear, v);
-    nhl::SaveShadowFilterLinear(v);
-  });
-  namespace pm = nhl::player_models;
-  const auto model = [&](const char* label, std::vector<const char*> names, pm::Item item, void (*save)(int)) {
-    choice(label, std::move(names), pm::Get(item), [item, save](int v) {
-      pm::Set(item, v);
-      save(v);
-    });
-  };
-  model("Player models", {"Original", "Simple", "Detailed"}, pm::kModels, nhl::SavePlayerModels);
-  model("Player ambient occlusion", {"Original", "Off", "On"}, pm::kAmbientOcclusion, nhl::SavePlayerSsao);
-  model("Player self shadows", {"Original", "Off", "On"}, pm::kSelfShadows, nhl::SavePlayerSelfShadows);
-  choice("Crowd", {"Full", "Empty seats", "Off"}, nhl::perf::GetCrowdMode(), [](int v) {
-    nhl::perf::SetCrowdMode(v);
-    nhl::SaveCrowdMode(v);
-  });
-  static constexpr struct {
-    const char* label;
-    uint32_t bit;
-  } kShown[] = {{"Post effects", nhl::perf::kHidePostFx},
-                {"Ice reflections", nhl::perf::kHideIceReflection},
-                {"Glass reflections", nhl::perf::kHideGlassReflection},
-                {"Shadows", nhl::perf::kHideShadows},
-                {"Camera flashes", nhl::perf::kHideCrowdFlashes},
-                {"Particles", nhl::perf::kHideParticles},
-                {"Four officials", nhl::perf::kHideExtraOfficials}};
-  for (const auto& item : kShown) {
-    toggle(item.label, !(nhl::perf::GetHidden() & item.bit), [bit = item.bit](bool shown) {
-      const uint32_t next = shown ? nhl::perf::GetHidden() & ~bit : nhl::perf::GetHidden() | bit;
-      nhl::perf::SetHidden(next);
-      if (bit == nhl::perf::kHideExtraOfficials) nhl::SaveFourOfficials(shown);
-      else nhl::SavePerfHide(next & ~uint32_t(nhl::perf::kHideExtraOfficials));
-    });
-  }
-  return out;
-}
-
 void NhlEnhancementsDialog::DrawPlainMenu(ImGuiIO& io, const PadState& pad, bool opened) {
-  enum { kFriends, kSettings, kPages };
   static QuickPad keys;
   static quick::PanelState state;
-  static int page = kFriends, focus = -1;
+  static int page = kQuickDisplay, focus = -1;  // the tab used last, the first time Display
   static uint64_t focus_key = 0;  // the invite or friend chosen: rows come and go
   static int quit_choice = 1;
-  static bool reload = true;  // the page's values from the settings file, each time it is entered
+  static bool reload = true;  // read the page's values from the settings file
+  static QuickSaved saved;
+  static double read_at = 0;
+  static bool preset_picked = false;
   static double refreshed = 0;
   const auto close = [&] {
     visible_ = false;
@@ -427,8 +611,10 @@ void NhlEnhancementsDialog::DrawPlainMenu(ImGuiIO& io, const PadState& pad, bool
     state = {};
     focus = -1;
     confirm_exit_ = false;
+    confirm_very_low_ = false;
     reload = true;
-    if (!nhl::online::ReceivedInvites().empty()) page = kFriends;
+    if (!nhl::online::ReceivedInvites().empty()) page = kQuickFriends;
+    REXLOG_INFO("[overlay] quick page {}", page);
   }
   if (opened || ImGui::GetTime() - refreshed > 15.0) {
     refreshed = ImGui::GetTime();
@@ -436,7 +622,7 @@ void NhlEnhancementsDialog::DrawPlainMenu(ImGuiIO& io, const PadState& pad, bool
   }
 
   quick::Panel panel;
-  panel.tabs = {"Friends", "Settings"};
+  panel.tabs = {"Friends", "Display", "Graphics", "Overlay", "Sound", "Controller"};
   const auto invites = nhl::online::ReceivedInvites();
   panel.badge = int(invites.size());
   std::vector<nhl::online::InviteFriend> friends;
@@ -444,7 +630,7 @@ void NhlEnhancementsDialog::DrawPlainMenu(ImGuiIO& io, const PadState& pad, bool
   std::vector<uint64_t> row_keys;  // Friends: an invite's id, or a friend's XUID (its top bits are set)
   const bool session = nhl::online::HasInviteSession();
   const bool accept_allowed = AcceptAllowed();
-  if (page == kFriends) {
+  if (page == kQuickFriends) {
     const auto add = [&](quick::Row row, uint64_t key = 0) {
       panel.rows.push_back(std::move(row));
       row_keys.push_back(key);
@@ -467,9 +653,19 @@ void NhlEnhancementsDialog::DrawPlainMenu(ImGuiIO& io, const PadState& pad, bool
     for (int i = 0; i < int(row_keys.size()); ++i)  // the same one as before, wherever it is now
       if (focus_key && row_keys[size_t(i)] == focus_key) focus = i;
   } else {
-    settings = QuickSettings(&show_fps_, &show_ping_, &hud_corner_, set_display_mode_, display_mode_,
-                             set_window_size_, reload);
-    reload = false;
+    if (reload || ImGui::GetTime() - read_at > 1.0) {
+      saved.Read();
+      read_at = ImGui::GetTime();
+      reload = false;
+    }
+    const auto vibrate = [this](int percent) {
+      if (!rumble_) return;
+      rumble_(percent);
+      rumble_until_ = percent ? ImGui::GetTime() + 0.35 : 0;
+    };
+    settings = QuickSettings(page, {saved, &show_fps_, &show_ping_, &hud_box_, &hud_details_, &hud_low_, &hud_graph_,
+                                    &hud_corner_, &menu_scale_, &confirm_very_low_, &preset_picked,
+                                    set_display_mode_, display_mode_, set_window_size_, vibrate});
     for (const auto& s : settings) panel.rows.push_back(s.row);
   }
 
@@ -483,7 +679,8 @@ void NhlEnhancementsDialog::DrawPlainMenu(ImGuiIO& io, const PadState& pad, bool
     focus = best;
   }
   QuickInput in = keys.Read(io, pad);
-  if (!confirm_exit_) {
+  const bool asking = confirm_exit_ || confirm_very_low_;
+  if (!asking) {
     int step = in.dy;
     if (io.MouseWheel != 0) step = io.MouseWheel > 0 ? -1 : 1;
     for (int i = focus + step; step && i >= 0 && i < count; i += step)
@@ -493,11 +690,11 @@ void NhlEnhancementsDialog::DrawPlainMenu(ImGuiIO& io, const PadState& pad, bool
       }
   }
 
-  const uint64_t key = page == kFriends && can(focus) ? row_keys[size_t(focus)] : 0;
+  const uint64_t key = page == kQuickFriends && can(focus) ? row_keys[size_t(focus)] : 0;
   const auto invite = std::find_if(invites.begin(), invites.end(), [&](const auto& i) { return i.id == key; });
   const auto who = std::find_if(friends.begin(), friends.end(), [&](const auto& f) { return f.xuid == key; });
   const bool league = invite != invites.end() && invite->kind == nhl::online::InviteKind::League;
-  if (page == kSettings) {
+  if (page != kQuickFriends) {
     panel.legends.push_back({quick::kChange, "a", "Enter", "Change"});
   } else if (invite != invites.end()) {
     if (league || accept_allowed) panel.legends.push_back({quick::kAccept, "a", "Enter", league ? "OK" : "Accept"});
@@ -508,18 +705,26 @@ void NhlEnhancementsDialog::DrawPlainMenu(ImGuiIO& io, const PadState& pad, bool
   panel.legends.push_back({quick::kBack, "b", "Esc", "Back"});
   panel.legends.push_back({quick::kQuit, "y", "Y", "Quit game"});
   panel.tab = page;
-  panel.ask_quit = confirm_exit_;
-  panel.quit_choice = quit_choice;
+  if (confirm_exit_) panel.question = "Quit game?", panel.yes = "Quit";
+  else if (confirm_very_low_) panel.question = nhl::menu_choices::kVeryLowQuestion, panel.yes = "Use Very Low";
+  panel.choice = quit_choice;
   const quick::Hit hit = quick::DrawPanel(QuickCanvas(io), panel, state, focus, io.DeltaTime);
 
   const auto quit = [&] {
     nhl::g_block_guest_input.store(false, std::memory_order_relaxed);
     if (on_exit_) on_exit_();
   };
-  if (confirm_exit_) {
+  if (asking) {
     if (in.dx) quit_choice = in.dx < 0 ? 0 : 1;
-    if (hit.quit == 0 || (in.a && quit_choice == 0)) return quit();
-    if (hit.quit == 1 || in.a || in.b) confirm_exit_ = false;
+    const bool yes = hit.answer == 0 || (in.a && quit_choice == 0);
+    if (!yes && hit.answer != 1 && !in.a && !in.b) return;
+    if (yes && confirm_exit_) return quit();
+    if (yes) {
+      preset_picked = true;
+      ApplyGraphicsPreset(nhl::kGraphicsPresets[nhl::kPresetVeryLow]);
+      reload = true;
+    }
+    confirm_exit_ = confirm_very_low_ = false;
     return;
   }
   if (in.b || hit.action == quick::kBack || ImGui::IsMouseClicked(ImGuiMouseButton_Right)) return close();
@@ -530,22 +735,27 @@ void NhlEnhancementsDialog::DrawPlainMenu(ImGuiIO& io, const PadState& pad, bool
   }
   int turn = hit.tab;
   if (in.lb || hit.action == quick::kPageLeft) turn = std::max(page - 1, 0);
-  if (in.rb || hit.action == quick::kPageRight) turn = std::min(page + 1, int(kPages) - 1);
+  if (in.rb || hit.action == quick::kPageRight) turn = std::min(page + 1, int(kQuickPages) - 1);
   if (turn >= 0 && turn != page) {
     page = turn;
     reload = true;
     focus = -1;
     focus_key = 0;
     state = {};
+    REXLOG_INFO("[overlay] quick page {}", page);
     return;
   }
   if (hit.over >= 0 && (io.MouseDelta.x || io.MouseDelta.y)) focus = hit.over;
-  focus_key = page == kFriends && can(focus) ? row_keys[size_t(focus)] : 0;
-  if (page == kSettings) {
+  focus_key = page == kQuickFriends && can(focus) ? row_keys[size_t(focus)] : 0;
+  if (page != kQuickFriends) {
     int dir = in.dx;
     if (hit.row >= 0) focus = hit.row, dir = hit.dir;
     if (can(focus) && (in.a || hit.action == quick::kChange) && panel.rows[size_t(focus)].type == quick::Row::kChoice) dir = 1;
-    if (dir && can(focus)) settings[size_t(focus)].step(dir);
+    if (dir && can(focus)) {
+      settings[size_t(focus)].step(dir);
+      reload = true;
+      if (confirm_very_low_) quit_choice = 1;
+    }
     return;
   }
   const bool a = in.a || hit.action == quick::kAccept;  // a click on a row only chooses it
