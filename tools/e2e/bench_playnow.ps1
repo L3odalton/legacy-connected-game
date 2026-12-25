@@ -287,7 +287,9 @@ Start-Sleep -Seconds 15   # past the opening faceoff animation
 # foreground right after a key event, hence the Alt tap.
 # On a locked PC the tap cannot give the focus, and it turns the monitors on (off again 60 s later, with a
 # frame of 0.15 to 0.3 s in the measurement).
+# NHL_HEADLESS=1: the window never takes the focus, so none is asked for (nor a key tapped).
 $locked = [bool](Get-Process LogonUI -ErrorAction SilentlyContinue)
+$noFocus = $locked -or $env:NHL_HEADLESS -eq "1"
 Add-Type @'
 using System; using System.Runtime.InteropServices;
 public static class BenchFg {
@@ -310,7 +312,7 @@ public static class BenchFg {
 }
 '@
 $p.Refresh()
-if (-not $locked -and $p.MainWindowHandle -ne [IntPtr]::Zero) {
+if (-not $noFocus -and $p.MainWindowHandle -ne [IntPtr]::Zero) {
     [BenchFg]::keybd_event(0x12, 0, 0, [UIntPtr]::Zero)   # Alt down
     [BenchFg]::keybd_event(0x12, 0, 2, [UIntPtr]::Zero)   # Alt up
     [BenchFg]::ShowWindow($p.MainWindowHandle, 9) | Out-Null   # SW_RESTORE
