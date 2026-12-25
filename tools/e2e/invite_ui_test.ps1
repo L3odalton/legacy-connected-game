@@ -26,6 +26,8 @@ New-Item -ItemType Directory -Force $Dir | Out-Null
 $Dir = (Resolve-Path $Dir).Path
 $user = Join-Path $Dir "user"; $cache = Join-Path $Dir "cache"
 New-Item -ItemType Directory -Force $user, $cache | Out-Null
+$profileSeed = Join-Path $repo "out\bench\profile-template"
+if (Test-Path $profileSeed) { Copy-Item -Recurse -Force "$profileSeed\*" $user }  # past the first-run questions
 Add-Type -AssemblyName System.Drawing
 Add-Type @"
 using System; using System.Runtime.InteropServices;
@@ -137,7 +139,8 @@ $iniBackup = if (Test-Path $ini) { Get-Content $ini } else { $null }
 $keep = @($iniBackup | Where-Object { $_ -and $_ -notmatch '^(display_mode|fullscreen|window_width|window_height|menu_scale)=' })
 $set = @{ NHL_VK_BACKEND = "1"; NHL_MUTE = "1"; NHL_INPUT_FOCUS = "0"; NHL_LOG_ASSET_OPENS = "1"; NHL_FPS_CAP = "60"
     NHL_ONLINE_FRIENDS = "L3odalton,Kufe77,Puck_Mueller,Blueliner,Torwart_01"
-    NHL_ONLINE = $null; NHL_ACCOUNT_TOKEN = $null; NHL_DEV_PAD = $null; NHL_BUTTON_ICONS = $null }
+    NHL_HEADLESS = "1"; NHL_SCHEDULE_OFFLINE = "1"; NHL_NO_DISPLAY_AWAKE = "1"  # a hidden window, no other server
+    NHL_MATCH_SERVER = $null; NHL_ONLINE = $null; NHL_ACCOUNT_TOKEN = $null; NHL_DEV_PAD = $null; NHL_BUTTON_ICONS = $null }
 $before = @{}
 foreach ($k in $set.Keys) { $before[$k] = [Environment]::GetEnvironmentVariable($k); [Environment]::SetEnvironmentVariable($k, $set[$k]) }
 $locked = $false

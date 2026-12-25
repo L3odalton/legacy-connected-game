@@ -318,7 +318,7 @@ static std::vector<QuickSetting> QuickSettings(bool* show_fps, bool* show_ping, 
   toggle("Ping", *show_ping, [=](bool v) { nhl::SaveShowPing(*show_ping = v); });
   choice("Position", {"Top left", "Top right", "Bottom left", "Bottom right"}, *corner,
          [=](int v) { nhl::SaveHudCorner(*corner = v); });
-  // Read when the menu opens, not every frame; meanwhile only this page saves them.
+  // Read when the page is entered, not every frame; meanwhile only this page saves them.
   static int window_w = 0, window_h = 0, scene = 100;
   static bool aa = true, native_render = true;
   if (reload) {
@@ -413,6 +413,7 @@ void NhlEnhancementsDialog::DrawPlainMenu(ImGuiIO& io, const PadState& pad, bool
   static int page = kFriends, focus = -1;
   static uint64_t focus_key = 0;  // the invite or friend chosen: rows come and go
   static int quit_choice = 1;
+  static bool reload = true;  // the page's values from the settings file, each time it is entered
   static double refreshed = 0;
   const auto close = [&] {
     visible_ = false;
@@ -423,6 +424,7 @@ void NhlEnhancementsDialog::DrawPlainMenu(ImGuiIO& io, const PadState& pad, bool
     state = {};
     focus = -1;
     confirm_exit_ = false;
+    reload = true;
     if (!nhl::online::ReceivedInvites().empty()) page = kFriends;
   }
   if (opened || ImGui::GetTime() - refreshed > 15.0) {
@@ -463,7 +465,8 @@ void NhlEnhancementsDialog::DrawPlainMenu(ImGuiIO& io, const PadState& pad, bool
       if (focus_key && row_keys[size_t(i)] == focus_key) focus = i;
   } else {
     settings = QuickSettings(&show_fps_, &show_ping_, &hud_corner_, set_display_mode_, display_mode_,
-                             set_window_size_, opened);
+                             set_window_size_, reload);
+    reload = false;
     for (const auto& s : settings) panel.rows.push_back(s.row);
   }
 
@@ -527,6 +530,7 @@ void NhlEnhancementsDialog::DrawPlainMenu(ImGuiIO& io, const PadState& pad, bool
   if (in.rb || hit.action == quick::kPageRight) turn = std::min(page + 1, int(kPages) - 1);
   if (turn >= 0 && turn != page) {
     page = turn;
+    reload = true;
     focus = -1;
     focus_key = 0;
     state = {};

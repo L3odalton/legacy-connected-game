@@ -31,6 +31,7 @@
 #include <mutex>
 
 #include "shared/diagnostics/dev_pad.h"
+#include "online/client/profile/account.h"
 #include "online/client/profile/konami.h"
 #include "online/client/profile/level_card.h"
 #include "shared/input/menu_kbm.h"
@@ -155,16 +156,20 @@ void TakeViewMenu(uint32_t user_index, rex::input::X_INPUT_STATE* state, int64_t
 // Versus team select) opens the invite list at once and never reaches the game: the
 // game's own friends screen (Online Versus) has no RinkSide friends, its rows draw
 // empty. Anywhere else (menus, loading screens, a match) the press is the game's.
-thread_local bool t_left_stick_down[4];
+// Without a RinkSide account it is the right stick, the one the screen itself names for
+// "Invite Friends"; the left stick stays the game's "List members".
+thread_local bool t_invite_stick_down[4];
 void NoteInviteButton(uint32_t user_index, u32 result, rex::input::X_INPUT_STATE* state) {
   if (result != kXErrorSuccess) return;
   const uint16_t buttons = uint16_t(state->gamepad.buttons);
   if (buttons & rex::input::X_INPUT_GAMEPAD_RIGHT_THUMB) nhl::online::NoteInviteButton();
-  bool& was_down = t_left_stick_down[user_index & 3];
-  const bool down = (buttons & rex::input::X_INPUT_GAMEPAD_LEFT_THUMB) != 0;
+  const uint16_t stick = uint16_t(nhl::account::Available() ? rex::input::X_INPUT_GAMEPAD_LEFT_THUMB
+                                                            : rex::input::X_INPUT_GAMEPAD_RIGHT_THUMB);
+  bool& was_down = t_invite_stick_down[user_index & 3];
+  const bool down = (buttons & stick) != 0;
   if (down && nhl::online::LeftStickInvites()) {
     if (!was_down) nhl::online::OpenInvites();
-    state->gamepad.buttons = uint16_t(buttons & ~rex::input::X_INPUT_GAMEPAD_LEFT_THUMB);
+    state->gamepad.buttons = uint16_t(buttons & ~stick);
   }
   was_down = down;
 }
