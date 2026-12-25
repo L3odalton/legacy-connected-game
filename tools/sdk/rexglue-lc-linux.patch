@@ -218,3 +218,153 @@
  endif()
  
  add_subdirectory(sdl3)
+--- a/src/core/threading_posix.cpp
++++ b/src/core/threading_posix.cpp
+@@ -239,7 +239,8 @@
+ 
+   WaitResult Wait(std::chrono::milliseconds timeout) {
+     bool executed;
+-    auto predicate = [this] { return this->signaled(); };
++    uint64_t sets = 0;
++    auto predicate = [this, &sets] { return this->woken(sets); };
+ #if REX_PLATFORM_LINUX
+     auto native_mutex = static_cast<pthread_mutex_t*>(mutex_.native_handle());
+     int lock_result = pthread_mutex_lock(native_mutex);
+@@ -252,9 +253,12 @@
+ #else
+     std::unique_lock<std::mutex> lock(mutex_);
+ #endif
+-    if (predicate()) {
+-      executed = true;
+-    } else {
++    if (signaled()) {
++      post_execution();
++      return WaitResult::kSuccess;
++    }
++    sets = begin_wait();
++    {
+       if (timeout == std::chrono::milliseconds::max()) {
+         cond_.wait(lock, predicate);
+         executed = true;  // Did not time out;
+@@ -262,8 +266,8 @@
+         executed = cond_.wait_for(lock, timeout, predicate);
+       }
+     }
++    end_wait(executed);
+     if (executed) {
+-      post_execution();
+       return WaitResult::kSuccess;
+     } else {
+       return WaitResult::kTimeout;
+@@ -284,6 +288,7 @@
+     auto end_time = (timeout == std::chrono::milliseconds::max())
+                         ? std::chrono::steady_clock::time_point::max()
+                         : start_time + timeout;
++    std::vector<uint64_t> sets;  // of each handle when the wait began
+ 
+     while (true) {
+       size_t first_signaled = std::numeric_limits<size_t>::max();
+@@ -321,6 +326,10 @@
+         continue;
+       }
+ 
++      if (sets.empty()) {
++        for (PosixConditionBase* handle : handles) sets.push_back(handle->sets());
++      }
++
+       if (wait_all) {
+         bool all_signaled = true;
+         for (size_t i = 0; i < handles.size(); ++i) {
+@@ -335,7 +344,7 @@
+         condition_met = all_signaled;
+       } else {
+         for (size_t i = 0; i < handles.size(); ++i) {
+-          if (handles[i]->signaled()) {
++          if (handles[i]->signaled() || handles[i]->set_since(sets[i])) {
+             first_signaled = i;
+             condition_met = true;
+             break;
+@@ -378,6 +387,15 @@
+  protected:
+   inline virtual bool signaled() const = 0;
+   inline virtual void post_execution() = 0;
++  // An event that is set releases the threads waiting at that moment, even when it is reset before
++  // they run again. All of these are called with mutex_ held.
++  virtual uint64_t sets() const { return 0; }
++  virtual bool set_since(uint64_t) const { return false; }
++  virtual uint64_t begin_wait() { return 0; }
++  virtual bool woken(uint64_t) const { return signaled(); }
++  virtual void end_wait(bool executed) {
++    if (executed) post_execution();
++  }
+   std::condition_variable cond_;
+   std::mutex mutex_;
+ };
+@@ -398,9 +416,23 @@
+ 
+   bool Signal() override {
+     auto lock = std::unique_lock<std::mutex>(mutex_);
+-    signal_ = true;
++    ++sets_;
++    if (!manual_reset_ && waiters_ > released_) {
++      ++released_;  // one thread takes it: the event is not signaled for a later one
++    } else {
++      signal_ = true;
++    }
+     cond_.notify_all();
+     return true;
++  }
++
++  // PulseEvent: only for the threads that wait now.
++  void Pulse() {
++    auto lock = std::unique_lock<std::mutex>(mutex_);
++    ++sets_;
++    if (!manual_reset_ && waiters_ > released_) ++released_;
++    signal_ = false;
++    cond_.notify_all();
+   }
+ 
+   void Reset() {
+@@ -415,6 +447,27 @@
+       signal_ = false;
+     }
+   }
++  uint64_t sets() const override { return sets_; }
++  bool set_since(uint64_t sets) const override { return manual_reset_ && sets_ != sets; }
++  uint64_t begin_wait() override {
++    ++waiters_;
++    return sets_;
++  }
++  bool woken(uint64_t sets) const override {
++    return signal_ || (manual_reset_ ? sets_ != sets : released_ > 0);
++  }
++  void end_wait(bool executed) override {
++    --waiters_;
++    if (!executed || manual_reset_) return;
++    if (released_) {
++      --released_;
++    } else {
++      signal_ = false;
++    }
++  }
++  uint64_t sets_ = 0;
++  uint32_t waiters_ = 0;   // threads in Wait
++  uint32_t released_ = 0;  // of them, how many an auto-reset event has let go
+   bool signal_;
+   const bool manual_reset_;
+ };
+@@ -1148,13 +1201,7 @@
+   ~PosixEvent() override = default;
+   void Set() override { handle_.Signal(); }
+   void Reset() override { handle_.Reset(); }
+-  void Pulse() override {
+-    using namespace std::chrono_literals;
+-    handle_.Signal();
+-    MaybeYield();
+-    Sleep(10us);
+-    handle_.Reset();
+-  }
++  void Pulse() override { handle_.Pulse(); }
+ };
+ 
+ std::unique_ptr<Event> Event::CreateManualResetEvent(bool initial_state) {
