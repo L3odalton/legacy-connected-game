@@ -213,13 +213,13 @@ Used from: `NhllegacyApp::OnPreSetup` (reads at launch), the overlay (writes on 
 | Key | Values / default | Applied | Set by | Meaning |
 |---|---|---|---|---|
 | `supersampling` | 1..2 (cap 2x) | restart (OnPreSetup sets `draw_resolution_scale_x/y`) | F1 Graphics > Image quality | Internal render scale. Capped at 2x because 3x/4x scaled buffers exceed 4 GB `maxStorageBufferRange`. `NHL_VK_SS` overrides. |
-| `render_1080p` | bool | restart (OnPreSetup sets SDK cvar `draw_resolution_scale_1_5x` and `half_pixel_offset=false`) | F1 Graphics > Internal render resolution; launchers | 1080p render (1.5x, section 3.1). Wins over `supersampling`, which is saved as 1 with it, so older builds draw 720p. `LoadRenderResolutionIndex`/`SaveRenderResolutionIndex` map 720p/1080p/1440p to both keys. `NHL_VK_SS=1.5` turns it on, any other `NHL_VK_SS` off. |
+| `render_1080p` | bool | restart (OnPreSetup sets SDK cvar `draw_resolution_scale_1_5x` and `half_pixel_offset=false`) | F1 Graphics > Resolution; launchers | 1080p render (1.5x, section 3.1). Wins over `supersampling`, which is saved as 1 with it, so older builds draw 720p. `LoadRenderResolutionIndex`/`SaveRenderResolutionIndex` map 720p/1080p/1440p to both keys. `NHL_VK_SS=1.5` turns it on, any other `NHL_VK_SS` off. |
 | `shadow_filter_linear` | bool, default on | live (SDK cvar `shadow_filter_linear`) | Soft shadows | Bilinear filtering of depth/shadow maps. |
 | `shadow_softness` | 0..4 | live (SDK cvar) | Developer > Shadows (advanced) | Extra depth-domain blur passes. |
 | `anisotropic` | 0..5 (0 off, 1..5 = 1x..16x), default 5 | live (`anisotropic_override`) | Texture filtering | Anisotropic filtering. |
 | `scene_aa` | bool, default on | live (`skip_guest_fxaa`; `scene_anti_aliasing` is `smaa` in both cases) | Anti-aliasing | On: SMAA 1x in place of the game's own FXAA pass, so on the scene only, never on HUD, text or menus. Off: neither filter, which also saves that pass. The game's own filter only through `NHL_SCENE_AA` (`original`, or `game` with its sample distances in host pixels), which overrides the key at launch. The key `fxaa` of older builds is ignored and stays in the file: it switched one more filter over the whole picture, and its 0 left the game's own filter on. So a file with `fxaa=0` gets the default, SMAA. |
 | `crowd` | 0 full (default), 1 empty seats, 2 off | live (`nhl::perf::SetCrowdMode`) | Performance > Crowd | Hides crowd draws (section 3.2). `NHL_CROWD` overrides. |
-| `scene_resolution` | 50 to 100, default 100 | live | Graphics > 3D scene resolution | Size of the 3D scene at the 720p render (section 3.5). |
+| `scene_resolution` | 50 to 100, default 100 | live | Graphics > Resolution, 360p, 480p and 540p | Size of the 3D scene at the 720p render (section 3.5). |
 | `scene_msaa` | bool, default on | live | Graphics > 2x MSAA | Off: the 3D scene has one sample at the 720p render (section 3.5; Low preset). |
 | `perf_hide` | bits, default 0 | live (`nhl::perf::SetHidden`); Coaches marked Restart (cached lists) | Performance > item toggles | Hidden cosmetic items (section 3.2). `NHL_PERF_HIDE` overrides. The officials bit (128) is ignored here. |
 | `four_officials` | bool, default off | live (`nhl::perf::SetHidden`) | Performance > Four officials | Two referees and two linesmen. `NHL_FOUR_OFFICIALS` and `NHL_PERF_HIDE` override. |
@@ -455,7 +455,7 @@ still clears and copies its reflections while performance mode hides them.
 
 ### 3.5 Scene resolution
 
-Setting "3D scene resolution" (`scene_resolution` in the ini, SDK cvar `scene_resolution_percent`, live, 50 to 100): only
+Settings "Resolution" 360p, 480p and 540p (`scene_resolution` in the ini, SDK cvar `scene_resolution_percent`, live, 50 to 100): only
 the main 3D scene is drawn smaller; post effects, HUD and text stay at 1280x720. Only at the 720p render, on the host
 render target path and without temporal anti-aliasing. No preset uses it: alone it gains about 3 fps at 85
 and 5 at 75 on a Radeon with two compute units, and thin sticks break up.
@@ -809,8 +809,8 @@ order, each row is a `RowBegin(label, help, control_width, restart)` / `RowEnd()
 | On-screen counter | FPS, Ping, Position, Background box, Frame details, 1% low, Frame time graph (the last three only with FPS) | toggles/combo | `DrawCounterSettings`; keys `show_fps`, `show_ping`, `hud_corner`, `hud_box`, `hud_details`, `hud_low`, `hud_graph` |
 | Display | Display | Windowed/Borderless/Fullscreen | `set_display_mode_(mode)` (live, persisted by the app) |
 | Display | Render resolution | 720p/1080p/1440p | `SaveWindowSize` + `set_window_size_` |
-| Image quality | Internal render resolution (Restart) | 720p / 1080p / 1440p | keys `render_1080p` + `supersampling` (`SaveRenderResolutionIndex`); shows the saved choice |
-| Image quality | 3D scene resolution | 100 / 85 / 75 / 67 / 50 %, disabled above 720p | cvars `scene_resolution_percent`, `skip_unread_resolves`, key `scene_resolution` (section 3.5) |
+| Image quality | Resolution (Restart) | 360p / 480p / 540p / 720p / 1080p / 1440p / 4K | keys `render_1080p` + `supersampling` (`SaveRenderResolutionIndex`); shows the saved choice |
+| Image quality | Resolution below 720p (live) | 50 / 67 / 75 % of the 3D scene | cvars `scene_resolution_percent`, `skip_unread_resolves`, key `scene_resolution` (section 3.5) |
 | Image quality | 2x MSAA | Toggle, disabled above 720p | cvar and key `scene_msaa` (section 3.5) |
 | Image quality | Upscaling (Restart) | Off / FSR 1 / CAS | only with `REX_HAS_FIDELITYFX_SDK`; cvar `present_effect`, key `ffx_effect` |
 | Image quality | Texture filtering | Off,1x..16x | cvar `anisotropic_override`, key `anisotropic` |

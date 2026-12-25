@@ -1660,7 +1660,7 @@ void NhlEnhancementsDialog::DrawGraphicsTab() {
     RowBegin("Window size",
              fullscreen ? "Fullscreen always uses your monitor's own size."
                         : "How big the game window is on your screen. It doesn't change how sharp the "
-                          "game looks; that's Internal render resolution below.",
+                          "game looks; that's Resolution below.",
              combo_w);
     const bool size_open = ImGui::BeginCombo("##size", preview, ImGuiComboFlags_NoArrowButton);
     rinkside::ComboChevron(size_open);
@@ -1702,48 +1702,42 @@ void NhlEnhancementsDialog::DrawGraphicsTab() {
 #endif
 
   rinkside::Section("Image quality");
-  // Internal render resolution: 720p, 1080p (1.5x), 1440p or 2160p (2x and 3x
-  // supersampling, nhl_settings.h). Restart-required, so this shows the saved
-  // choice, not what the running game uses.
+  // One list, as in the launcher: below 720p only the 3D scene is smaller (live), above all of it is
+  // larger (restart-required, so this shows the saved choice, not what the running game uses).
   static int render = nhl::LoadRenderResolutionIndex();
   {
-    if (reload) render = nhl::LoadRenderResolutionIndex();
-    static const char* const kRenders[] = {"720p (console)", "1080p (sharper)",
-                                           "1440p (needs a stronger GPU)",
-                                           "2160p (sharpest, needs a very strong GPU)"};
-    RowBegin("Internal render resolution",
-             "How many pixels the game draws before it's stretched to your screen. More pixels "
-             "means a sharper picture but more work for your graphics card. 720p is what the "
-             "console used and the lightest; 1080p is sharper and matches most monitors; 1440p "
-             "needs a strong graphics card (4x the pixels of 720p), 2160p a very strong one (9x).",
-             combo_w, true);
-    if (rinkside::Combo("##render", &render, kRenders, IM_ARRAYSIZE(kRenders))) {
-      nhl::SaveRenderResolutionIndex(render);
+    struct Resolution { const char* name; int render, scene; };
+    static const Resolution kResolutions[] = {{"360p", 0, 50},  {"480p", 0, 67},   {"540p", 0, 75}, {"720p", 0, 100},
+                                              {"1080p", 1, 100}, {"1440p", 2, 100}, {"4K", 3, 100}};
+    static int scene = nhl::LoadSceneResolution(/*fallback=*/100);
+    if (reload) {
+      render = nhl::LoadRenderResolutionIndex();
+      scene = nhl::LoadSceneResolution(/*fallback=*/100);
     }
-    RowEnd();
-  }
-  {
-    static const int kScenes[] = {100, 85, 75, 67, 50};
-    static const char* const kSceneNames[] = {"100 %", "85 %", "75 %", "67 %", "50 %"};
-    const auto saved_scene = [] {
-      const int saved = nhl::LoadSceneResolution(/*fallback=*/100);
-      for (int i = 0; i < IM_ARRAYSIZE(kScenes); ++i) {
-        if (saved >= kScenes[i]) return i;
+    const auto is_now = [](const Resolution& r) { return r.render == render && (render != 0 || r.scene == scene); };
+    std::string now = std::to_string(720 * scene / 100) + "p";
+    for (const Resolution& r : kResolutions) {
+      if (is_now(r)) now = r.name;
+    }
+    RowBegin("Resolution", nullptr, combo_w, true);
+    const bool open = ImGui::BeginCombo("##render", now.c_str(), ImGuiComboFlags_NoArrowButton);
+    rinkside::ComboChevron(open);
+    if (open) {
+      for (const Resolution& r : kResolutions) {
+        const bool chosen = is_now(r);
+        if (ImGui::Selectable(r.name, chosen) && !chosen) {
+          render = r.render;
+          scene = r.scene;
+          nhl::SaveRenderResolutionIndex(render);
+          nhl::SaveSceneResolution(scene);
+          REXCVAR_SET(scene_resolution_percent, scene);
+          REXCVAR_SET(skip_unread_resolves, scene < 100);
+        }
+        if (chosen) ImGui::SetItemDefaultFocus();
       }
-      return 0;
-    };
-    static int scene = saved_scene();
-    if (reload) scene = saved_scene();
-    // Only the 720p render has it.
-    ImGui::BeginDisabled(render != 0);
-    RowBegin("3D scene resolution", nullptr, combo_w);
-    if (rinkside::Combo("##scene", &scene, kSceneNames, IM_ARRAYSIZE(kSceneNames))) {
-      REXCVAR_SET(scene_resolution_percent, kScenes[scene]);
-      REXCVAR_SET(skip_unread_resolves, kScenes[scene] < 100);
-      nhl::SaveSceneResolution(kScenes[scene]);
+      ImGui::EndCombo();
     }
     RowEnd();
-    ImGui::EndDisabled();
   }
 #if defined(REX_HAS_FIDELITYFX_SDK)
   {
@@ -1827,17 +1821,14 @@ void NhlEnhancementsDialog::DrawGraphicsTab() {
     }
     RowEnd();
   }
-  {
+  if (render == 0) {  // above 720p it is always on
     bool msaa = REXCVAR_GET(scene_msaa);
-    // Only the 720p render can do without it.
-    ImGui::BeginDisabled(render != 0);
     RowBegin("2x MSAA", nullptr, ToggleWidth());
     if (rinkside::Toggle("##msaa", &msaa)) {
       REXCVAR_SET(scene_msaa, msaa);  // live
       nhl::SaveSceneMsaa(msaa);
     }
     RowEnd();
-    ImGui::EndDisabled();
   }
   {
     bool soften = REXCVAR_GET(shadow_filter_linear);
