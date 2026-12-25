@@ -1,0 +1,480 @@
+3D scene at less than full size, or with one sample
+
+scene_resolution_percent draws the main scene smaller and enlarges it in the resolve,
+before post effects and HUD. scene_msaa=false and shadow_map_msaa=false draw the scene
+and the shadow maps with one sample. Recognised by the game's surfaces (pitch 640 and
+800, 1280x720). The enlarging shaders (resolve_direct_*_upscale_cs.h) are not in the
+patch: setup_sdk.ps1 copies them from tools/sdk/shaders-1_5x/generated.
+
+Depends on: 05 (kDirectResolveUpscale), 07 (temporal_pass_, mip bias, sample count of the
+scene), 09 (direct resolves, skip_unread_resolves).
+Patch: rexglue-lc-10-reduced-scene.patch
+---
+ include/rex/graphics/flags.h                      |   3 +
+ include/rex/graphics/vulkan/command_processor.h   |  17 ++++++
+ include/rex/graphics/vulkan/render_target_cache.h |  25 +++++++++
+ src/graphics/pipeline/render_target/cache.cpp     |  19 +++++++
+ src/graphics/vulkan/command_processor.cpp         | 158 +++++++++++++++++++++++++++++++++++++++++++++++++++-
+ src/graphics/vulkan/render_target_cache.cpp       |  64 ++++++++++++++++++++-
+ 6 files changed, 282 insertions(+), 4 deletions(-)
+
+diff --git a/include/rex/graphics/flags.h b/include/rex/graphics/flags.h
+index d4472c1eff83..dd52bee2d5fc 100644
+--- a/include/rex/graphics/flags.h
++++ b/include/rex/graphics/flags.h
+@@ -49,6 +49,9 @@ REXCVAR_DECLARE(bool, native_2x_msaa);
+ REXCVAR_DECLARE(bool, snorm16_render_target_full_range);
+ REXCVAR_DECLARE(bool, mrt_edram_used_range_clamp_to_min);
+ REXCVAR_DECLARE(bool, direct_host_resolve);
++REXCVAR_DECLARE(int32_t, scene_resolution_percent);
++REXCVAR_DECLARE(bool, scene_msaa);
++REXCVAR_DECLARE(bool, shadow_map_msaa);
+ REXCVAR_DECLARE(bool, skip_unread_resolves);
+ 
+ // GPU Textures
+diff --git a/include/rex/graphics/vulkan/command_processor.h b/include/rex/graphics/vulkan/command_processor.h
+index f2768517acc0..a65fe7ec8102 100644
+--- a/include/rex/graphics/vulkan/command_processor.h
++++ b/include/rex/graphics/vulkan/command_processor.h
+@@ -542,6 +542,15 @@ class VulkanCommandProcessor : public CommandProcessor {
+   bool EnsureSwapFxaaSourceImage(uint32_t width, uint32_t height);
+   void DestroySwapFxaaSourceImage();
+ 
++  // The main 3D scene at less than its full size (scene_scale_).
++  void LatchSceneScale();
++  // The surface info the current draw or resolve is to use instead of the guest's:
++  // one sample where more aren't wanted (scene_msaa, shadow_map_msaa).
++  uint32_t GetSingleSampledSurfaceInfo(uint32_t surface_info) const;
++  static bool IsShadowMapSurface(uint32_t surface_info);
++  bool IsSceneDraw(const RegisterFile& regs) const;
++  void ReduceSceneViewport(const RegisterFile& regs, draw_util::ViewportInfo& viewport);
++
+   void UpdateDynamicState(const draw_util::ViewportInfo& viewport_info, bool primitive_polygonal,
+                           reg::RB_DEPTHCONTROL normalized_depth_control);
+   void UpdateSystemConstantValues(
+@@ -676,8 +685,16 @@ class VulkanCommandProcessor : public CommandProcessor {
+ 
+   std::unique_ptr<TemporalPass> temporal_pass_;
+ 
++  // Size of the main scene relative to the guest's in this frame (cvar
++  // scene_resolution_percent; 0 before the first frame), and whether the current
++  // draw is a part of it.
++  float scene_scale_ = 0.0f;
++  bool scene_reduced_draw_ = false;
+   // Latched with it: the scene and the shadow maps are drawn with one sample.
+   bool scene_single_sample_ = false;
++  bool shadow_single_sample_ = false;
++  std::string scene_refusal_logged_;
++
+   VkDescriptorPool shared_memory_and_edram_descriptor_pool_ = VK_NULL_HANDLE;
+   VkDescriptorSet shared_memory_and_edram_descriptor_set_;
+ 
+diff --git a/include/rex/graphics/vulkan/render_target_cache.h b/include/rex/graphics/vulkan/render_target_cache.h
+index ce73bffc0d39..85188e425592 100644
+--- a/include/rex/graphics/vulkan/render_target_cache.h
++++ b/include/rex/graphics/vulkan/render_target_cache.h
+@@ -122,6 +122,24 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
+ 
+   Path GetPath() const override { return path_; }
+ 
++  // The main 3D scene drawn smaller than 1280x720 (cvar scene_resolution_percent).
++  // The game draws it in two tiles of 640x720 side by side, each with render
++  // targets of its own; a reduced tile leaves room in them for a few pixels of its
++  // neighbour, which the upscaling in the resolve needs at the seam.
++  struct SceneReduction {
++    float scale;
++    bool has_left, has_right;  // whether another tile of the picture is there
++    xenos::MsaaSamples msaa_samples;  // of the tile: 2x, or 1x without scene_msaa
++  };
++  static constexpr uint32_t kSceneTileWidth = 640;
++  static constexpr uint32_t kSceneHeight = 720;
++  static constexpr uint32_t kSceneReductionMargin = 4;
++  // The render targets of the current draw have the reduced scene in them.
++  void SetSceneReduction(const SceneReduction& reduction) { scene_reduction_ = reduction; }
++  void ResetSceneReduction() { scene_reduction_.reset(); }
++  // Whether a reduced scene couldn't be resolved, so there must not be another.
++  bool scene_reduction_failed() const { return scene_reduction_failed_; }
++
+   // For skip_unread_resolves: whether it's on in this frame, a draw or the output
+   // reads guest memory, a frame ends.
+   void SetSkipUnreadResolves(bool skip) {
+@@ -803,6 +821,13 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
+     }
+   };
+ 
++  // From the first reduced draw into the scene's render targets to the resolve of
++  // their colour.
++  std::optional<SceneReduction> scene_reduction_;
++  bool scene_reduction_failed_ = false;
++  // Whether the resolve copies a tile of the scene, and the scene was reduced.
++  bool IsReducedSceneResolve(const draw_util::ResolveInfo& resolve_info) const;
++
+   struct ResolveReads {
+     uint32_t address;
+     uint32_t length;
+diff --git a/src/graphics/pipeline/render_target/cache.cpp b/src/graphics/pipeline/render_target/cache.cpp
+index 06fc5e59e14b..33515df82bc1 100644
+--- a/src/graphics/pipeline/render_target/cache.cpp
++++ b/src/graphics/pipeline/render_target/cache.cpp
+@@ -62,6 +62,25 @@ REXCVAR_DEFINE_BOOL(skip_unread_resolves, false, "GPU",
+                     "one is needed again, it's up to three frames old for a frame")
+     .lifecycle(rex::cvar::Lifecycle::kHotReload);
+ 
++REXCVAR_DEFINE_INT32(scene_resolution_percent, 100, "GPU",
++                     "Width and height the main 3D scene is drawn at, in percent of 1280x720. It "
++                     "is brought to full size before the post effects and the HUD. Needs "
++                     "resolution scale 1 and no temporal anti-aliasing")
++    .range(50, 100)
++    .lifecycle(rex::cvar::Lifecycle::kHotReload);
++
++REXCVAR_DEFINE_BOOL(scene_msaa, true, "GPU",
++                    "The 2x MSAA NHL Legacy draws its main scene and its reflections with. Without it "
++                    "they're drawn with one sample. Needs resolution scale 1 and no temporal "
++                    "anti-aliasing")
++    .lifecycle(rex::cvar::Lifecycle::kHotReload);
++
++REXCVAR_DEFINE_BOOL(shadow_map_msaa, false, "GPU",
++                    "With the cheaper render target passes: draw NHL Legacy's shadow maps with 4x MSAA "
++                    "like the console. The game reads only the first sample of a pixel, which is all "
++                    "that's drawn without it")
++    .lifecycle(rex::cvar::Lifecycle::kHotReload);
++
+ namespace rex::graphics {
+ 
+ bool g_cheaper_render_target_passes = false;
+diff --git a/src/graphics/vulkan/command_processor.cpp b/src/graphics/vulkan/command_processor.cpp
+index 189225414a56..dd85751aa664 100644
+--- a/src/graphics/vulkan/command_processor.cpp
++++ b/src/graphics/vulkan/command_processor.cpp
+@@ -963,6 +963,13 @@ bool VulkanCommandProcessor::ExecutePacketType3_EVENT_WRITE_ZPD(memory::RingBuff
+   if (!REXCVAR_GET(occlusion_query_enable) || !occlusion_query_resources_available_) {
+     return CommandProcessor::ExecutePacketType3_EVENT_WRITE_ZPD(reader, packet, count);
+   }
++  // A smaller scene or one with fewer samples lowers the counts
++  // (NormalizeOcclusionSamples does not know of either).
++  static bool seen = false;
++  if (!seen) {
++    seen = true;
++    REXGPU_INFO("[occlusion] the game counts samples");
++  }
+ 
+   const uint32_t kQueryFinished = rex::byte_swap(0xFFFFFEED);
+   assert_true(count == 1);
+@@ -2676,6 +2683,8 @@ void VulkanCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr, uint32_t frontb
+   // Until proven otherwise, for all the early exits.
+   last_swap_result_ = SwapResult::kFailed;
+   frame_log::Swap(frontbuffer_ptr);
++
++  LatchSceneScale();
+   render_target_cache_->OnGuestMemoryRead(frontbuffer_ptr & 0x1FFFFFFF,
+                                           frontbuffer_width * frontbuffer_height * 4);
+   render_target_cache_->OnFrameEnd();
+@@ -4093,10 +4102,35 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, uint32_t
+     return false;
+   };
+ 
++  if (!scene_scale_) {
++    LatchSceneScale();
++  }
++  // Everything below takes the sample count from the register. The guest's value is
++  // put back, so whoever else looks at it sees what the game wrote.
++  struct SurfaceInfoScope {
++    uint32_t& value;
++    const uint32_t guest;
++    ~SurfaceInfoScope() { value = guest; }
++  } surface_info_scope{(*register_file_)[XE_GPU_REG_RB_SURFACE_INFO],
++                       (*register_file_)[XE_GPU_REG_RB_SURFACE_INFO]};
++  surface_info_scope.value = GetSingleSampledSurfaceInfo(surface_info_scope.guest);
++
+   xenos::EdramMode edram_mode = regs.Get<reg::RB_MODECONTROL>().edram_mode;
+   if (edram_mode == xenos::EdramMode::kCopy) {
+     // Special copy handling.
+-    return IssueCopy();
++    if (surface_info_scope.value == surface_info_scope.guest) {
++      return IssueCopy();
++    }
++    // The game asks for the average of the two samples: there is only the first.
++    uint32_t& copy_control = (*register_file_)[XE_GPU_REG_RB_COPY_CONTROL];
++    const uint32_t guest_copy_control = copy_control;
++    reg::RB_COPY_CONTROL single_sampled;
++    single_sampled.value = guest_copy_control;
++    single_sampled.copy_sample_select = xenos::CopySampleSelect::k0;
++    copy_control = single_sampled.value;
++    const bool copied = IssueCopy();
++    copy_control = guest_copy_control;
++    return copied;
+   }
+ 
+   bool surface_pitch_is_zero = regs.Get<reg::RB_SURFACE_INFO>().surface_pitch == 0;
+@@ -4185,6 +4219,11 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, uint32_t
+   // updates done previously must be performed again because the updates done
+   // before the awaiting may be referencing objects destroyed by
+   // CompletedSubmissionUpdated.
++  scene_reduced_draw_ = scene_scale_ != 1.0f && IsSceneDraw(regs);
++  // The mips the full-size picture would use, halfway: all the way they'd shimmer.
++  texture_cache_->SetSceneMipBias(
++      scene_reduced_draw_ ? temporal_pass_->SceneMipBias() + 0.5f * std::log2(scene_scale_)
++                          : temporal_pass_->MipBias(regs));
+   for (uint32_t i = 0; i < 2; ++i) {
+     if (!BeginSubmission(true)) {
+       return draw_fail("begin_submission");
+@@ -4437,6 +4476,16 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, uint32_t
+       host_render_targets_used, pixel_shader && pixel_shader->writes_depth(), viewport_info);
+ 
+   temporal_pass_->AdjustViewport(regs, viewport_info);
++  if (scene_reduced_draw_) {
++    ReduceSceneViewport(regs, viewport_info);
++  }
++  if (surface_info_scope.value != surface_info_scope.guest &&
++      IsShadowMapSurface(surface_info_scope.guest) && viewport_info.xy_extent[0] &&
++      viewport_info.xy_extent[1]) {
++    // Where the first of the four samples is (3/8, 1/8), the only sample is now.
++    viewport_info.ndc_offset[0] += 2.0f * (0.5f - 0.375f) / float(viewport_info.xy_extent[0]);
++    viewport_info.ndc_offset[1] += 2.0f * (0.5f - 0.125f) / float(viewport_info.xy_extent[1]);
++  }
+   if (frame_log::Enabled()) {
+     frame_log::Draw(regs, uint32_t(prim_type), index_count, vertex_shader->ucode_data_hash(),
+                     pixel_shader ? pixel_shader->ucode_data_hash() : 0, normalized_depth_control,
+@@ -6523,6 +6572,101 @@ void VulkanCommandProcessor::DestroySwapFxaaSourceImage() {
+   swap_fxaa_source_layout_ = VK_IMAGE_LAYOUT_UNDEFINED;
+ }
+ 
++void VulkanCommandProcessor::LatchSceneScale() {
++  // Not in the middle of a frame: the tiles of the scene must have one size.
++  scene_scale_ = 1.0f;
++  scene_single_sample_ = false;
++  shadow_single_sample_ =
++      g_cheaper_render_target_passes && !REXCVAR_GET(shadow_map_msaa) && render_target_cache_ &&
++      render_target_cache_->GetPath() == RenderTargetCache::Path::kHostRenderTargets &&
++      !render_target_cache_->IsDrawResolutionScaled();
++  if (!render_target_cache_ || !temporal_pass_) return;
++  const int32_t percent = std::clamp(REXCVAR_GET(scene_resolution_percent), 50, 100);
++  const bool single_sample = !REXCVAR_GET(scene_msaa);
++  const char* refusal = nullptr;
++  if (temporal_pass_->active()) {
++    // It needs the scene's depth of this very frame, and at full size.
++    refusal = "temporal anti-aliasing is on";
++  } else if (render_target_cache_->GetPath() != RenderTargetCache::Path::kHostRenderTargets) {
++    refusal = "not with this render target path";
++  } else if (render_target_cache_->IsDrawResolutionScaled()) {
++    refusal = "the resolution scale is above 1";
++  } else if (render_target_cache_->scene_reduction_failed()) {
++    refusal = "a smaller scene could not be resolved";
++  }
++  if (!refusal) {
++    render_target_cache_->ResetSceneReduction();
++    scene_scale_ = float(percent) * 0.01f;
++    scene_single_sample_ = single_sample;
++  } else if ((percent < 100 || single_sample) && scene_refusal_logged_ != refusal) {
++    scene_refusal_logged_ = refusal;
++    REXGPU_INFO("[scene] scene_resolution_percent={} scene_msaa={} not used: {}", percent,
++                !single_sample, refusal);
++  }
++  // Only what a smaller scene is for, and never without it: the pictures may be old.
++  render_target_cache_->SetSkipUnreadResolves(scene_scale_ != 1.0f &&
++                                              REXCVAR_GET(skip_unread_resolves));
++}
++
++bool VulkanCommandProcessor::IsShadowMapSurface(uint32_t surface_info) {
++  // 768x768 in a surface 800 pixels wide, which nothing else uses.
++  reg::RB_SURFACE_INFO surface;
++  surface.value = surface_info;
++  return surface.surface_pitch == 800 && surface.msaa_samples == xenos::MsaaSamples::k4X;
++}
++
++uint32_t VulkanCommandProcessor::GetSingleSampledSurfaceInfo(uint32_t surface_info) const {
++  reg::RB_SURFACE_INFO surface;
++  surface.value = surface_info;
++  // The game clears with 4x MSAA rectangles in the same places. Those stay: with one
++  // sample a surface is the beginning of what it was, so they cover it.
++  if ((shadow_single_sample_ && IsShadowMapSurface(surface_info)) ||
++      (scene_single_sample_ && surface.msaa_samples == xenos::MsaaSamples::k2X &&
++       surface.surface_pitch == VulkanRenderTargetCache::kSceneTileWidth)) {
++    surface.msaa_samples = xenos::MsaaSamples::k1X;
++  }
++  return surface.value;
++}
++
++bool VulkanCommandProcessor::IsSceneDraw(const RegisterFile& regs) const {
++  // Nothing else in the game is drawn for a 1280x720 picture in a surface of half
++  // that width with 2x MSAA.
++  const auto surface = regs.Get<reg::RB_SURFACE_INFO>();
++  return surface.surface_pitch == VulkanRenderTargetCache::kSceneTileWidth &&
++         surface.msaa_samples == scene_msaa_samples() &&
++         regs.Get<reg::PA_CL_VTE_CNTL>().vport_x_scale_ena &&
++         std::abs(regs.Get<float>(XE_GPU_REG_PA_CL_VPORT_XSCALE)) ==
++             float(VulkanRenderTargetCache::kSceneTileWidth) &&
++         std::abs(regs.Get<float>(XE_GPU_REG_PA_CL_VPORT_YSCALE)) ==
++             float(VulkanRenderTargetCache::kSceneHeight) * 0.5f;
++}
++
++void VulkanCommandProcessor::ReduceSceneViewport(const RegisterFile& regs,
++                                                 draw_util::ViewportInfo& viewport) {
++  if (!viewport.xy_extent[0] || !viewport.xy_extent[1]) return;
++  // The viewport covers the reduced picture and the pixels around it, and the
++  // vertices go where they'd go in the full one, scaled.
++  constexpr float kMargin = float(VulkanRenderTargetCache::kSceneReductionMargin);
++  constexpr uint32_t kSize[] = {VulkanRenderTargetCache::kSceneTileWidth,
++                                VulkanRenderTargetCache::kSceneHeight};
++  for (uint32_t i = 0; i < 2; ++i) {
++    const float half_extent = float(viewport.xy_extent[i]) * 0.5f;
++    const uint32_t new_extent =
++        std::min(uint32_t(std::ceil(float(kSize[i]) * scene_scale_ + 2.0f * kMargin)), kSize[i]);
++    const float to_ndc = 2.0f / float(new_extent);
++    const float center =
++        (float(viewport.xy_offset[i]) + half_extent * (viewport.ndc_offset[i] + 1.0f)) *
++            scene_scale_ + kMargin;
++    viewport.ndc_scale[i] *= half_extent * scene_scale_ * to_ndc;
++    viewport.ndc_offset[i] = center * to_ndc - 1.0f;
++    viewport.xy_offset[i] = 0;
++    viewport.xy_extent[i] = new_extent;
++  }
++  const bool is_left = regs.Get<reg::PA_SC_WINDOW_OFFSET>().window_x_offset == 0;
++  render_target_cache_->SetSceneReduction(
++      {scene_scale_, !is_left, is_left, scene_msaa_samples()});
++}
++
+ void VulkanCommandProcessor::UpdateDynamicState(const draw_util::ViewportInfo& viewport_info,
+                                                 bool primitive_polygonal,
+                                                 reg::RB_DEPTHCONTROL normalized_depth_control) {
+@@ -6575,6 +6719,18 @@ void VulkanCommandProcessor::UpdateDynamicState(const draw_util::ViewportInfo& v
+   scissor_rect.offset.y = int32_t(scissor.offset[1]);
+   scissor_rect.extent.width = scissor.extent[0];
+   scissor_rect.extent.height = scissor.extent[1];
++  if (scene_reduced_draw_) {
++    // With what the upscaling reads around the picture.
++    constexpr float kMargin = float(VulkanRenderTargetCache::kSceneReductionMargin);
++    const float right = float(scissor.offset[0] + scissor.extent[0]) * scene_scale_;
++    const float bottom = float(scissor.offset[1] + scissor.extent[1]) * scene_scale_;
++    scissor_rect.offset.x = int32_t(float(scissor.offset[0]) * scene_scale_);
++    scissor_rect.offset.y = int32_t(float(scissor.offset[1]) * scene_scale_);
++    scissor_rect.extent.width =
++        uint32_t(std::ceil(right + 2.0f * kMargin)) - uint32_t(scissor_rect.offset.x);
++    scissor_rect.extent.height =
++        uint32_t(std::ceil(bottom + 2.0f * kMargin)) - uint32_t(scissor_rect.offset.y);
++  }
+   SetScissor(scissor_rect);
+ 
+   if (render_target_cache_->GetPath() == RenderTargetCache::Path::kHostRenderTargets) {
+diff --git a/src/graphics/vulkan/render_target_cache.cpp b/src/graphics/vulkan/render_target_cache.cpp
+index 0e0053cfaa5b..7abc4ee3e834 100644
+--- a/src/graphics/vulkan/render_target_cache.cpp
++++ b/src/graphics/vulkan/render_target_cache.cpp
+@@ -126,6 +126,10 @@ namespace shaders {
+ #include "../shaders/vulkan_spirv/resolve_direct_depth_1xmsaa_cs.h"
+ #include "../shaders/vulkan_spirv/resolve_direct_depth_1xmsaa_check_cs.h"
+ #include "../shaders/vulkan_spirv/resolve_direct_depth_2xmsaa_cs.h"
++#include "../shaders/vulkan_spirv/resolve_direct_color_1xmsaa_upscale_cs.h"
++#include "../shaders/vulkan_spirv/resolve_direct_color_2xmsaa_upscale_cs.h"
++#include "../shaders/vulkan_spirv/resolve_direct_depth_1xmsaa_upscale_cs.h"
++#include "../shaders/vulkan_spirv/resolve_direct_depth_2xmsaa_upscale_cs.h"
+ #include "../shaders/vulkan_spirv/resolve_direct_depth_2xmsaa_check_cs.h"
+ #include "../shaders/vulkan_spirv/resolve_fast_32bpp_1x2xmsaa_cs.h"
+ #include "../shaders/vulkan_spirv/resolve_fast_32bpp_1x2xmsaa_scaled_cs.h"
+@@ -1505,13 +1509,30 @@ bool VulkanRenderTargetCache::Resolve(const memory::Memory& memory,
+       DirectResolve direct_resolve = {};
+       bool direct_resolve_possible = false;
+       if (GetPath() == Path::kHostRenderTargets) {
+-        if (g_cheaper_render_target_passes && REXCVAR_GET(direct_host_resolve)) {
++        const bool reduced_scene = IsReducedSceneResolve(resolve_info);
++        if ((g_cheaper_render_target_passes && REXCVAR_GET(direct_host_resolve)) ||
++            reduced_scene) {
+           direct_resolve_possible =
+               PrepareDirectResolve(resolve_info, copy_shader, direct_resolve);
+           if (direct_resolve_possible) {
+             ++direct_resolve_success_count_;
+           } else {
+             ++direct_resolve_fallback_count_;
++            if (reduced_scene && !scene_reduction_failed_) {
++              scene_reduction_failed_ = true;
++              REXGPU_ERROR(
++                  "VulkanRenderTargetCache: Can't resolve the reduced scene ({} {}x{} at {},{} to "
++                  "{:08X}, shader {}, sample select {}), drawing it at full resolution from now on",
++                  resolve_info.IsCopyingDepth() ? "depth" : "color",
++                  resolve_info.coordinate_info.width_div_8 * 8, resolve_info.height_div_8 * 8,
++                  resolve_info.coordinate_info.edram_offset_x_div_8 * 8,
++                  resolve_info.coordinate_info.edram_offset_y_div_8 * 8,
++                  resolve_info.copy_dest_base, uint32_t(copy_shader),
++                  uint32_t(resolve_info.copy_dest_coordinate_info.copy_sample_select));
++            }
++          }
++          if (reduced_scene && !resolve_info.IsCopyingDepth()) {
++            scene_reduction_.reset();
+           }
+         }
+         if (!direct_resolve_possible || direct_resolve_check) {
+@@ -6900,7 +6921,18 @@ VkPipeline VulkanRenderTargetCache::GetDirectResolvePipeline(DirectResolvePipeli
+   const bool is_multisampled = key.dump_pipeline_key.msaa_samples != xenos::MsaaSamples::k1X;
+   const uint32_t* code;
+   size_t code_size;
+-  if (key.dump_pipeline_key.is_depth) {
++  if (key.dump_pipeline_key.resource_format == kDirectResolveUpscale) {
++    static constexpr std::pair<const uint32_t*, size_t> kUpscaleCode[2][2] = {
++        {{shaders::resolve_direct_color_1xmsaa_upscale_cs,
++          sizeof(shaders::resolve_direct_color_1xmsaa_upscale_cs)},
++         {shaders::resolve_direct_color_2xmsaa_upscale_cs,
++          sizeof(shaders::resolve_direct_color_2xmsaa_upscale_cs)}},
++        {{shaders::resolve_direct_depth_1xmsaa_upscale_cs,
++          sizeof(shaders::resolve_direct_depth_1xmsaa_upscale_cs)},
++         {shaders::resolve_direct_depth_2xmsaa_upscale_cs,
++          sizeof(shaders::resolve_direct_depth_2xmsaa_upscale_cs)}}};
++    std::tie(code, code_size) = kUpscaleCode[key.dump_pipeline_key.is_depth][is_multisampled];
++  } else if (key.dump_pipeline_key.is_depth) {
+     code = is_multisampled ? shaders::resolve_direct_depth_2xmsaa_cs
+                            : shaders::resolve_direct_depth_1xmsaa_cs;
+     code_size = is_multisampled ? sizeof(shaders::resolve_direct_depth_2xmsaa_cs)
+@@ -6981,6 +7013,16 @@ bool VulkanRenderTargetCache::IsResolveRedundant(const draw_util::ResolveInfo& r
+   return false;
+ }
+ 
++bool VulkanRenderTargetCache::IsReducedSceneResolve(
++    const draw_util::ResolveInfo& resolve_info) const {
++  const draw_util::ResolveEdramInfo& edram_info = resolve_info.IsCopyingDepth()
++                                                      ? resolve_info.depth_edram_info
++                                                      : resolve_info.color_edram_info;
++  return scene_reduction_ && edram_info.msaa_samples == scene_reduction_->msaa_samples &&
++         edram_info.pitch_tiles * xenos::kEdramTileWidthSamples == kSceneTileWidth &&
++         resolve_info.height_div_8 * 8 == kSceneHeight;
++}
++
+ bool VulkanRenderTargetCache::PrepareDirectResolve(const draw_util::ResolveInfo& resolve_info,
+                                                    draw_util::ResolveCopyShaderIndex copy_shader,
+                                                    DirectResolve& direct_resolve_out) {
+@@ -7076,12 +7118,22 @@ bool VulkanRenderTargetCache::PrepareDirectResolve(const draw_util::ResolveInfo&
+       source_x > 0x1FFF || source_y > 0x1FFF) {
+     return false;
+   }
++  const bool reduced_scene = IsReducedSceneResolve(resolve_info);
++  if (reduced_scene &&
++      (source_x || source_y || width != kSceneTileWidth ||
++       height != kSceneHeight || resolve_info.coordinate_info.edram_offset_x_div_8 ||
++       resolve_info.coordinate_info.edram_offset_y_div_8)) {
++    return false;
++  }
+ 
+   DirectResolvePipelineKey pipeline_key;
+   // The shader reads any multisampled image.
+   pipeline_key.dump_pipeline_key.msaa_samples =
+       is_multisampled ? xenos::MsaaSamples::k2X : xenos::MsaaSamples::k1X;
+   pipeline_key.dump_pipeline_key.is_depth = rt_key.is_depth;
++  if (reduced_scene) {
++    pipeline_key.dump_pipeline_key.resource_format = kDirectResolveUpscale;
++  }
+   pipeline_key.copy_shader = draw_util::ResolveCopyShaderIndex::kFast32bpp1x2xMSAA;
+   pipeline_key.draw_resolution_scaled = false;
+   direct_resolve_out.pipeline = GetDirectResolvePipeline(pipeline_key);
+@@ -7098,7 +7150,13 @@ bool VulkanRenderTargetCache::PrepareDirectResolve(const draw_util::ResolveInfo&
+                            : 0;
+   };
+   // See resolve_direct.xesli.
+-  direct_resolve_out.source_constant = source_x | (source_y << 13) |
++  const uint32_t source_position =
++      reduced_scene ? uint32_t(scene_reduction_->scale * 65536.0f) |
++                             (kSceneReductionMargin << 16) |
++                             (uint32_t(scene_reduction_->has_left) << 20) |
++                             (uint32_t(scene_reduction_->has_right) << 21)
++                       : source_x | (source_y << 13);
++  direct_resolve_out.source_constant = source_position |
+                                        (uint32_t(host_sample(first_sample)) << 26) |
+                                        (uint32_t(host_sample(1)) << 28) |
+                                        (uint32_t(is_full) << 30);

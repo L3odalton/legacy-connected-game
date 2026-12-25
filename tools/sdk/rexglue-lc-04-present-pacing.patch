@@ -1,0 +1,983 @@
+Present: V-Sync by setting, one paint per game frame, display timing
+
+vulkan_present_sync chooses FIFO or immediate. The UI is painted with the game's frames
+and by a timer only when none comes, instead of at the monitor's rate on top of them.
+Presenter::GetDisplayTiming gives the frame limiter refresh rate, vertical blanks and the
+last paint; IssueSwap's outcome is in last_swap_result. gpu_wait_yield takes the short
+wait for a register off the vsync cvar. "[present-pace]" in the log, once a second.
+
+Depends on: nothing of ours. Builds on its own: not tried.
+Patch: rexglue-lc-04-present-pacing.patch
+---
+ include/rex/graphics/flags.h                    |   1 +
+ include/rex/graphics/vulkan/command_processor.h |  13 +++
+ include/rex/ui/presenter.h                      | 100 ++++++++++------
+ src/graphics/command_processor.cpp              |  11 +-
+ src/graphics/vulkan/command_processor.cpp       |   8 +-
+ src/ui/presenter.cpp                            | 343 ++++++++++++++++++++++++++++++++++++++++++++----------
+ src/ui/vulkan/vulkan_presenter.cpp              |  81 +++++++++++--
+ 7 files changed, 444 insertions(+), 113 deletions(-)
+
+diff --git a/include/rex/graphics/flags.h b/include/rex/graphics/flags.h
+index d3aebf07500e..386f9c8ea025 100644
+--- a/include/rex/graphics/flags.h
++++ b/include/rex/graphics/flags.h
+@@ -15,6 +15,7 @@
+ 
+ // GPU Core
+ REXCVAR_DECLARE(bool, vsync);
++REXCVAR_DECLARE(bool, gpu_wait_yield);
+ REXCVAR_DECLARE(bool, clear_memory_page_state);
+ REXCVAR_DECLARE(bool, half_pixel_offset);
+ REXCVAR_DECLARE(bool, async_shader_compilation);
+diff --git a/include/rex/graphics/vulkan/command_processor.h b/include/rex/graphics/vulkan/command_processor.h
+index 38213cbe0aad..88d258461bd6 100644
+--- a/include/rex/graphics/vulkan/command_processor.h
++++ b/include/rex/graphics/vulkan/command_processor.h
+@@ -270,6 +270,18 @@ class VulkanCommandProcessor : public CommandProcessor {
+   void IssueSwap(uint32_t frontbuffer_ptr, uint32_t frontbuffer_width,
+                  uint32_t frontbuffer_height) override;
+ 
++  // What became of the image of the last IssueSwap. Only an image handed to the
++  // presenter is followed by a paint, so whoever paces the guest by the paints
++  // must not wait for one otherwise.
++  enum class SwapResult {
++    kImageHandedOver,
++    // A draw of the frame was skipped because its pipeline was new.
++    kSkippedForPipeline,
++    // No presenter, no front buffer, or an error.
++    kFailed,
++  };
++  SwapResult last_swap_result() const { return last_swap_result_; }
++
+   Shader* LoadShader(xenos::ShaderType shader_type, uint32_t guest_address,
+                      const uint32_t* host_address, uint32_t dword_count) override;
+ 
+@@ -552,6 +564,7 @@ class VulkanCommandProcessor : public CommandProcessor {
+   // Tracks whether any draw in the current frame used an async placeholder
+   // graphics pipeline and may have produced incomplete output.
+   bool frame_used_async_placeholder_pipeline_ = false;
++  SwapResult last_swap_result_ = SwapResult::kFailed;
+   // Guest frame index, since some transient resources can be reused across
+   // submissions. Values updated in the beginning of a frame.
+   uint64_t frame_current_ = 1;
+diff --git a/include/rex/ui/presenter.h b/include/rex/ui/presenter.h
+index 69581ccb29ce..5188b7e8bf38 100644
+--- a/include/rex/ui/presenter.h
++++ b/include/rex/ui/presenter.h
+@@ -13,6 +13,7 @@
+ #include <algorithm>
+ #include <array>
+ #include <atomic>
++#include <chrono>
+ #include <climits>
+ #include <cmath>
+ #include <condition_variable>
+@@ -372,9 +373,35 @@ class Presenter {
+   void AddUIDrawerFromUIThread(UIDrawer* drawer, size_t z_order);
+   void RemoveUIDrawerFromUIThread(UIDrawer* drawer);
+ 
+-  // Requests (re)painting with the UI if there's UI to draw.
++  // Requests (re)painting with the UI if there's UI to draw. During a paint (UI
++  // drawers do it after every draw) this only keeps the UI alive: the next guest
++  // frame carries it, and a timer repaints only if none comes.
+   void RequestUIPaintFromUIThread();
+ 
++  // What a frame limiter needs to know about the display. Callable from any
++  // thread, about the presenter that has a window.
++  struct DisplayTiming {
++    // Presents wait for the display (a FIFO swapchain).
++    bool vsync = false;
++    // Whole hertz as the OS reports it (59.94 may be 59 or 60), 0 if unknown.
++    int32_t refresh_hz = 0;
++    // Measured refresh period, 0 while there is no steady one (see
++    // SetVblankTimingWanted), and the time of a recent vertical blank.
++    int64_t vblank_period_ns = 0;
++    int64_t vblank_ns = 0;
++    // When the last new guest frame was handed to the swapchain, 0 if never.
++    int64_t guest_paint_ns = 0;
++    // Times are std::chrono::steady_clock nanoseconds.
++  };
++  static DisplayTiming GetDisplayTiming();
++  // Measuring the vertical blanks wakes a thread on each of them, so it is done
++  // only on request.
++  static void SetVblankTimingWanted(bool wanted);
++  // While set (a match is being played), the UI is painted only together with
++  // guest frames, unless the guest stalls, and the frame pacing is logged once a
++  // second ("[present-pace]").
++  static void SetGuestDrivesUI(bool guest_drives_ui);
++
+  protected:
+   enum class PaintResult {
+     kPresented,
+@@ -822,7 +849,11 @@ class Presenter {
+   // (not closed) is available in it, so doesn't check the surface painting
+   // connection state. Returns whether the window_->RequestPaint() call has been
+   // made.
+-  bool RequestPaintOrConnectionRecoveryViaWindow(bool force_ui_thread_paint_tick);
++  bool RequestPaintOrConnectionRecoveryViaWindow();
++
++  // Repaints the UI after a while if no guest frame has been painted until then.
++  void ScheduleUIRepaintFromUIThread();
++  void UIRepaintThread();
+ 
+   // Platform-specific function refreshing the monitor the current window
+   // surface is on, through the Surface or its Window. A reference to the
+@@ -845,23 +876,13 @@ class Presenter {
+   // kPresentedSuboptimal rather than kNotPresentedConnectionOutdated, the image
+   // has been successfully sent to the OS presentation at least.
+   PaintResult PaintAndPresent(bool execute_ui_drawers);
++  // Statistics, called by PaintAndPresent in the thread that has painted.
++  void NotePaint(bool presented);
+ 
+   void HandleUIDrawersChangeFromUIThread(bool drawers_were_empty);
+ 
+-  bool AreUITicksNeededFromUIThread() const {
+-    // UI drawing should be done, and painting needs to be possible (coarsely
+-    // checking because the actual connection state, including outdated, may be
+-    // currently unavailable from the UI thread).
+-    // There's no need to limit the frame rate manually if there is vertical
+-    // sync in the presentation already as that might result in inconsistent
+-    // frame pacing and potentially skipped vertical sync intervals.
+-    return !ui_drawers_.empty() && paint_mode_ != PaintMode::kNone &&
+-           !surface_paint_connection_has_implicit_vsync_;
+-  }
++  bool AreUITicksNeededFromUIThread() const;
+   void UpdateUITicksNeededFromUIThread();
+-  void WaitForUITickFromUIThread();
+-  // May be called from any thread.
+-  void ForceUIThreadPaintTick();
+ 
+   // Must be called only in the end of entry points - reinitialization of the
+   // presenter may be done by the handler if it was called from the UI thread
+@@ -934,6 +955,28 @@ class Presenter {
+   // repaint request anyway.
+   std::atomic<bool> ui_thread_paint_requested_{false};
+ 
++  // The delayed UI repaint (ScheduleUIRepaintFromUIThread), protected by the
++  // mutex. The mutex is never held together with paint_mode_mutex_.
++  std::mutex ui_repaint_mutex_;
++  std::condition_variable ui_repaint_condition_;
++  std::chrono::steady_clock::time_point ui_repaint_last_paint_{};
++  bool ui_repaint_scheduled_ = false;
++  bool ui_repaint_thread_shutdown_ = false;
++  std::thread ui_repaint_thread_;
++
++  // Written by the guest output thread, when it last delivered an image.
++  std::atomic<int64_t> guest_output_last_refresh_ns_{0};
++  // An image not painted before has been taken from the mailbox.
++  std::atomic<bool> guest_output_new_since_paint_{false};
++
++  // "[present-pace]" statistics, accessible only by the thread that paints (see
++  // paint_mode_). A start of 0 means not counting.
++  int64_t pace_window_start_ns_ = 0;
++  int64_t pace_last_frame_ns_ = 0;
++  uint32_t pace_paints_ = 0;
++  uint32_t pace_frames_ = 0;
++  std::vector<float> pace_intervals_ms_;
++
+   std::mutex guest_output_paint_config_mutex_;
+   // UI thread: writable, guest output thread: read-only.
+   GuestOutputPaintConfig guest_output_paint_config_;
+@@ -1003,13 +1046,8 @@ class Presenter {
+   bool surface_monitor_update_after_current_ui_thread_paint_ = false;
+   bool surface_monitor_old_potentially_disconnected_ = false;
+ 
+-  // Platform-specific, but implementation-agnostic parts, primarily for
+-  // limiting of the frame rate of the UI to avoid drawing the UI at extreme
+-  // frame rates wasting the CPU and the GPU resources and starving everything
+-  // else. The waits performed here must be interruptible by guest output
+-  // presentation requests to prevent adding arbitrary amounts of latency to it.
+-  // On Android and GTK, this is not needed, the frame rate of draw events is
+-  // limited to the display refresh rate internally.
++  // Platform-specific, but implementation-agnostic parts, for measuring the
++  // vertical blanks of the display the window is on (see DisplayTiming).
+ #if REX_PLATFORM_WIN32
+   static Microsoft::WRL::ComPtr<IDXGIOutput> GetDXGIOutputForMonitor(IDXGIFactory1* factory,
+                                                                      HMONITOR monitor);
+@@ -1032,30 +1070,20 @@ class Presenter {
+   // recreated when it's not current anymore and that becomes relevant.
+   Microsoft::WRL::ComPtr<IDXGIFactory1> dxgi_ui_tick_factory_;
+ 
+-  // Accessible only from the UI thread, though the value is taken from the
+-  // tick-mutex-protected variable.
+-  uint64_t dxgi_ui_tick_last_draw_ = 0;
+-
+   std::mutex dxgi_ui_tick_mutex_;
+-  uint64_t dxgi_ui_tick_last_vblank_ = 1;
+-  // If output is null or shutdown is true, the signal may not be sent, either
+-  // don't limit the frame rate in this case (an exceptional situation, such as
+-  // a failure to find the output in DXGI), or don't draw at all if the window
+-  // was removed from a connected monitor.
++  // Null if the output was not found in DXGI or the window is on no monitor:
++  // there is no timing then.
+   Microsoft::WRL::ComPtr<IDXGIOutput> dxgi_ui_tick_output_;
+   // To avoid allocating processing resources to the thread when nothing needs
+-  // the ticks (not drawing the UI), the thread waits for vertical blanking
+-  // intervals only when the UI drawing ticks are needed, and sleeping waiting
++  // the ticks, the thread waits for vertical blanking intervals only when they
++  // are wanted (SetVblankTimingWanted), and sleeping waiting
+   // for the control condition variable signals otherwise. Modifiable only from
+   // the UI thread, so readable by it without locking the mutex.
+   bool dxgi_ui_ticks_needed_ = false;
+   // The shutdown flag is modifiable only from the UI thread.
+   bool dxgi_ui_tick_thread_shutdown_ = false;
+-  bool dxgi_ui_tick_force_requested_ = false;
+ 
+   std::condition_variable dxgi_ui_tick_control_condition_;
+-  // May be signaled by guest output refreshing.
+-  std::condition_variable dxgi_ui_tick_signal_condition_;
+ 
+   std::thread dxgi_ui_tick_thread_;
+ #endif  // XE_PLATFORM
+diff --git a/src/graphics/command_processor.cpp b/src/graphics/command_processor.cpp
+index a7a966f93602..445f2e67a7d9 100644
+--- a/src/graphics/command_processor.cpp
++++ b/src/graphics/command_processor.cpp
+@@ -39,6 +39,12 @@
+ 
+ REXCVAR_DEFINE_BOOL(vsync, true, "GPU", "Enable vertical sync");
+ 
++REXCVAR_DEFINE_BOOL(gpu_wait_yield, true, "GPU",
++                    "While the command processor waits for a register or memory value, only "
++                    "yield between the checks (continues within microseconds, uses more CPU) "
++                    "instead of sleeping for at least 1 ms")
++    .lifecycle(rex::cvar::Lifecycle::kHotReload);
++
+ REXCVAR_DEFINE_BOOL(clear_memory_page_state, true, "GPU",
+                     "Refresh page-valid state from GPU-written memory at frame end. "
+                     "Disable for minor CPU overhead reduction, but may break memory coherency.")
+@@ -1309,8 +1315,9 @@ bool CommandProcessor::ExecutePacketType3_WAIT_REG_MEM(memory::RingBuffer* reade
+       // Wait.
+       if (wait >= 0x100) {
+         PrepareForWait();
+-        if (!REXCVAR_GET(vsync)) {
+-          // User wants it fast and dangerous.
++        if (REXCVAR_GET(gpu_wait_yield)) {
++          // Not tied to vsync, which only chooses the present mode: at high frame
++          // rates one sleep here is enough to miss a refresh.
+           rex::thread::MaybeYield();
+         } else {
+           rex::thread::Sleep(std::chrono::milliseconds(wait / 0x100));
+diff --git a/src/graphics/vulkan/command_processor.cpp b/src/graphics/vulkan/command_processor.cpp
+index bdb8360a4f43..aa066a2f045b 100644
+--- a/src/graphics/vulkan/command_processor.cpp
++++ b/src/graphics/vulkan/command_processor.cpp
+@@ -2624,6 +2624,8 @@ void VulkanCommandProcessor::OnGammaRampPWLValueWritten() {
+ void VulkanCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr, uint32_t frontbuffer_width,
+                                        uint32_t frontbuffer_height) {
+   SCOPE_profile_cpu_f("gpu");
++  // Until proven otherwise, for all the early exits.
++  last_swap_result_ = SwapResult::kFailed;
+   frame_log::Swap(frontbuffer_ptr);
+   vertex_buffers_in_sync_[0] = 0;
+   vertex_buffers_in_sync_[1] = 0;
+@@ -2662,6 +2664,7 @@ void VulkanCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr, uint32_t frontb
+           "usage in this frame");
+     }
+     EndSubmission(true);
++    last_swap_result_ = SwapResult::kSkippedForPipeline;
+     return;
+   }
+ 
+@@ -2769,7 +2772,7 @@ void VulkanCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr, uint32_t frontb
+   uint32_t display_width = std::max(uint32_t(1), uint32_t(video_mode.display_width));
+   uint32_t display_height = std::max(uint32_t(1), uint32_t(video_mode.display_height));
+ 
+-  presenter->RefreshGuestOutput(
++  const bool image_handed_over = presenter->RefreshGuestOutput(
+       guest_output_width, guest_output_height, display_width, display_height,
+       [this, guest_output_width, guest_output_height, frontbuffer_format, swap_texture_view,
+        swap_post_effect,
+@@ -3284,6 +3287,9 @@ void VulkanCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr, uint32_t frontb
+         EndSubmission(true);
+         return true;
+       });
++  if (image_handed_over) {
++    last_swap_result_ = SwapResult::kImageHandedOver;
++  }
+ 
+   // End the frame even if did not present for any reason (the image refresher
+   // was not called), to prevent leaking per-frame resources.
+diff --git a/src/ui/presenter.cpp b/src/ui/presenter.cpp
+index 549d60bde343..28c400675d96 100644
+--- a/src/ui/presenter.cpp
++++ b/src/ui/presenter.cpp
+@@ -12,6 +12,8 @@
+ #include <algorithm>
+ #include <atomic>
+ #include <cctype>
++#include <chrono>
++#include <cmath>
+ #include <utility>
+ 
+ #include <rex/assert.h>
+@@ -276,11 +278,66 @@ GuestOutputPaintConfig BuildGuestOutputPaintConfigFromCVar() {
+   return config;
+ }
+ 
++// The display as the frame limiter sees it, see Presenter::GetDisplayTiming.
++// There is one presenter with a window, and the values are read by a thread that
++// doesn't know it.
++std::atomic<bool> g_display_vsync{false};
++std::atomic<int32_t> g_display_refresh_hz{0};
++std::atomic<int64_t> g_display_vblank_period_ns{0};
++std::atomic<int64_t> g_display_vblank_ns{0};
++std::atomic<int64_t> g_display_guest_paint_ns{0};
++std::atomic<bool> g_vblank_timing_wanted{false};
++std::atomic<bool> g_guest_drives_ui{false};
++
++// The UI repaints itself this long after the last paint unless a guest frame came
++// first. A little over a 60 Hz frame, so a guest at 60 fps or more leaves nothing
++// to do, and a 30 fps menu gets one UI paint between two of its frames.
++constexpr std::chrono::milliseconds kUIRepaintInterval(20);
++// On a slow display (30 Hz TV modes, 48 Hz) a paint waits for the display longer
++// than that with FIFO. The repaint would come due during it and take the refresh
++// after it from the next guest frame, so there it's a little over a refresh.
++std::chrono::nanoseconds UIRepaintInterval() {
++  std::chrono::nanoseconds interval = kUIRepaintInterval;
++  if (const int32_t refresh_hz = g_display_refresh_hz.load(std::memory_order_relaxed);
++      refresh_hz > 0) {
++    interval = std::max(interval, std::chrono::nanoseconds(1'250'000'000 / refresh_hz));
++  }
++  return interval;
++}
++// While the guest drives the UI, the UI repaints itself only once the guest has
++// delivered nothing for this long (loading): a repaint of the old image just
++// before a late guest frame would delay that frame, by a whole refresh with FIFO.
++constexpr std::chrono::milliseconds kGuestStallInterval(100);
++
++int64_t SteadyNowNs() {
++  return std::chrono::duration_cast<std::chrono::nanoseconds>(
++             std::chrono::steady_clock::now().time_since_epoch())
++      .count();
++}
++
+ }  // namespace
+ 
+ namespace rex {
+ namespace ui {
+ 
++Presenter::DisplayTiming Presenter::GetDisplayTiming() {
++  DisplayTiming timing;
++  timing.vsync = g_display_vsync.load(std::memory_order_relaxed);
++  timing.refresh_hz = g_display_refresh_hz.load(std::memory_order_relaxed);
++  timing.vblank_period_ns = g_display_vblank_period_ns.load(std::memory_order_relaxed);
++  timing.vblank_ns = g_display_vblank_ns.load(std::memory_order_relaxed);
++  timing.guest_paint_ns = g_display_guest_paint_ns.load(std::memory_order_relaxed);
++  return timing;
++}
++
++void Presenter::SetVblankTimingWanted(bool wanted) {
++  g_vblank_timing_wanted.store(wanted, std::memory_order_relaxed);
++}
++
++void Presenter::SetGuestDrivesUI(bool guest_drives_ui) {
++  g_guest_drives_ui.store(guest_drives_ui, std::memory_order_relaxed);
++}
++
+ void Presenter::FatalErrorHostGpuLossCallback([[maybe_unused]] bool is_responsible,
+                                               [[maybe_unused]] bool statically_from_ui_thread) {
+   rex::FatalError("Graphics device lost (probably due to an internal error)");
+@@ -291,6 +348,15 @@ Presenter::~Presenter() {
+   // it if needed.
+   assert_false(is_executing_ui_drawers_);
+ 
++  if (ui_repaint_thread_.joinable()) {
++    {
++      std::scoped_lock<std::mutex> ui_repaint_lock(ui_repaint_mutex_);
++      ui_repaint_thread_shutdown_ = true;
++    }
++    ui_repaint_condition_.notify_all();
++    ui_repaint_thread_.join();
++  }
++
+ #if REX_PLATFORM_WIN32
+   if (dxgi_ui_tick_thread_.joinable()) {
+     {
+@@ -374,7 +440,7 @@ void Presenter::SetWindowSurfaceFromUIThread(Window* new_window, Surface* new_su
+     // Request to paint as soon as possible in the UI thread if connected
+     // successfully.
+     if (request_repaint) {
+-      RequestPaintOrConnectionRecoveryViaWindow(true);
++      RequestPaintOrConnectionRecoveryViaWindow();
+     }
+   }
+ }
+@@ -426,7 +492,7 @@ void Presenter::OnSurfaceResizeFromUIThread() {
+ 
+   // Request to repaint as soon as possible in the UI thread if needed.
+   if (request_repaint) {
+-    RequestPaintOrConnectionRecoveryViaWindow(true);
++    RequestPaintOrConnectionRecoveryViaWindow();
+   }
+ }
+ 
+@@ -438,6 +504,9 @@ void Presenter::PaintFromUIThread(bool force_paint) {
+   // OS (which will still be live even if the window goes outside any monitor).
+   // But a surface check still won't cause harm, for simplicity.
+   if (!InSurfaceOnMonitorFromUIThread()) {
++    // Drop the request too: a flag left set would make every later request look
++    // pending already, and nothing else would ask the window to paint again.
++    ui_thread_paint_requested_.store(false, std::memory_order_relaxed);
+     return;
+   }
+ 
+@@ -465,7 +534,7 @@ void Presenter::PaintFromUIThread(bool force_paint) {
+     do_paint = true;
+   }
+   PaintResult paint_result = PaintResult::kNotPresented;
+-  bool request_repaint_at_tick = false;
++  bool request_repaint_later = false;
+   bool request_repaint_immediately = false;
+   if (do_paint) {
+     // Take ownership of painting if it's currently owned by the guest output
+@@ -492,12 +561,6 @@ void Presenter::PaintFromUIThread(bool force_paint) {
+       // is consistent with painting from the UI thread.
+       SetPaintModeFromUIThread(PaintMode::kUIThreadOnRequest);
+ 
+-      // Limit the frame rate of the UI, usually to the monitor refresh rate,
+-      // in a way so that the UI won't be stealing all the remaining GPU
+-      // resources if it's repainted continuously, and the window system itself
+-      // doesn't limit the frame rate.
+-      WaitForUITickFromUIThread();
+-
+       paint_result = PaintAndPresent(draw_ui);
+       if (surface_paint_connection_state_ == SurfacePaintConnectionState::kConnectedOutdated) {
+         // Request another PaintFromUIThread which will try to recover from the
+@@ -566,12 +629,19 @@ void Presenter::PaintFromUIThread(bool force_paint) {
+       request_repaint_immediately = true;
+     }
+     if (request_ui_paint_after_current_ui_thread_paint_ && !ui_drawers_.empty()) {
+-      request_repaint_at_tick = true;
++      request_repaint_later = true;
+     }
+   }
+-  if (request_repaint_at_tick || request_repaint_immediately) {
+-    RequestPaintOrConnectionRecoveryViaWindow(request_repaint_immediately);
++  if (request_repaint_immediately) {
++    RequestPaintOrConnectionRecoveryViaWindow();
++  } else if (request_repaint_later) {
++    // UI drawers ask for this after every draw. Following it at once repainted
++    // the window at the monitor's refresh rate on top of the guest frames, which
++    // carry the UI anyway.
++    ScheduleUIRepaintFromUIThread();
+   }
++  // Pick up a change of what the frame limiter needs.
++  UpdateUITicksNeededFromUIThread();
+ }
+ 
+ bool Presenter::RefreshGuestOutput(
+@@ -641,6 +711,8 @@ bool Presenter::RefreshGuestOutput(
+     guest_output_mailbox_writable_ = (3 - last_acquired - guest_output_mailbox_writable_) % 3;
+   }
+ 
++  guest_output_last_refresh_ns_.store(SteadyNowNs(), std::memory_order_relaxed);
++
+   // Trigger the presentation on the host.
+   PaintResult paint_result = PaintResult::kNotPresented;
+   {
+@@ -651,14 +723,14 @@ bool Presenter::RefreshGuestOutput(
+         break;
+       case PaintMode::kUIThreadOnRequest:
+         // Only window paint requesting is accessible.
+-        RequestPaintOrConnectionRecoveryViaWindow(true);
++        RequestPaintOrConnectionRecoveryViaWindow();
+         break;
+       case PaintMode::kGuestOutputThreadImmediately:
+         // Both painting and window paint requesting are accessible.
+         if (surface_paint_connection_state_ == SurfacePaintConnectionState::kConnectedPaintable) {
+           paint_result = PaintAndPresent(false);
+           if (surface_paint_connection_state_ == SurfacePaintConnectionState::kConnectedOutdated) {
+-            RequestPaintOrConnectionRecoveryViaWindow(true);
++            RequestPaintOrConnectionRecoveryViaWindow();
+           }
+         }
+         break;
+@@ -735,7 +807,7 @@ void Presenter::SetGuestOutputPaintConfigFromUIThread(const GuestOutputPaintConf
+         // instance, a UI drawer.
+         request_guest_output_paint_after_current_ui_thread_paint_ = true;
+       } else {
+-        RequestPaintOrConnectionRecoveryViaWindow(true);
++        RequestPaintOrConnectionRecoveryViaWindow();
+       }
+     }
+   }
+@@ -819,7 +891,9 @@ bool Presenter::InitializeCommonSurfaceIndependent() {
+     guest_output_paint_config_ = BuildGuestOutputPaintConfigFromCVar();
+   }
+ 
+-  // Initialize UI frame rate limiting.
++  ui_repaint_thread_ = std::thread(&Presenter::UIRepaintThread, this);
++
++  // Initialize display vertical blank timing.
+ #if REX_PLATFORM_WIN32
+   dxgi_ui_tick_thread_ = std::thread(&Presenter::DXGIUITickThread, this);
+ #endif  // XE_PLATFORM
+@@ -867,6 +941,9 @@ std::unique_lock<std::mutex> Presenter::ConsumeGuestOutput(
+     desired_acquired_and_ready =
+         (old_acquired_and_ready & ~uint32_t(3)) | (old_acquired_and_ready >> 2);
+   }
++  if (old_acquired_and_ready != desired_acquired_and_ready) {
++    guest_output_new_since_paint_.store(true, std::memory_order_relaxed);
++  }
+   uint32_t mailbox_index = desired_acquired_and_ready & 3;
+   // Give the current acquired image to the caller, or UINT32_MAX if it's
+   // inactive.
+@@ -1363,6 +1440,7 @@ void Presenter::DisconnectPaintingFromSurfaceFromUIThread(SurfacePaintConnection
+   }
+   surface_paint_connection_state_ = new_state;
+   surface_paint_connection_has_implicit_vsync_ = false;
++  g_display_vsync.store(false, std::memory_order_relaxed);
+   surface_width_in_paint_connection_ = 0;
+   surface_height_in_paint_connection_ = 0;
+ }
+@@ -1411,6 +1489,7 @@ void Presenter::UpdateSurfacePaintConnectionFromUIThread(bool* repaint_needed_ou
+           surface_paint_connection_was_optimal_at_successful_paint_ = false;
+           surface_paint_connection_state_ = SurfacePaintConnectionState::kConnectedPaintable;
+           surface_paint_connection_has_implicit_vsync_ = is_vsync_implicit;
++          g_display_vsync.store(is_vsync_implicit, std::memory_order_relaxed);
+           surface_width_in_paint_connection_ = surface_width;
+           surface_height_in_paint_connection_ = surface_height;
+           if (!is_reconnect) {
+@@ -1435,7 +1514,7 @@ void Presenter::UpdateSurfacePaintConnectionFromUIThread(bool* repaint_needed_ou
+   }
+ }
+ 
+-bool Presenter::RequestPaintOrConnectionRecoveryViaWindow(bool force_ui_thread_paint_tick) {
++bool Presenter::RequestPaintOrConnectionRecoveryViaWindow() {
+   // Can be called from any thread if an existing window_ is available in it,
+   // and it's known to have a Surface that will be the same throughout this
+   // call - not doing any checks whether this request can be satisfied
+@@ -1446,13 +1525,58 @@ bool Presenter::RequestPaintOrConnectionRecoveryViaWindow(bool force_ui_thread_p
+     // Invalidation pending already, no need to do it twice.
+     return false;
+   }
+-  if (force_ui_thread_paint_tick) {
+-    ForceUIThreadPaintTick();
+-  }
+   window_->RequestPaint();
+   return true;
+ }
+ 
++void Presenter::ScheduleUIRepaintFromUIThread() {
++  bool was_scheduled;
++  {
++    std::scoped_lock<std::mutex> ui_repaint_lock(ui_repaint_mutex_);
++    ui_repaint_last_paint_ = std::chrono::steady_clock::now();
++    was_scheduled = std::exchange(ui_repaint_scheduled_, true);
++  }
++  // If already scheduled, the time has only moved further away: the thread sees
++  // that when it wakes up, no need to wake it for every paint.
++  if (!was_scheduled) {
++    ui_repaint_condition_.notify_all();
++  }
++}
++
++void Presenter::UIRepaintThread() {
++  std::unique_lock<std::mutex> ui_repaint_lock(ui_repaint_mutex_);
++  while (!ui_repaint_thread_shutdown_) {
++    if (!ui_repaint_scheduled_) {
++      ui_repaint_condition_.wait(ui_repaint_lock);
++      continue;
++    }
++    std::chrono::steady_clock::time_point due =
++        ui_repaint_last_paint_ +
++        std::chrono::duration_cast<std::chrono::steady_clock::duration>(UIRepaintInterval());
++    if (g_guest_drives_ui.load(std::memory_order_relaxed)) {
++      const std::chrono::steady_clock::time_point last_refresh{
++          std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::nanoseconds(
++              guest_output_last_refresh_ns_.load(std::memory_order_relaxed)))};
++      due = std::max(due, last_refresh + kGuestStallInterval);
++    }
++    if (std::chrono::steady_clock::now() < due) {
++      ui_repaint_condition_.wait_until(ui_repaint_lock, due);
++      continue;
++    }
++    ui_repaint_scheduled_ = false;
++    ui_repaint_lock.unlock();
++    {
++      // The window may be used from here under the same rule as by the guest
++      // output thread: only while the paint mode says so.
++      std::lock_guard<std::mutex> paint_mode_mutex_lock(paint_mode_mutex_);
++      if (paint_mode_ == PaintMode::kUIThreadOnRequest) {
++        window_->RequestPaint();
++      }
++    }
++    ui_repaint_lock.lock();
++  }
++}
++
+ void Presenter::UpdateSurfaceMonitorFromUIThread(bool old_monitor_potentially_disconnected) {
+   // For dropping the monitor when the window is closing and is losing its
+   // surface, the existence of `surface_` (which implies that `window_` exists
+@@ -1468,6 +1592,24 @@ void Presenter::UpdateSurfaceMonitorFromUIThread(bool old_monitor_potentially_di
+       surface_new_win32_monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONULL);
+     }
+   }
++  // Every time, not only for another monitor: the mode of this one may have
++  // changed. A minimized window has none and keeps the last rate.
++  if (surface_new_win32_monitor) {
++    MONITORINFOEXW monitor_info = {};
++    monitor_info.cbSize = sizeof(monitor_info);
++    DEVMODEW mode = {};
++    mode.dmSize = sizeof(mode);
++    int32_t refresh_hz = 0;
++    // 0 and 1 stand for "the default rate of the hardware", not for a number.
++    if (GetMonitorInfoW(surface_new_win32_monitor, &monitor_info) &&
++        EnumDisplaySettingsExW(monitor_info.szDevice, ENUM_CURRENT_SETTINGS, &mode, 0) &&
++        mode.dmDisplayFrequency > 1) {
++      refresh_hz = int32_t(mode.dmDisplayFrequency);
++    }
++    if (g_display_refresh_hz.exchange(refresh_hz, std::memory_order_relaxed) != refresh_hz) {
++      REXLOG_INFO("Presenter: display refresh rate {} Hz", refresh_hz);
++    }
++  }
+   if (old_monitor_potentially_disconnected || surface_win32_monitor_ != surface_new_win32_monitor) {
+     surface_win32_monitor_ = surface_new_win32_monitor;
+     if (dxgi_ui_tick_factory_ && !dxgi_ui_tick_factory_->IsCurrent()) {
+@@ -1545,9 +1687,63 @@ Presenter::PaintResult Presenter::PaintAndPresent(bool execute_ui_drawers) {
+       // Another issue not directly related to the surface connection.
+       break;
+   }
++  NotePaint(result == PaintResult::kPresented || result == PaintResult::kPresentedSuboptimal);
+   return result;
+ }
+ 
++void Presenter::NotePaint(bool presented) {
++  const int64_t now = SteadyNowNs();
++  const bool new_guest_frame =
++      presented && guest_output_new_since_paint_.exchange(false, std::memory_order_relaxed);
++  if (new_guest_frame) {
++    g_display_guest_paint_ns.store(now, std::memory_order_relaxed);
++  }
++  if (!g_guest_drives_ui.load(std::memory_order_relaxed)) {
++    pace_window_start_ns_ = 0;
++    return;
++  }
++  if (!pace_window_start_ns_) {
++    pace_window_start_ns_ = now;
++    pace_last_frame_ns_ = 0;
++    pace_paints_ = 0;
++    pace_frames_ = 0;
++    pace_intervals_ms_.clear();
++  }
++  ++pace_paints_;
++  if (new_guest_frame) {
++    ++pace_frames_;
++    if (pace_last_frame_ns_) {
++      pace_intervals_ms_.push_back(float(double(now - pace_last_frame_ns_) * 1e-6));
++    }
++    pace_last_frame_ns_ = now;
++  }
++  const int64_t elapsed = now - pace_window_start_ns_;
++  if (elapsed < 1'000'000'000) {
++    return;
++  }
++  double mean = 0.0, median = 0.0, worst = 0.0;
++  size_t late = 0;
++  if (!pace_intervals_ms_.empty()) {
++    std::sort(pace_intervals_ms_.begin(), pace_intervals_ms_.end());
++    median = pace_intervals_ms_[pace_intervals_ms_.size() / 2];
++    worst = pace_intervals_ms_.back();
++    for (float interval : pace_intervals_ms_) {
++      mean += interval;
++      late += interval > median * 1.5;
++    }
++    mean /= double(pace_intervals_ms_.size());
++  }
++  REXLOG_INFO(
++      "[present-pace] frames={} mean_ms={:.2f} median_ms={:.2f} worst_ms={:.2f} late={} paints={} "
++      "window_ms={:.0f}",
++      pace_frames_, mean, median, worst, late, pace_paints_, double(elapsed) * 1e-6);
++  // The last frame's time stays, so the interval across two windows is counted.
++  pace_window_start_ns_ = now;
++  pace_paints_ = 0;
++  pace_frames_ = 0;
++  pace_intervals_ms_.clear();
++}
++
+ void Presenter::HandleUIDrawersChangeFromUIThread(bool drawers_were_empty) {
+   if (is_in_ui_thread_paint_) {
+     // Defer the refresh so no dangerous lifecycle-related changes happen during
+@@ -1570,8 +1766,6 @@ void Presenter::HandleUIDrawersChangeFromUIThread(bool drawers_were_empty) {
+     // Require the UI thread to paint if it needs the UI, or let the guest
+     // output thread paint immediately if not.
+     SetPaintModeFromUIThread(GetDesiredPaintModeFromUIThread(true));
+-    // Make sure the ticks for limiting the UI frame rate are sent.
+-    UpdateUITicksNeededFromUIThread();
+   }
+ 
+   // Request painting so the changes to the UI drawer list are reflected as
+@@ -1582,10 +1776,15 @@ void Presenter::HandleUIDrawersChangeFromUIThread(bool drawers_were_empty) {
+   // The coarse painting availability (and thus the availability of `window_`,
+   // which is required for the paint mode to be anything else than kNone) has
+   // already been checked above.
+-  ForceUIThreadPaintTick();
+   window_->RequestPaint();
+ }
+ 
++bool Presenter::AreUITicksNeededFromUIThread() const {
++  // Coarse check via paint_mode_, as the actual connection state may currently
++  // be unavailable from the UI thread.
++  return paint_mode_ != PaintMode::kNone && g_vblank_timing_wanted.load(std::memory_order_relaxed);
++}
++
+ void Presenter::UpdateUITicksNeededFromUIThread() {
+ #if REX_PLATFORM_WIN32
+   bool new_needed = AreUITicksNeededFromUIThread();
+@@ -1604,42 +1803,6 @@ void Presenter::UpdateUITicksNeededFromUIThread() {
+ #endif
+ }
+ 
+-void Presenter::WaitForUITickFromUIThread() {
+-#if REX_PLATFORM_WIN32
+-  if (!AreUITicksNeededFromUIThread()) {
+-    return;
+-  }
+-  std::unique_lock<std::mutex> dxgi_ui_tick_lock(dxgi_ui_tick_mutex_);
+-  uint64_t last_vblank_before_wait = dxgi_ui_tick_last_vblank_;
+-  while (true) {
+-    // Guest output present requests should interrupt the wait as quickly as
+-    // possible as they should be fulfilled as early as possible.
+-    if (dxgi_ui_tick_force_requested_) {
+-      dxgi_ui_tick_force_requested_ = false;
+-      return;
+-    }
+-    if (!AreDXGIUITicksWaitable(dxgi_ui_tick_lock)) {
+-      return;
+-    }
+-    if (dxgi_ui_tick_last_vblank_ > dxgi_ui_tick_last_draw_) {
+-      // If there have been multiple vblanks during the wait for some reason,
+-      // next time draw the UI immediately.
+-      dxgi_ui_tick_last_draw_ =
+-          std::min(last_vblank_before_wait + uint64_t(1), dxgi_ui_tick_last_vblank_);
+-      return;
+-    }
+-    dxgi_ui_tick_signal_condition_.wait(dxgi_ui_tick_lock);
+-  }
+-#endif  // XE_PLATFORM
+-}
+-
+-void Presenter::ForceUIThreadPaintTick() {
+-#if REX_PLATFORM_WIN32
+-  std::scoped_lock<std::mutex> dxgi_ui_tick_lock(dxgi_ui_tick_mutex_);
+-  dxgi_ui_tick_force_requested_ = true;
+-#endif  // XE_PLATFORM
+-}
+-
+ #if REX_PLATFORM_WIN32
+ Microsoft::WRL::ComPtr<IDXGIOutput> Presenter::GetDXGIOutputForMonitor(IDXGIFactory1* factory,
+                                                                        HMONITOR monitor) {
+@@ -1659,13 +1822,64 @@ Microsoft::WRL::ComPtr<IDXGIOutput> Presenter::GetDXGIOutputForMonitor(IDXGIFact
+   return nullptr;
+ }
+ 
++namespace {
++
++// Follows the display's vertical blanks. The thread waiting for them wakes up
++// with some jitter, so the time of the last one alone is no clock: phase and
++// period are smoothed over many. Counts as locked only after a run of evenly
++// spaced single refreshes. On a variable refresh rate display the blanks follow
++// our own presents, whole refreshes seem to be missing or come early, and it
++// stays unlocked - locking onto that would be the limiter chasing itself.
++class VblankClock {
++ public:
++  void Reset() {
++    count_ = 0;
++    g_display_vblank_period_ns.store(0, std::memory_order_relaxed);
++  }
++
++  void OnVblank(int64_t now, int32_t refresh_hz) {
++    if (refresh_hz <= 0) {
++      Reset();
++      return;
++    }
++    const double nominal = 1e9 / refresh_hz;
++    if (count_) {
++      const double error = double(now - phase_) - period_;
++      if (std::abs(error) < period_ * 0.25) {
++        phase_ += int64_t(period_ + error * 0.05);
++        // The nominal rate is a whole number (59 for 59.94 Hz), hence the 2 %.
++        period_ = std::clamp(period_ + error * 0.001, nominal * 0.98, nominal * 1.02);
++        if (++count_ >= kLockCount) {
++          g_display_vblank_ns.store(phase_, std::memory_order_relaxed);
++          g_display_vblank_period_ns.store(int64_t(period_), std::memory_order_relaxed);
++        }
++        return;
++      }
++    }
++    Reset();
++    phase_ = now;
++    period_ = nominal;
++    count_ = 1;
++  }
++
++ private:
++  static constexpr uint32_t kLockCount = 240;
++  int64_t phase_ = 0;
++  double period_ = 0.0;
++  uint32_t count_ = 0;
++};
++
++}  // namespace
++
+ void Presenter::DXGIUITickThread() {
++  VblankClock vblank_clock;
+   std::unique_lock<std::mutex> dxgi_ui_tick_lock(dxgi_ui_tick_mutex_);
+   while (true) {
+     if (dxgi_ui_tick_thread_shutdown_) {
+       return;
+     }
+     if (!AreDXGIUITicksWaitable(dxgi_ui_tick_lock)) {
++      vblank_clock.Reset();
+       dxgi_ui_tick_control_condition_.wait(dxgi_ui_tick_lock);
+       continue;
+     }
+@@ -1673,20 +1887,21 @@ void Presenter::DXGIUITickThread() {
+     // to the current output while it's happening) so subscribers can still do
+     // early-out checks.
+     bool wait_succeeded;
++    int64_t vblank_ns;
+     {
+       Microsoft::WRL::ComPtr<IDXGIOutput> dxgi_output = dxgi_ui_tick_output_;
+       dxgi_ui_tick_lock.unlock();
+-      wait_succeeded = SUCCEEDED(dxgi_ui_tick_output_->WaitForVBlank());
++      wait_succeeded = SUCCEEDED(dxgi_output->WaitForVBlank());
++      vblank_ns = SteadyNowNs();
+     }
+     dxgi_ui_tick_lock.lock();
+     if (wait_succeeded) {
+-      ++dxgi_ui_tick_last_vblank_;
++      vblank_clock.OnVblank(vblank_ns, g_display_refresh_hz.load(std::memory_order_relaxed));
+     } else {
+-      // Lost the ability to wait for a vertical blank on this output, notify
+-      // the waiting threads, and wait for a new one.
++      // Lost the ability to wait for a vertical blank on this output, wait for a
++      // new one.
+       dxgi_ui_tick_output_.Reset();
+     }
+-    dxgi_ui_tick_signal_condition_.notify_all();
+   }
+ }
+ #endif  // XE_PLATFORM
+diff --git a/src/ui/vulkan/vulkan_presenter.cpp b/src/ui/vulkan/vulkan_presenter.cpp
+index a670cdbe63d4..ee37af2676fc 100644
+--- a/src/ui/vulkan/vulkan_presenter.cpp
++++ b/src/ui/vulkan/vulkan_presenter.cpp
+@@ -17,6 +17,7 @@
+ #include <cstring>
+ #include <cwchar>
+ #include <memory>
++#include <string>
+ #include <utility>
+ #include <vector>
+ 
+@@ -60,6 +61,12 @@ REXCVAR_DEFINE_BOOL(vulkan_prefer_present_mode_mailbox, false, "UI/Vulkan",
+                     "Use mailbox present mode ahead of immediate where the surface supports "
+                     "it (otherwise the usual order applies, immediate first)");
+ 
++REXCVAR_DEFINE_INT32(vulkan_present_sync, 0, "UI/Vulkan",
++                     "Whether presents wait for the display: 0 = no preference (the order of the "
++                     "other present mode options), 1 = wait (FIFO), 2 = don't wait (immediate, or "
++                     "mailbox in a window if that is preferred)")
++    .range(0, 2);
++
+ namespace rex {
+ namespace ui {
+ namespace vulkan {
+@@ -99,6 +106,40 @@ bool FullscreenExclusiveToTryFor([[maybe_unused]] void* hwnd) {
+   return FullscreenExclusiveToTry();
+ #endif
+ }
++
++// Whether the window fills its monitor (borderless or exclusive fullscreen).
++bool WindowCoversMonitor([[maybe_unused]] void* hwnd) {
++#ifdef VK_USE_PLATFORM_WIN32_KHR
++  RECT client;
++  POINT origin = {0, 0};
++  MONITORINFO monitor_info = {};
++  monitor_info.cbSize = sizeof(monitor_info);
++  if (!hwnd || !GetClientRect(HWND(hwnd), &client) || !ClientToScreen(HWND(hwnd), &origin) ||
++      !GetMonitorInfoW(MonitorFromWindow(HWND(hwnd), MONITOR_DEFAULTTONEAREST), &monitor_info)) {
++    return false;
++  }
++  const RECT& monitor = monitor_info.rcMonitor;
++  return origin.x <= monitor.left && origin.y <= monitor.top &&
++         origin.x + client.right >= monitor.right && origin.y + client.bottom >= monitor.bottom;
++#else
++  return false;
++#endif
++}
++
++const char* PresentModeName(VkPresentModeKHR mode) {
++  switch (mode) {
++    case VK_PRESENT_MODE_IMMEDIATE_KHR:
++      return "immediate";
++    case VK_PRESENT_MODE_MAILBOX_KHR:
++      return "mailbox";
++    case VK_PRESENT_MODE_FIFO_KHR:
++      return "FIFO";
++    case VK_PRESENT_MODE_FIFO_RELAXED_KHR:
++      return "FIFO relaxed";
++    default:
++      return "other";
++  }
++}
+ }  // namespace
+ 
+ void SetFullscreenExclusive(bool want) {
+@@ -1468,11 +1509,22 @@ VkSwapchainKHR VulkanPresenter::PaintContext::CreateSwapchainForVulkanSurface(
+   // interfering with GPU command processing, and also to allow tearing so
+   // variable refresh rate may be used where it's available.
+   // Note: If the priorities here are changes, update the cvar descriptions.
+-  const bool mailbox_available =
+-      std::find(present_modes.cbegin(), present_modes.cend(), VK_PRESENT_MODE_MAILBOX_KHR) !=
+-      present_modes.cend();
+-  if (REXCVAR_GET(vulkan_prefer_present_mode_mailbox) &&
+-      REXCVAR_GET(vulkan_allow_present_mode_mailbox) && mailbox_available) {
++  const bool mailbox_available =
++      std::find(present_modes.cbegin(), present_modes.cend(), VK_PRESENT_MODE_MAILBOX_KHR) !=
++      present_modes.cend();
++  const int32_t present_sync = REXCVAR_GET(vulkan_present_sync);
++  // A title that doesn't want to wait for the display gets immediate where the
++  // window fills the monitor: only that lets a variable refresh rate display
++  // follow the frames. In a smaller window its preference for mailbox stays, as
++  // immediate goes through a slow copy there on some drivers.
++  const bool prefer_mailbox = REXCVAR_GET(vulkan_prefer_present_mode_mailbox) &&
++                              (present_sync != 2 || !WindowCoversMonitor(hwnd));
++  if (present_sync == 1) {
++    // The display is the clock. Always available. Not FIFO relaxed: a late frame
++    // would tear.
++    swapchain_create_info.presentMode = VK_PRESENT_MODE_FIFO_KHR;
++  } else if (prefer_mailbox && REXCVAR_GET(vulkan_allow_present_mode_mailbox) &&
++             mailbox_available) {
+     // Preferred by the title over immediate, which can be slow in a window on
+     // some drivers. Drivers without mailbox (AMD on Windows, for instance) fall
+     // through to immediate rather than a refresh-rate-limited FIFO mode.
+@@ -1499,11 +1551,20 @@ VkSwapchainKHR VulkanPresenter::PaintContext::CreateSwapchainForVulkanSurface(
+     // Highest latency (but always guaranteed to be available).
+     swapchain_create_info.presentMode = VK_PRESENT_MODE_FIFO_KHR;
+   }
+-  REXLOG_INFO("VulkanPresenter: present mode {}",
+-              swapchain_create_info.presentMode == VK_PRESENT_MODE_IMMEDIATE_KHR      ? "immediate"
+-              : swapchain_create_info.presentMode == VK_PRESENT_MODE_MAILBOX_KHR      ? "mailbox"
+-              : swapchain_create_info.presentMode == VK_PRESENT_MODE_FIFO_RELAXED_KHR ? "FIFO relaxed"
+-                                                                                      : "FIFO");
++  std::string offered_modes;
++  for (VkPresentModeKHR mode : present_modes) {
++    if (!offered_modes.empty()) {
++      offered_modes += ", ";
++    }
++    offered_modes += PresentModeName(mode);
++  }
++  REXLOG_INFO("VulkanPresenter: present mode {} (sync {}, {}; the surface offers {})",
++              PresentModeName(swapchain_create_info.presentMode),
++              present_sync == 1   ? "on"
++              : present_sync == 2 ? "off"
++                                  : "not set",
++              WindowCoversMonitor(hwnd) ? "fills the monitor" : "window",
++              offered_modes.empty() ? "nothing, query failed" : offered_modes);
+   swapchain_create_info.clipped = VK_TRUE;
+   swapchain_create_info.oldSwapchain = old_swapchain;
+ #ifdef VK_USE_PLATFORM_WIN32_KHR

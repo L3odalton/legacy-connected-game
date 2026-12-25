@@ -1,0 +1,166 @@
+Movies: VP6 through libavcodec
+
+Builds the VP6 decoder into the SDK's libavcodec, for the game's own movie player
+(shared/media in the port decodes with it instead of with recompiled code). Also takes
+out the texture cache's row-by-row copy for movie planes from the title patch: it
+damaged the colours of the matchup movies, and the texture-load shader does it right.
+
+Depends on: nothing of ours. Builds on its own: not tried.
+Patch: rexglue-lc-01-vp6-movies.patch
+---
+ src/graphics/vulkan/texture_cache.cpp  | 41 ++---------------------------------------
+ thirdparty/CMakeLists.txt              | 26 ++++++++++++++++++++++++++
+ thirdparty/ffmpeg-overlay/codec_list.c |  3 +++
+ thirdparty/ffmpeg-overlay/config.h.in  | 20 ++++++++++++++++++++
+ 4 files changed, 51 insertions(+), 39 deletions(-)
+
+diff --git a/src/graphics/vulkan/texture_cache.cpp b/src/graphics/vulkan/texture_cache.cpp
+index 910c2cd425ef..de91e4150483 100644
+--- a/src/graphics/vulkan/texture_cache.cpp
++++ b/src/graphics/vulkan/texture_cache.cpp
+@@ -1727,45 +1727,8 @@ bool VulkanTextureCache::LoadTextureDataFromResidentMemoryImpl(Texture& texture,
+                                           sizeof(load_constants.host_offset),
+                                           &load_constants.host_offset);
+       }
+-      // [VP6-FIX] rexglue's rebuilt texture-load compute shader corrupts
+-      // non-tiled textures whose guest row pitch exceeds the packed host pitch
+-      // (row padding) -> green. This hits the VP6 movie chroma planes (e.g. 640
+-      // wide, 768 guest pitch); the luma plane (pitch==width, no padding) and
+-      // every tiled texture are unaffected. For the pure-copy k_8 case, bypass
+-      // the shader with a GPU-side multi-region buffer copy that repacks the
+-      // guest 768-stride rows into the scratch's packed host stride. Guest RAM
+-      // is NOT modified (VP6 inter-frame references depend on it).
+-      bool vp6_repack = !texture_key.tiled &&
+-                        guest_format == xenos::TextureFormat::k_8 &&
+-                        !texture_key.scaled_resolve && level_first == 0 &&
+-                        level_last == 0 && array_size == 1 && !is_3d &&
+-                        level_guest_layout.row_pitch_bytes != load_constants.host_pitch;
+-      if (vp6_repack) {
+-        command_processor_.PushBufferMemoryBarrier(
+-            scratch_buffer, 0, VK_WHOLE_SIZE,
+-            scratch_buffer_acquisition.SetStageMask(VK_PIPELINE_STAGE_TRANSFER_BIT),
+-            VK_PIPELINE_STAGE_TRANSFER_BIT,
+-            scratch_buffer_acquisition.SetAccessMask(VK_ACCESS_TRANSFER_WRITE_BIT),
+-            VK_ACCESS_TRANSFER_WRITE_BIT);
+-        command_processor_.SubmitBarriers(true);
+-        const uint64_t src_base = uint64_t(texture_key.base_page) << 12;
+-        const uint32_t guest_pitch = level_guest_layout.row_pitch_bytes;
+-        const uint32_t host_pitch = load_constants.host_pitch;
+-        const uint32_t row_bytes = level_width * bytes_per_block;
+-        std::vector<VkBufferCopy> regions(level_height);
+-        for (uint32_t row = 0; row < level_height; ++row) {
+-          regions[row].srcOffset = src_base + uint64_t(row) * guest_pitch;
+-          regions[row].dstOffset =
+-              uint64_t(load_constants.host_offset) + uint64_t(row) * host_pitch;
+-          regions[row].size = row_bytes;
+-        }
+-        command_buffer.CmdVkCopyBuffer(vulkan_shared_memory.buffer(), scratch_buffer,
+-                                       uint32_t(regions.size()), regions.data());
+-      } else {
+-        command_processor_.SubmitBarriers(true);
+-        command_buffer.CmdVkDispatch(group_count_x, group_count_y,
+-                                     load_constants.size_blocks[2]);
+-      }
++      command_processor_.SubmitBarriers(true);
++      command_buffer.CmdVkDispatch(group_count_x, group_count_y, load_constants.size_blocks[2]);
+       load_constants.guest_offset += level_array_slice_stride_bytes_scaled;
+       load_constants.host_offset += uint32_t(level_host_layout.slice_size_bytes);
+     }
+diff --git a/thirdparty/CMakeLists.txt b/thirdparty/CMakeLists.txt
+index f2dbe79e9f48..fefb8d1d3746 100644
+--- a/thirdparty/CMakeLists.txt
++++ b/thirdparty/CMakeLists.txt
+@@ -398,6 +398,10 @@ configure_file(
+   "${FFMPEG_OVERLAY_SRC_DIR}/bsf_list.c" "${FFMPEG_OVERLAY_BUILD_DIR}/libavcodec/bsf_list.c"
+   COPYONLY
+ )
++configure_file(
++  "${FFMPEG_OVERLAY_SRC_DIR}/config.h.in" "${FFMPEG_OVERLAY_BUILD_DIR}/config.h"
++  @ONLY
++)
+ 
+ # Common defines for both libraries
+ set(FFMPEG_COMMON_DEFINES
+@@ -611,6 +615,18 @@ add_library(libavcodec STATIC
+     ${FFMPEG_DIR}/libavcodec/fft_float.c
+     ${FFMPEG_DIR}/libavcodec/fft_fixed_32.c
+     ${FFMPEG_DIR}/libavcodec/fft_init_table.c
++    # VP6 video
++    ${FFMPEG_DIR}/libavcodec/vp6.c
++    ${FFMPEG_DIR}/libavcodec/vp6dsp.c
++    ${FFMPEG_DIR}/libavcodec/vp56.c
++    ${FFMPEG_DIR}/libavcodec/vp56data.c
++    ${FFMPEG_DIR}/libavcodec/vp56dsp.c
++    ${FFMPEG_DIR}/libavcodec/vp56rac.c
++    ${FFMPEG_DIR}/libavcodec/vp3dsp.c
++    ${FFMPEG_DIR}/libavcodec/h264chroma.c
++    ${FFMPEG_DIR}/libavcodec/hpeldsp.c
++    ${FFMPEG_DIR}/libavcodec/huffman.c
++    ${FFMPEG_DIR}/libavcodec/videodsp.c
+ )
+ 
+ # Windows-specific source
+@@ -630,6 +646,11 @@ if(IS_X86_64)
+         ${FFMPEG_DIR}/libavcodec/x86/fdct.c
+         ${FFMPEG_DIR}/libavcodec/x86/mpegaudiodsp.c
+         ${FFMPEG_DIR}/libavcodec/x86/dct_init.c
++        ${FFMPEG_DIR}/libavcodec/x86/h264chroma_init.c
++        ${FFMPEG_DIR}/libavcodec/x86/hpeldsp_init.c
++        ${FFMPEG_DIR}/libavcodec/x86/videodsp_init.c
++        ${FFMPEG_DIR}/libavcodec/x86/vp3dsp_init.c
++        ${FFMPEG_DIR}/libavcodec/x86/vp6dsp_init.c
+     )
+ endif()
+ 
+@@ -644,6 +665,11 @@ if(IS_ARM64)
+         ${FFMPEG_DIR}/libavcodec/aarch64/neon.S
+         ${FFMPEG_DIR}/libavcodec/aarch64/mpegaudiodsp_init.c
+         ${FFMPEG_DIR}/libavcodec/aarch64/mpegaudiodsp_neon.S
++        ${FFMPEG_DIR}/libavcodec/aarch64/h264chroma_init_aarch64.c
++        ${FFMPEG_DIR}/libavcodec/aarch64/h264cmc_neon.S
++        ${FFMPEG_DIR}/libavcodec/aarch64/hpeldsp_init_aarch64.c
++        ${FFMPEG_DIR}/libavcodec/aarch64/hpeldsp_neon.S
++        ${FFMPEG_DIR}/libavcodec/aarch64/videodsp_init.c
+     )
+     target_compile_definitions(libavcodec PRIVATE
+         HAVE_NEON=1
+diff --git a/thirdparty/ffmpeg-overlay/codec_list.c b/thirdparty/ffmpeg-overlay/codec_list.c
+index 8f32113fe065..8e7fbadfce62 100644
+--- a/thirdparty/ffmpeg-overlay/codec_list.c
++++ b/thirdparty/ffmpeg-overlay/codec_list.c
+@@ -5,6 +5,9 @@ static const AVCodec* const codec_list[] = {
+ #if CONFIG_MP3_DECODER
+     &ff_mp3_decoder,
+ #endif
++#if CONFIG_VP6_DECODER
++    &ff_vp6_decoder,
++#endif
+ #if CONFIG_WMAPRO_DECODER
+     &ff_wmapro_decoder,
+ #endif
+diff --git a/thirdparty/ffmpeg-overlay/config.h.in b/thirdparty/ffmpeg-overlay/config.h.in
+new file mode 100644
+index 000000000000..f5d12b92dc5b
+--- /dev/null
++++ b/thirdparty/ffmpeg-overlay/config.h.in
+@@ -0,0 +1,20 @@
++// FFmpeg's own configuration for this platform, plus what this build adds to it. It is found
++// before FFmpeg's config.h, so one place serves every platform and the submodule stays as it is.
++#pragma once
++#include "@FFMPEG_DIR@/config.h"
++
++// VP6 (the game's movies) and the parts it needs (configure: vp6_decoder_select).
++#undef CONFIG_VP6_DECODER
++#undef CONFIG_H264CHROMA
++#undef CONFIG_HPELDSP
++#undef CONFIG_HUFFMAN
++#undef CONFIG_VIDEODSP
++#undef CONFIG_VP3DSP
++#undef CONFIG_VP56DSP
++#define CONFIG_VP6_DECODER 1
++#define CONFIG_H264CHROMA 1
++#define CONFIG_HPELDSP 1
++#define CONFIG_HUFFMAN 1
++#define CONFIG_VIDEODSP 1
++#define CONFIG_VP3DSP 1
++#define CONFIG_VP56DSP 1

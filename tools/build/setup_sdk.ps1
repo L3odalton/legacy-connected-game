@@ -150,13 +150,20 @@ $patches = @($patch, (Join-Path $repo "tools\sdk\rexglue-codegen-bcctr-tail-fix.
              (Join-Path $repo "tools\sdk\rexglue-rosetta-vdswap-scalar-zero.patch"),
              (Join-Path $repo "tools\sdk\rexglue-rt-cheaper-passes.patch"),
              (Join-Path $repo "tools\sdk\rexglue-title-media-hooks.patch"),
-             # Renderer work: driver pipeline cache with boot replay and seed, present mode
-             # from the V-Sync setting, one paint per game frame, 3x render scale,
-             # complete GPU traces, VP6 decoding through libavcodec.
-             (Join-Path $repo "tools\sdk\rexglue-lc-renderer.patch"),
-             # Weak hardware: less CPU time per draw, pipeline threads by core count, cheaper
-             # passes on every integrated GPU, a message box for an unsupported GPU.
-             (Join-Path $repo "tools\sdk\rexglue-lc-cpu.patch"))
+             # Ours, last and in this order: one patch per topic. The header of each says what it
+             # does and what it depends on; tools/sdk/lc_series.sh writes and checks them.
+             (Join-Path $repo "tools\sdk\rexglue-lc-01-vp6-movies.patch"),
+             (Join-Path $repo "tools\sdk\rexglue-lc-02-unsupported-pc.patch"),
+             (Join-Path $repo "tools\sdk\rexglue-lc-03-diagnostics.patch"),
+             (Join-Path $repo "tools\sdk\rexglue-lc-04-present-pacing.patch"),
+             (Join-Path $repo "tools\sdk\rexglue-lc-05-pipeline-cache.patch"),
+             (Join-Path $repo "tools\sdk\rexglue-lc-06-render-scale.patch"),
+             (Join-Path $repo "tools\sdk\rexglue-lc-07-temporal.patch"),
+             (Join-Path $repo "tools\sdk\rexglue-lc-08-fsr4.patch"),
+             (Join-Path $repo "tools\sdk\rexglue-lc-09-integrated-gpu.patch"),
+             (Join-Path $repo "tools\sdk\rexglue-lc-10-reduced-scene.patch"),
+             (Join-Path $repo "tools\sdk\rexglue-lc-11-scene-aa.patch"),
+             (Join-Path $repo "tools\sdk\rexglue-lc-12-cpu-time.patch"))
 # The patches stack on the same files, so they can't be checked one by one
 # against a partly patched tree. Build the patched tree in a scratch index (the
 # real index stays at the pin) and write only the files that differ from it: a
