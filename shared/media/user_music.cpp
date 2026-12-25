@@ -7,7 +7,7 @@
 
 #include "shared/media/user_music.h"
 
-#ifndef _WIN32
+#if !defined(_WIN32) && !defined(__linux__)
 
 namespace nhl::user_music {
 void Install(const std::filesystem::path&) {}
@@ -22,11 +22,15 @@ bool HasGoalHorn(int) { return false; }
 #endif
 #include <windows.h>
 
+#ifdef _WIN32
 #include <mfapi.h>
 #include <mfidl.h>
 #include <mfreadwrite.h>
 #include <mferror.h>
 #include <propvarutil.h>
+#else
+#include "shared/app/linux/music_file.h"
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -35,6 +39,7 @@ bool HasGoalHorn(int) { return false; }
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <memory>
 #include <mutex>
 #include <random>
@@ -49,11 +54,13 @@ bool HasGoalHorn(int) { return false; }
 #include <rex/system/thread_state.h>
 #include <rex/system/xthread.h>
 
+#ifdef _WIN32
 #pragma comment(lib, "mfplat.lib")
 #pragma comment(lib, "mfreadwrite.lib")
 #pragma comment(lib, "mfuuid.lib")
 #pragma comment(lib, "ole32.lib")
 #pragma comment(lib, "propsys.lib")
+#endif
 
 namespace nhl::user_music {
 namespace {
@@ -99,9 +106,15 @@ constexpr uint32_t kChunkFrames = 256;     // assumed: stereo float frames, inte
 constexpr uint32_t kChunkBytes = 2048;     // ... as the game copies 2048 bytes per call
 // The game buffers 4 x 4096 frames; silence behind the last song lets them play out.
 constexpr uint32_t kTailFrames = 4 * 4096;
+#ifdef _WIN32
+constexpr wchar_t kSeparator = L'\\';
+#else
+constexpr wchar_t kSeparator = L'/';
+#endif
 constexpr float kHornGain = 3.981f;  // +12 dB, as the PS3 port plays the season's horns
 
 // ---- Media Foundation decoding (ported from the PS3 port's nhl_usermusic.cpp) -------------------
+#ifdef _WIN32
 void MfThreadInit() {
   static thread_local bool s_done = false;
   if (s_done) return;
@@ -110,9 +123,14 @@ void MfThreadInit() {
   static std::once_flag s_once;
   std::call_once(s_once, [] { MFStartup(MF_VERSION, MFSTARTUP_LITE); });
 }
+#endif
 
 struct Decoder {
+#ifdef _WIN32
   IMFSourceReader* rd = nullptr;
+#else
+  nhl::app::MusicFile file;
+#endif
   uint32_t src_rate = kRate, src_ch = 2;
   bool eof = false;
   std::vector<float> src;  // stereo frames at src_rate, not yet resampled
@@ -120,6 +138,23 @@ struct Decoder {
   std::vector<float> out;  // stereo frames at 48 kHz, ready
   size_t out_pos = 0;      // frames already handed out from 'out'
 
+#ifndef _WIN32
+  bool Open(const std::wstring& path) {
+    if (!file.Open(path)) return false;
+    src_rate = file.rate();
+    return true;
+  }
+  uint32_t DurationMs() const { return file.DurationMs(); }
+  // Decodes one more piece into 'src'. false once the file has ended.
+  bool Pull() {
+    if (eof || !file.Read(src)) {
+      eof = true;
+      return false;
+    }
+    Resample(false);
+    return true;
+  }
+#else
   ~Decoder() {
     if (rd) rd->Release();
   }
@@ -217,6 +252,7 @@ struct Decoder {
     Resample(false);
     return true;
   }
+#endif
 
   void Resample(bool flush) {
     const size_t n = src.size() / 2;
@@ -266,11 +302,16 @@ struct Playlist {
 
 std::wstring g_horn_dir;  // set by Install, before the game starts
 
-std::wstring HornFile(int team) { return g_horn_dir + L"\\" + std::to_wstring(team) + L".mp3"; }
+std::wstring HornFile(int team) { return g_horn_dir + kSeparator + std::to_wstring(team) + L".mp3"; }
 
 std::wstring MusicRoot() {
+#ifdef _WIN32
   const wchar_t* e = _wgetenv(L"NHL_MUSIC_DIR");
   return e ? e : L"";
+#else
+  const char* e = std::getenv("NHL_MUSIC_DIR");
+  return e ? std::filesystem::path(e).wstring() : L"";
+#endif
 }
 
 bool HasRoot() {
@@ -288,6 +329,13 @@ bool HasHornDir() {
 
 std::vector<std::pair<std::wstring, bool>> ListDir(const std::wstring& dir) {  // name, is_dir; sorted
   std::vector<std::pair<std::wstring, bool>> out;
+#ifndef _WIN32
+  std::error_code ec;
+  for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
+    std::wstring name = entry.path().filename().wstring();
+    if (!name.starts_with(L'.')) out.emplace_back(std::move(name), entry.is_directory(ec));
+  }
+#else
   WIN32_FIND_DATAW fd;
   HANDLE h = FindFirstFileW((dir + L"\\*").c_str(), &fd);
   if (h == INVALID_HANDLE_VALUE) return out;
@@ -298,6 +346,7 @@ std::vector<std::pair<std::wstring, bool>> ListDir(const std::wstring& dir) {  /
     out.emplace_back(n, (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0);
   } while (FindNextFileW(h, &fd));
   FindClose(h);
+#endif
   std::sort(out.begin(), out.end(),
             [](auto& a, auto& b) { return _wcsicmp(a.first.c_str(), b.first.c_str()) < 0; });
   return out;
@@ -320,15 +369,18 @@ std::vector<Playlist> Scan() {
     if (!is_dir || _wcsicmp(name.c_str(), L"EA Trax") == 0) continue;
     Playlist list;
     list.name = name.substr(0, kNameUnits - 1);
-    const std::wstring dir = root + L"\\" + name;
+    const std::wstring dir = root + kSeparator + name;
     for (auto& [song, song_is_dir] : ListDir(dir))
-      if (!song_is_dir && IsAudio(song)) list.songs.push_back(dir + L"\\" + song);
+      if (!song_is_dir && IsAudio(song)) list.songs.push_back(dir + kSeparator + song);
     if (!list.songs.empty()) lists.push_back(std::move(list));
   }
   return lists;
 }
 
 std::string Utf8(const std::wstring& w) {
+#ifndef _WIN32
+  return std::filesystem::path(w).string();
+#else
   if (w.empty()) return {};
   const int n = WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), nullptr, 0,
                                     nullptr, nullptr);
@@ -336,6 +388,7 @@ std::string Utf8(const std::wstring& w) {
   WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), s.data(), n, nullptr,
                       nullptr);
   return s;
+#endif
 }
 
 // ---- guest memory -------------------------------------------------------------------------------
@@ -564,7 +617,7 @@ uint32_t GetCurrentSong(uint32_t args) {
   const uint32_t info = Load32(args + 8);
   if (!info || !p.decoder) return kFail;
   const std::wstring& path = p.list.songs[p.order[p.at]];
-  std::wstring title = path.substr(path.find_last_of(L'\\') + 1);
+  std::wstring title = path.substr(path.find_last_of(kSeparator) + 1);
   title.resize(title.find_last_of(L'.'));
   if (p.list.horn) title = L"Goal Horn";  // the file is named by the team number
   uint8_t* out = Guest(info);
