@@ -292,6 +292,8 @@ The SDK only had integer draw resolution scales (1x = 720p, 2x = 1440p). 1080p i
   Guest parity comes from the address: X from the pixel's place in its run, Y from byte bit 4 of the tiled
   address. The integer scales (2x, 3x) use the same corrected layout.
   E2E: `tools/e2e/composite_1080p_test.ps1` (dumps via `NHL_VK_READBACK_DUMP_DIR`).
+  The downscale buffer grows with the largest readback so far. Growing waits for the GPU, which closes the submission, so
+  it has to be opened again before recording: without that the first composites of a session were all zeros (black gloves).
 * Shaders (`tools/sdk/shaders-1_5x/src`, Xenia canary 04d5c40d, the version of the SDK's precompiled shaders,
   with texture loads on push constants): `resolve_full_3_2` / `resolve_fast_3_2` (one thread = 6 host pixels
   = 8 storage positions, 16x4 groups), `resolve_clear_3_2`, `host_depth_store_3_2` (each 4-sample run
@@ -506,7 +508,8 @@ Presets (`nhl::kGraphicsPresets`, `shared/renderer/core/nhl_settings.h`); the ov
 | `player_models` | 0 (original) | 0 (original) | 0 (original) | 1 (simple) |
 | `player_ssao`, `player_self_shadows` | 0 (original) | 0 (original) | 1 (off) | 1 (off) |
 
-High is Default with the internal render at 1440p, which needs a restart. Radeon RX 9070 XT: median 416 fps in play.
+High is Default with the internal render at 1440p, which needs a restart. Radeon RX 9070 XT, median fps in
+play: High 420, Default 509. Radeon with two compute units: High 11, not playable.
 
 Low contains only what gained more than the measurement's noise of 3 fps on a Radeon with two compute units, and of that only
 what the picture does not suffer much from. Live matches at 1280x720, median fps in play / in goal scenes and replays:
