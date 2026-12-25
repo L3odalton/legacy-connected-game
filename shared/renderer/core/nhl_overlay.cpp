@@ -1248,8 +1248,10 @@ void NhlEnhancementsDialog::DrawHeader(const std::vector<int>& pages, bool invit
   ImGui::PushStyleColor(ImGuiCol_Text, p.ink3);
   ImGui::PushFont(nullptr, ImGui::GetFontSize() * 0.82f);
   const float hint_y = ImGui::GetCursorPosY();
-  if (full_settings_) ImGui::TextUnformatted("LB / RB    Switch page");
-  else ImGui::TextUnformatted("The game ignores your controller while this menu is open. LB and RB change the page.");
+  if (full_settings_) ImGui::TextUnformatted(ps_buttons::PlayStationPad() ? "L1 / R1    Switch page" : "LB / RB    Switch page");
+  else ImGui::TextUnformatted(ps_buttons::PlayStationPad()
+                                      ? "The game ignores your controller while this menu is open. L1 and R1 change the page."
+                                      : "The game ignores your controller while this menu is open. LB and RB change the page.");
   const float hint_end = ImGui::GetItemRectMax().x - ImGui::GetWindowPos().x + ImGui::GetScrollX();
   // Everyone on RinkSide right now (/api/online: the launcher or the game open), at the
   // right of the hint. The list is the Friends page's, kept fresh while the menu is open.

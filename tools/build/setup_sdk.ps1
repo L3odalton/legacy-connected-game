@@ -164,7 +164,8 @@ $patches = @($patch, (Join-Path $repo "tools\sdk\rexglue-codegen-bcctr-tail-fix.
              (Join-Path $repo "tools\sdk\rexglue-lc-10-reduced-scene.patch"),
              (Join-Path $repo "tools\sdk\rexglue-lc-11-scene-aa.patch"),
              (Join-Path $repo "tools\sdk\rexglue-lc-12-cpu-time.patch"),
-             (Join-Path $repo "tools\sdk\rexglue-lc-13-shader-preparation.patch"))
+             (Join-Path $repo "tools\sdk\rexglue-lc-13-shader-preparation.patch"),
+             (Join-Path $repo "tools\sdk\rexglue-lc-14-pad-use.patch"))
 # The patches stack on the same files, so they can't be checked one by one
 # against a partly patched tree. Build the patched tree in a scratch index (the
 # real index stays at the pin) and write only the files that differ from it: a

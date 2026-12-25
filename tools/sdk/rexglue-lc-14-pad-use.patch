@@ -1,0 +1,319 @@
+Which pad is used, and what kind it is
+
+InputSystem::GetPadUse says for each slot what the physical pad is (Xbox, PlayStation, other)
+and when the player last pressed something or clearly moved a stick or trigger on it, for a
+title that draws button prompts. The SDL driver takes the kind from SDL, which knows the
+PlayStation pads of other makers and what is behind Steam Input; XInput pads count as Xbox.
+What the guest reads does not change.
+
+Files: input/pad_use.h (new: PadKind, PadUse, PadUseTracker), input_driver.h, input_system,
+the SDL and XInput drivers. The port draws its icons by it (shared/input/ps_buttons.cpp).
+
+Depends on: nothing of ours.
+Patch: rexglue-lc-14-pad-use.patch
+---
+ include/rex/input/input_driver.h               |  4 +++
+ include/rex/input/input_system.h               |  2 ++
+ include/rex/input/pad_use.h                    | 79 ++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+ include/rex/input/sdl/sdl_input_driver.h       |  2 ++
+ include/rex/input/xinput/xinput_input_driver.h |  3 +++
+ src/input/input_system.cpp                     |  9 +++++++
+ src/input/sdl/sdl_input_driver.cpp             | 33 ++++++++++++++++++++++-
+ src/input/xinput/xinput_input_driver.cpp       | 21 +++++++++++++++
+ 8 files changed, 152 insertions(+), 1 deletion(-)
+
+diff --git a/include/rex/input/input_driver.h b/include/rex/input/input_driver.h
+index b579ef4cf8f7..56c468ea6b53 100644
+--- a/include/rex/input/input_driver.h
++++ b/include/rex/input/input_driver.h
+@@ -14,6 +14,7 @@
+ #include <functional>
+ 
+ #include <rex/input/input.h>
++#include <rex/input/pad_use.h>
+ #include <rex/kernel.h>
+ #include <rex/ui/window.h>
+ 
+@@ -38,6 +39,9 @@ class InputDriver {
+   virtual X_RESULT GetKeystroke(uint32_t user_index, uint32_t flags,
+                                 X_INPUT_KEYSTROKE* out_keystroke) = 0;
+ 
++  // The physical pad in that slot; false when this driver has none there.
++  virtual bool GetPadUse(uint32_t /*user_index*/, PadUse* /*out_use*/) { return false; }
++
+   virtual void OnWindowAvailable(rex::ui::Window* /*window*/) {}
+ 
+   void set_is_active_callback(std::function<bool()> is_active_callback) {
+diff --git a/include/rex/input/input_system.h b/include/rex/input/input_system.h
+index 8f34d972427f..fc0f81168a7b 100644
+--- a/include/rex/input/input_system.h
++++ b/include/rex/input/input_system.h
+@@ -41,6 +41,8 @@ class InputSystem : public system::IInputSystem {
+   X_RESULT GetState(uint32_t user_index, X_INPUT_STATE* out_state);
+   X_RESULT SetState(uint32_t user_index, X_INPUT_VIBRATION* vibration);
+   X_RESULT GetKeystroke(uint32_t user_index, uint32_t flags, X_INPUT_KEYSTROKE* out_keystroke);
++  /// The physical pad behind a slot, as far as GetState has read it; false when there is none.
++  bool GetPadUse(uint32_t user_index, PadUse* out_use);
+ 
+  private:
+   rex::ui::Window* window_ = nullptr;
+diff --git a/include/rex/input/pad_use.h b/include/rex/input/pad_use.h
+new file mode 100644
+index 000000000000..0ddd66c02588
+--- /dev/null
++++ b/include/rex/input/pad_use.h
+@@ -0,0 +1,79 @@
++#pragma once
++// What a connected pad is and when the player last used it, for a title that draws button
++// prompts. Display only: nothing here reaches the guest's input.
++
++#include <atomic>
++#include <chrono>
++#include <cstdint>
++
++#include <rex/input/input.h>
++
++namespace rex::input {
++
++enum class PadKind : uint8_t { kUnknown, kXbox, kPlayStation };
++
++struct PadUse {
++  bool connected = false;
++  PadKind kind = PadKind::kUnknown;
++  uint16_t vendor = 0, product = 0;
++  uint32_t device = 0;        // a number of its own for each connection; stays when slots swap
++  uint64_t connected_at = 0;  // PadUseNow()
++  uint64_t used_at = 0;       // the last press or clear movement, 0 = none yet
++  uint32_t last_control = 0;  // what that was: a button bit, or the kUse* below
++};
++
++inline constexpr uint32_t kUseLeftStick = 1u << 16, kUseRightStick = 1u << 17,
++                          kUseLeftTrigger = 1u << 18, kUseRightTrigger = 1u << 19;
++
++inline uint64_t PadUseNow() {
++  return uint64_t(std::chrono::duration_cast<std::chrono::milliseconds>(
++                      std::chrono::steady_clock::now().time_since_epoch())
++                      .count());
++}
++
++inline uint32_t NextPadDevice() {
++  static std::atomic<uint32_t> next{1};
++  return next.fetch_add(1, std::memory_order_relaxed);
++}
++
++// Turns pad states into uses. Only the start of something counts: a button going down, a stick
++// or trigger moved clearly out of rest. Holding it, drift and noise do not: a stick or trigger
++// has to come back to rest before it counts again.
++class PadUseTracker {
++ public:
++  PadUse use;
++
++  void Connect(PadKind kind, uint16_t vendor, uint16_t product) {
++    *this = {};
++    use.connected = true;
++    use.kind = kind;
++    use.vendor = vendor;
++    use.product = product;
++    use.device = NextPadDevice();
++    use.connected_at = PadUseNow();
++  }
++
++  void Update(const X_INPUT_GAMEPAD& pad) {
++    uint32_t now = uint16_t(pad.buttons);
++    now |= Stick(int16_t(pad.thumb_lx), int16_t(pad.thumb_ly), kUseLeftStick);
++    now |= Stick(int16_t(pad.thumb_rx), int16_t(pad.thumb_ry), kUseRightStick);
++    now |= Past(uint8_t(pad.left_trigger), 100, 40, kUseLeftTrigger);
++    now |= Past(uint8_t(pad.right_trigger), 100, 40, kUseRightTrigger);
++    const uint32_t started = now & ~held_;
++    held_ = now;
++    if (!started) return;
++    use.used_at = PadUseNow();
++    use.last_control = started & (~started + 1);
++  }
++
++ private:
++  uint32_t Past(int64_t value, int64_t start, int64_t rest, uint32_t bit) const {
++    return value > start || ((held_ & bit) && value > rest) ? bit : 0;
++  }
++  uint32_t Stick(int64_t x, int64_t y, uint32_t bit) const {
++    return Past(x * x + y * y, int64_t(16000) * 16000, int64_t(10000) * 10000, bit);
++  }
++  uint32_t held_ = 0;
++};
++
++}  // namespace rex::input
+diff --git a/include/rex/input/sdl/sdl_input_driver.h b/include/rex/input/sdl/sdl_input_driver.h
+index 11b26af71684..619b8bb2d145 100644
+--- a/include/rex/input/sdl/sdl_input_driver.h
++++ b/include/rex/input/sdl/sdl_input_driver.h
+@@ -42,6 +42,7 @@ class SDLInputDriver final : public InputDriver, public rex::ui::WindowListener
+   X_RESULT SetState(uint32_t user_index, X_INPUT_VIBRATION* vibration) override;
+   X_RESULT GetKeystroke(uint32_t user_index, uint32_t flags,
+                         X_INPUT_KEYSTROKE* out_keystroke) override;
++  bool GetPadUse(uint32_t user_index, PadUse* out_use) override;
+   void OnWindowAvailable(rex::ui::Window* window) override;
+ 
+  private:
+@@ -52,6 +53,7 @@ class SDLInputDriver final : public InputDriver, public rex::ui::WindowListener
+     bool state_changed;
+     bool is_active;
+     bool pressed;  // a button went down since the device was added
++    PadUseTracker use;
+   };
+ 
+   enum class RepeatState {
+diff --git a/include/rex/input/xinput/xinput_input_driver.h b/include/rex/input/xinput/xinput_input_driver.h
+index 053b5f65f965..c12d902a7f6a 100644
+--- a/include/rex/input/xinput/xinput_input_driver.h
++++ b/include/rex/input/xinput/xinput_input_driver.h
+@@ -33,6 +33,7 @@ class XinputInputDriver final : public InputDriver {
+   X_RESULT SetState(uint32_t user_index, X_INPUT_VIBRATION* vibration) override;
+   X_RESULT GetKeystroke(uint32_t user_index, uint32_t flags,
+                         X_INPUT_KEYSTROKE* out_keystroke) override;
++  bool GetPadUse(uint32_t user_index, PadUse* out_use) override;
+ 
+  private:
+   void* module_;
+@@ -42,6 +43,8 @@ class XinputInputDriver final : public InputDriver {
+   void* XInputGetKeystroke_;
+   void* XInputSetState_;
+   void* XInputEnable_;
++  std::mutex use_mutex_;
++  std::array<PadUseTracker, 4> uses_;
+ };
+ 
+ }  // namespace rex::input::xinput
+diff --git a/src/input/input_system.cpp b/src/input/input_system.cpp
+index e132acb01b90..09ff92f417f4 100644
+--- a/src/input/input_system.cpp
++++ b/src/input/input_system.cpp
+@@ -159,6 +159,15 @@ X_RESULT InputSystem::GetKeystroke(uint32_t user_index, uint32_t flags,
+   return any_connected ? X_ERROR_EMPTY : X_ERROR_DEVICE_NOT_CONNECTED;
+ }
+ 
++bool InputSystem::GetPadUse(uint32_t user_index, PadUse* out_use) {
++  for (auto& driver : drivers_) {
++    if (driver->GetPadUse(user_index, out_use)) {
++      return true;
++    }
++  }
++  return false;
++}
++
+ std::unique_ptr<InputSystem> CreateDefaultInputSystem(bool tool_mode) {
+   auto input = std::make_unique<InputSystem>(nullptr);
+ 
+diff --git a/src/input/sdl/sdl_input_driver.cpp b/src/input/sdl/sdl_input_driver.cpp
+index a6c82684795c..6424765ba7c8 100644
+--- a/src/input/sdl/sdl_input_driver.cpp
++++ b/src/input/sdl/sdl_input_driver.cpp
+@@ -201,6 +201,16 @@ X_RESULT SDLInputDriver::GetState(uint32_t user_index, X_INPUT_STATE* out_state)
+   return X_ERROR_SUCCESS;
+ }
+ 
++bool SDLInputDriver::GetPadUse(uint32_t user_index, PadUse* out_use) {
++  std::lock_guard<std::mutex> guard(controllers_mutex_);
++  auto controller = GetControllerState(user_index);
++  if (!controller || !out_use) {
++    return false;
++  }
++  *out_use = controller->use.use;
++  return true;
++}
++
+ X_RESULT SDLInputDriver::SetState(uint32_t user_index, X_INPUT_VIBRATION* vibration) {
+   assert(sdl_events_initialized_ && SDL_Gamepad_initialized_);
+   if (user_index >= HID_SDL_USER_COUNT) {
+@@ -463,6 +473,23 @@ bool IsRealGamepad(SDL_Gamepad* gamepad) {
+   return gamepad &&
+          SDL_GetJoystickType(SDL_GetGamepadJoystick(gamepad)) == SDL_JOYSTICK_TYPE_GAMEPAD;
+ }
++
++// By SDL's list, which knows the PlayStation pads of other makers, and by Steam's word for a
++// pad behind Steam Input. The type is the one meant for the screen: a PlayStation pad that
++// speaks XInput is a PlayStation pad.
++PadKind KindOf(SDL_Gamepad* gamepad) {
++  switch (SDL_GetGamepadType(gamepad)) {
++    case SDL_GAMEPAD_TYPE_PS3:
++    case SDL_GAMEPAD_TYPE_PS4:
++    case SDL_GAMEPAD_TYPE_PS5:
++      return PadKind::kPlayStation;
++    case SDL_GAMEPAD_TYPE_XBOX360:
++    case SDL_GAMEPAD_TYPE_XBOXONE:
++      return PadKind::kXbox;
++    default:
++      return PadKind::kUnknown;
++  }
++}
+ }  // namespace
+ 
+ // Two slots trade devices (either may be empty); the game sees each slot's device change.
+@@ -512,6 +539,8 @@ void SDLInputDriver::OnControllerDeviceAddedLocked(const SDL_Event& event) {
+     state = {controller, {}};
+     // XInput seems to start with packet_number = 1 .
+     state.state_changed = true;
++    state.use.Connect(KindOf(controller), SDL_GetGamepadVendor(controller),
++                      SDL_GetGamepadProduct(controller));
+     UpdateXCapabilities(state);
+ 
+     REXLOG_INFO("SDL OnControllerDeviceAdded: Added at index {}.", user_id);
+@@ -577,6 +606,7 @@ void SDLInputDriver::OnControllerDeviceAxisMotionLocked(const SDL_Event& event)
+       break;
+   }
+   controllers_.at(*idx).state_changed = true;
++  controllers_.at(*idx).use.Update(pad);
+ }
+ 
+ void SDLInputDriver::OnControllerDeviceButtonChangedLocked(const SDL_Event& event) {
+@@ -637,7 +667,8 @@ void SDLInputDriver::OnControllerDeviceButtonChangedLocked(const SDL_Event& even
+     xbuttons &= ~xbutton;
+   }
+   controller.state.gamepad.buttons = xbuttons;
+-  controller.state_changed = true;
++  controller.state_changed = true;
++  controller.use.Update(controller.state.gamepad);
+   if (!event.gbutton.down) return;
+   controller.pressed = true;
+   // A real pad pressed while player 1 is empty, is not a real pad, or has never been pressed
+diff --git a/src/input/xinput/xinput_input_driver.cpp b/src/input/xinput/xinput_input_driver.cpp
+index 844612b9f505..a1bc60a77756 100644
+--- a/src/input/xinput/xinput_input_driver.cpp
++++ b/src/input/xinput/xinput_input_driver.cpp
+@@ -156,6 +156,8 @@ X_RESULT XinputInputDriver::GetState(uint32_t user_index, X_INPUT_STATE* out_sta
+   if (result) {
+     if (result == ERROR_DEVICE_NOT_CONNECTED) {
+       set_skip(user_index);
++      std::lock_guard<std::mutex> guard(use_mutex_);
++      uses_[user_index] = {};
+     }
+     return result;
+   }
+@@ -169,9 +171,28 @@ X_RESULT XinputInputDriver::GetState(uint32_t user_index, X_INPUT_STATE* out_sta
+   out_state->gamepad.thumb_rx = native_state.state.Gamepad.sThumbRX;
+   out_state->gamepad.thumb_ry = native_state.state.Gamepad.sThumbRY;
+ 
++  {
++    std::lock_guard<std::mutex> guard(use_mutex_);
++    auto& pad = uses_[user_index];
++    if (!pad.use.connected) {
++      pad.Connect(PadKind::kXbox, 0, 0);
++    }
++    pad.Update(out_state->gamepad);
++  }
++
+   return result;
+ }
+ 
++// XInput does not say what the pad is: every one counts as an Xbox pad.
++bool XinputInputDriver::GetPadUse(uint32_t user_index, PadUse* out_use) {
++  if (user_index >= uses_.size() || !out_use) {
++    return false;
++  }
++  std::lock_guard<std::mutex> guard(use_mutex_);
++  *out_use = uses_[user_index].use;
++  return out_use->connected;
++}
++
+ X_RESULT XinputInputDriver::SetState(uint32_t user_index, X_INPUT_VIBRATION* vibration) {
+   DWORD skipper = should_skip(user_index);
+   if (skipper) {

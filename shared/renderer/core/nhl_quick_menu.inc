@@ -313,6 +313,9 @@ static std::vector<QuickSetting> QuickSettings(bool* show_fps, bool* show_ping, 
     out.push_back(std::move(s));
   }
 
+  section("Controller");
+  choice("Button icons", {"Automatic", "Xbox", "PlayStation"}, ps_buttons::Setting(), ps_buttons::SetSetting);
+
   section("Display");
   toggle("FPS", *show_fps, [=](bool v) { nhl::SaveShowFps(*show_fps = v); });
   toggle("Ping", *show_ping, [=](bool v) { nhl::SaveShowPing(*show_ping = v); });

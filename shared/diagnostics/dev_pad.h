@@ -7,6 +7,7 @@
 #include <filesystem>
 
 #include <rex/input/input.h>
+#include <rex/input/pad_use.h>
 
 namespace nhl::dev_pad {
 
@@ -14,6 +15,11 @@ namespace nhl::dev_pad {
 // unset (caller falls back to the SDK path); otherwise *result holds the
 // X_ERROR code to return to the guest.
 bool GetState(uint32_t user_index, rex::input::X_INPUT_STATE* out, uint32_t* result);
+
+// A pad is scripted and no real one plays along, so the real ones do not count; and what kind of pad it stands for ("kind"), with
+// its uses found the way the SDK's drivers find them.
+bool AnyScripted();
+bool GetPadUse(uint32_t user_index, rex::input::PadUse* out);
 
 // Pad 1 is scripted (NHL_DEV_PAD2), so it counts as plugged in.
 bool Connected(uint32_t user_index);

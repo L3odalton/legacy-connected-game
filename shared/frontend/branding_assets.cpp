@@ -1266,87 +1266,198 @@ std::shared_ptr<const std::vector<uint8_t>> PatchArenaTextures(const std::vector
 
 #include "shared/frontend/menu_images.inc"
 
-std::shared_ptr<const std::vector<uint8_t>> ControllerButton(const std::vector<uint8_t> &big,
-                                                            std::string_view stem, bool sony) {
+namespace {
+// Every menu texture of an archive, in its order: the texels as the game copies them to the GPU. It
+// allocates and copies what the fetch constant says, which is less than the data of a texture that
+// was DXT5 (its rows are 128 texels apart, StoreLossless's as many as they need).
+std::vector<Bytes> MenuTexels(const Bytes &big) {
+  std::vector<Bytes> out;
+  for (const auto &entry : Parse(big)) {
+    if (entry.marker) continue;
+    const Bytes texture = Unpack(entry.bytes);
+    if (texture.size() < 96 || Word(texture, 0) != 0x58505232) continue;
+    const Layout layout = Describe(texture);
+    const size_t size = size_t(layout.pitch) * ((layout.h + 31) & ~31u) * 4;
+    if (layout.format != kArgb || layout.max_level || size > texture.size() - 96) {
+      out.emplace_back();  // one that stays as it was
+      continue;
+    }
+    out.emplace_back(texture.begin() + 96, texture.begin() + 96 + size);
+  }
+  return out;
+}
+
+// The game's own picture as the GPU would show it `scale` times larger.
+Image Enlarged(const Image &from, unsigned w, unsigned h, unsigned scale) {
+  Image to{w * scale, h * scale, Bytes(size_t(w) * h * scale * scale * 4)};
+  for (unsigned y = 0; y < to.h; ++y)
+    for (unsigned x = 0; x < to.w; ++x) {
+      const float fx = std::max(0.f, (x + .5f) / scale - .5f), fy = std::max(0.f, (y + .5f) / scale - .5f);
+      const unsigned x0 = unsigned(fx), y0 = unsigned(fy);
+      const unsigned x1 = std::min(x0 + 1, from.w - 1), y1 = std::min(y0 + 1, from.h - 1);
+      const auto at = [&](unsigned px, unsigned py, unsigned c) {
+        return float(from.rgba[(size_t(py) * from.w + px) * 4 + c]);
+      };
+      for (unsigned c = 0; c < 4; ++c)
+        to.at(x, y)[c] = uint8_t(std::lround(std::lerp(std::lerp(at(x0, y0, c), at(x1, y0, c), fx - x0),
+                                                       std::lerp(at(x0, y1, c), at(x1, y1, c), fx - x0), fy - y0)));
+    }
+  return to;
+}
+
+// `from`'s rectangle fitted into w x h texels, in proportion, centred, averaged over what each covers.
+Image Fitted(const Image &from, unsigned fw, unsigned fh, unsigned w, unsigned h) {
+  const float step = std::max(float(fw) / w, float(fh) / h);
+  const float left = (fw - w * step) / 2, top = (fh - h * step) / 2;
+  Image to{w, h, Bytes(size_t(w) * h * 4)};
+  constexpr unsigned kTaps = 8;
+  for (unsigned y = 0; y < h; ++y)
+    for (unsigned x = 0; x < w; ++x) {
+      float sum[4] = {};
+      for (unsigned i = 0; i < kTaps * kTaps; ++i) {
+        const float sx = left + (x + (i % kTaps + .5f) / kTaps) * step, sy = top + (y + (i / kTaps + .5f) / kTaps) * step;
+        if (sx < 0 || sy < 0 || sx >= fw || sy >= fh) continue;
+        const auto *p = &from.rgba[(size_t(sy) * from.w + size_t(sx)) * 4];
+        for (unsigned c = 0; c < 3; ++c) sum[c] += float(p[c]) * p[3];
+        sum[3] += p[3];
+      }
+      auto *p = to.at(x, y);
+      for (unsigned c = 0; c < 3; ++c) p[c] = sum[3] > 0 ? uint8_t(std::lround(sum[c] / sum[3])) : 0;
+      p[3] = uint8_t(std::lround(sum[3] / (kTaps * kTaps)));
+    }
+  return to;
+}
+
+// The small pads of the side select and starting line-up screens: the picture and, over it, the
+// part that takes the player's colour. Archives with both pads have the PlayStation one too.
+struct PadPicture {
+  const char *stem;
+  const char *part;       // the Xbox pad's texture, and the rectangle its shape shows
+  unsigned w, h;
+  const char *from;       // the PlayStation pad's, in kPadSource
+  unsigned fw, fh;
+};
+constexpr const char *kPadSource = "fe/ion/external/ion_sports07/components/stdcontroller.big";
+constexpr PadPicture kPadPictures[] = {
+    {"controllers", "6", 64, 46, "19", 71, 47},    {"controllers", "3", 32, 7, "16", 41, 9},
+    {"stdcontroller", "26", 64, 46, "19", 71, 47}, {"stdcontroller", "23", 32, 7, "16", 41, 9},
+    {"nhlcontrollers", "16", 59, 41, "19", 71, 47}, {"nhlcontrollers", "12", 34, 8, "16", 41, 9},
+};
+}  // namespace
+
+ControllerArt ControllerButton(const std::vector<uint8_t> &big, std::string_view stem) {
   const PsButton *button = nullptr;
   for (const auto &b : kPsButtons)
-    if (stem.size() == std::strlen(b.stem) &&
-        std::equal(stem.begin(), stem.end(), b.stem,
-                   [](char x, char y) { return char(std::tolower(uint8_t(x))) == y; }))
-      button = &b;
-  if (!button)
-    return nullptr;
+    if (stem == b.stem) button = &b;
+  const bool pad = std::any_of(std::begin(kPadPictures), std::end(kPadPictures),
+                               [&](const auto &p) { return stem == p.stem; });
+  if (!button && !pad) return {};
   try {
-    auto entries = Parse(Bytes(big.begin(), big.end()));
-    if (button->w && native_menu::Enabled()) {
-      const bool face = button->w == 22;
-      const bool guide = button->w == 29;
-      const unsigned size = (button->h - 2) * native_menu::kArtScale;
-      Image art;
-      if (sony) {
-        auto &arts = PsArts();
-        std::lock_guard<std::mutex> guard(arts.draw);
-        const auto &picture = *arts.art[button->art];
-        const unsigned available = (button->w - 2) * native_menu::kArtScale;
-        const auto height = std::min(size, unsigned(std::lround(available / picture.aspect())));
-        const auto width = std::min(available, unsigned(std::lround(size * picture.aspect())));
-        art = picture.Draw(width, height, false);
-      } else if (face) {
-        art = XboxFace(button->stem[0], size);
+    ControllerArt out;
+    for (const bool sony : {false, true}) {
+      auto entries = Parse(Bytes(big.begin(), big.end()));
+      unsigned textures = 0;
+      if (pad) {
+        const auto source = Parse(Source(g_menu_root, kPadSource));
+        for (const auto &p : kPadPictures) {
+          if (stem != p.stem) continue;
+          auto &entry = native_menu::Find(entries, p.part);
+          Bytes texture = Unpack(entry.bytes);
+          const Layout layout = Describe(texture);
+          Image img = Decode(texture, layout);
+          if (sony) {
+            const auto from = std::find_if(source.begin(), source.end(), [&](const auto &e) { return e.name == p.from; });
+            if (from == source.end()) throw std::runtime_error("no PlayStation pad");
+            const Bytes other = Unpack(from->bytes);
+            std::fill(img.rgba.begin(), img.rgba.end(), uint8_t(0));
+            Over(img, Fitted(Decode(other, Describe(other)), p.fw, p.fh, p.w, p.h), 0, 0);
+          }
+          StoreLossless(texture, layout, std::move(img));
+          entry.bytes = std::move(texture);
+          ++textures;
+        }
+      } else if (button->w && native_menu::Enabled()) {
+        const bool face = button->w == 22;
+        const bool guide = button->w == 29;
+        const unsigned size = (button->h - 2) * native_menu::kArtScale;
+        auto &tex = native_menu::Find(entries, "2");
+        Image art;
+        if (sony) {
+          auto &arts = PsArts();
+          std::lock_guard<std::mutex> guard(arts.draw);
+          const auto &picture = *arts.art[button->art];
+          const unsigned available = (button->w - 2) * native_menu::kArtScale;
+          const auto height = std::min(size, unsigned(std::lround(available / picture.aspect())));
+          const auto width = std::min(available, unsigned(std::lround(size * picture.aspect())));
+          art = picture.Draw(width, height, false);
+        } else if (face) {
+          art = XboxFace(button->stem[0], size);
+        } else {
+          const Bytes texture = Unpack(tex.bytes);
+          art = Enlarged(Decode(texture, Describe(texture)), button->w, button->h, native_menu::kArtScale);
+        }
+        tex.bytes = native_menu::RedrawQuad(entries, "2", "3", 32, face ? 10.f : guide ? 14.f : 13.f,
+                                            face ? 10.f : guide ? 15.f : 11.f, art, button->w, button->h);
+        ++textures;
       } else {
-        return nullptr;
-      }
-      auto &tex = native_menu::Find(entries, "2");
-      tex.bytes = native_menu::RedrawQuad(entries, "2", "3", 32, face ? 10.f : guide ? 14.f : 13.f,
-                                          face ? 10.f : guide ? 15.f : 11.f, art, button->w, button->h);
-      return std::make_shared<Bytes>(Repack(big, entries));
-    }
-    if (!sony) return nullptr;
-    unsigned textures = 0;
-    for (auto &entry : entries) {
-      if (entry.marker || entry.bytes.size() < 2 || entry.bytes[0] != 0x10 || entry.bytes[1] != 0xFB)
-        continue;
-      Bytes texture = Unpack(entry.bytes);
-      if (texture.size() < 4 || Word(texture, 0) != 0x58505232)
-        continue;
-      const Layout layout = Describe(texture);
-      Image img = Decode(texture, layout);
-      auto &arts = PsArts();
-      {
-        std::lock_guard<std::mutex> guard(arts.draw);
-        const PsArt which = textures && button->second != kPsArtCount ? button->second : button->art;
-        const Art &art = *arts.art[which];
-        if (button->w) {
-          // A new picture: everything else cleared, the picture inside the visible
-          // rectangle less a texel all round, its proportions kept, centred.
-          std::fill(img.rgba.begin(), img.rgba.end(), uint8_t(0));
-          const unsigned bw = std::min(button->w, layout.w) - 2, bh = std::min(button->h, layout.h) - 2;
-          unsigned dw = bw, dh = unsigned(std::lround(bw / art.aspect()));
-          if (dh > bh)
-            dh = bh, dw = unsigned(std::lround(bh * art.aspect()));
-          Over(img, art.Draw(dw, dh, false), 1 + (bw - dw) / 2, 1 + (bh - dh) / 2);
-        } else if (!Reletter(img, art)) {
-          REXLOG_WARN("[ps-buttons] {}: no lettering found, kept", stem);
-          return nullptr;
+        for (auto &entry : entries) {
+          if (entry.marker || entry.bytes.size() < 2 || entry.bytes[0] != 0x10 || entry.bytes[1] != 0xFB)
+            continue;
+          Bytes texture = Unpack(entry.bytes);
+          if (texture.size() < 4 || Word(texture, 0) != 0x58505232)
+            continue;
+          const Layout layout = Describe(texture);
+          Image img = Decode(texture, layout);
+          if (sony) {
+            auto &arts = PsArts();
+            std::lock_guard<std::mutex> guard(arts.draw);
+            const PsArt which = textures && button->second != kPsArtCount ? button->second : button->art;
+            const Art &art = *arts.art[which];
+            if (button->w) {
+              // A new picture: everything else cleared, the picture inside the visible
+              // rectangle less a texel all round, its proportions kept, centred.
+              std::fill(img.rgba.begin(), img.rgba.end(), uint8_t(0));
+              const unsigned bw = std::min(button->w, layout.w) - 2, bh = std::min(button->h, layout.h) - 2;
+              unsigned dw = bw, dh = unsigned(std::lround(bw / art.aspect()));
+              if (dh > bh)
+                dh = bh, dw = unsigned(std::lround(bh * art.aspect()));
+              Over(img, art.Draw(dw, dh, false), 1 + (bw - dw) / 2, 1 + (bh - dh) / 2);
+            } else if (!Reletter(img, art)) {
+              REXLOG_WARN("[ps-buttons] {}: no lettering found, kept", stem);
+              return {};
+            }
+          }
+          // Lossless: re-encoding as DXT5 left block noise on the coloured glyphs' edges and
+          // on the relettered shapes. The Xbox picture too, so that both have one layout.
+          StoreLossless(texture, layout, std::move(img));
+          entry.bytes = std::move(texture);  // stored as it is, as WithTitle does
+          ++textures;
         }
       }
-      // Lossless: re-encoding as DXT5 left block noise on the coloured glyphs' edges and
-      // on the relettered shapes. An icon with mips keeps DXT5.
-      if (layout.blocks() && !layout.mips) {
-        StoreLossless(texture, layout, std::move(img));
-      } else {
-        Encode(texture, layout, img, 0, 0, layout.w, layout.h);
-        EncodeMips(texture, layout, img, 0, 0, layout.w, layout.h);
-      }
-      entry.bytes = std::move(texture);  // stored as it is, as WithTitle does
-      ++textures;
+      if (!textures)
+        throw std::runtime_error("no texture");
+      auto file = std::make_shared<Bytes>(Repack(Bytes(big.begin(), big.end()), entries));
+      out.texels[sony] = MenuTexels(*file);
+      out.file[sony] = std::move(file);
     }
-    if (!textures)
-      throw std::runtime_error("no texture");
-    return std::make_shared<std::vector<uint8_t>>(Repack(Bytes(big.begin(), big.end()), entries));
+    return out;
   } catch (const std::exception &e) {
     REXLOG_WARN("[ps-buttons] {}: kept ({})", stem, e.what());
-    return nullptr;
+    return {};
+  }
+}
+
+ControllerArt ControllerPicture(const std::vector<uint8_t> &xbox) {
+  try {
+    ControllerArt out;
+    const Bytes ps = Source(g_menu_root, "fe/ion/artassets/controllerbig/controller_ps3.big");
+    out.file[0] = std::make_shared<Bytes>(xbox);
+    out.file[1] = std::make_shared<Bytes>(ps);
+    for (const int i : {0, 1}) out.texels[i] = MenuTexels(*out.file[i]);
+    return out;
+  } catch (const std::exception &e) {
+    REXLOG_WARN("[ps-buttons] controller picture kept ({})", e.what());
+    return {};
   }
 }
 

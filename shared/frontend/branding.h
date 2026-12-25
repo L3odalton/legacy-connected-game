@@ -44,10 +44,16 @@ bool NativeMenuThemeEnabled();
 bool MarksEnabled();
 std::shared_ptr<const std::vector<uint8_t>> MenuLogo(std::string_view path,
                                                     const std::filesystem::path &host);
-// Native menu artwork for Xbox face buttons or PlayStation controls. Sony uses
-// RinkSide's artwork for face buttons, Start, Back and Guide,
-// shoulders, triggers and sticks relettered (L1, R2, L, ...). nullptr for an icon that stays (the
-// D-pad, the controller pictures) or cannot be redrawn (logged). Used by shared/input/ps_buttons.cpp.
-std::shared_ptr<const std::vector<uint8_t>> ControllerButton(const std::vector<uint8_t> &big,
-                                                            std::string_view stem, bool sony);
+// One button archive of the menus as an Xbox and as a PlayStation pad's ([1]). The two differ only
+// in their texels, which are of one size texture by texture, so a loaded one can be exchanged in
+// place. PlayStation: RinkSide's artwork for the face buttons, Start, Back and Guide; shoulders,
+// triggers and sticks relettered (L1, R2, L, ...); the small pads from the game's own PlayStation one.
+// Empty for an icon that stays (the D-pad) or cannot be redrawn (logged). shared/input/ps_buttons.cpp.
+struct ControllerArt {
+  std::shared_ptr<const std::vector<uint8_t>> file[2];
+  std::vector<std::vector<uint8_t>> texels[2];
+};
+ControllerArt ControllerButton(const std::vector<uint8_t> &big, std::string_view stem);
+// The large controller picture (artassets/controllerbig), of which the disc has both.
+ControllerArt ControllerPicture(const std::vector<uint8_t> &xbox);
 }

@@ -143,7 +143,7 @@ Paths are repo-relative. "Doc" is relative to `documentation/`.
 | Direct two-PC UDP lockstep (old dev transport) | game/simulation-and-netplay.md | `online/client/netplay/netplay.cpp`, `online/client/netplay/netplay_hooks.cpp`, `NHL_NETPLAY` |
 | Overtime 3 on 3 and EASHL 3 on 3 penalty logic | game/simulation-and-netplay.md | `shared/gameplay/overtime.cpp` |
 | What `NHL_3V3` does | online/client-online.md | `online/client/match/three_on_three.cpp` (`1` forces 3 on 3 in any mode, dev); `NHL_3V3_TRACE` etc. in game/env-vars.md |
-| PlayStation button icons when a PlayStation controller is plugged in | game/frontend-and-assets.md | `shared/input/ps_buttons.cpp`, `shared/frontend/branding_assets.cpp` (`PlayStationButton`), `tools/content/ps_button_art.py` |
+| Button icons that follow the controller (Xbox, PlayStation) | game/frontend-and-assets.md | `shared/input/ps_buttons.cpp`, `shared/input/pad_choice.h`, `shared/frontend/branding_assets.cpp` (`ControllerButton`), `tools/content/ps_button_art.py` |
 | Where Team Play lobby positions are placed/checked | online/client-online.md | `online/client/lobby/lobby_positions.cpp` (`OnAptTrace`, `Place`, `sub_8313D6F0`); `NHL_LOBBY_POSITIONS=0` disables |
 | How the game knows its mode (Versus/Team Play/Club) | online/client-online.md | `online/client/match/match_rules.cpp` `UpdateMatchRules`; `OSDK_gameMode` attribute |
 | OTP Club Rules forced per lobby session | online/client-online.md | `online/client/match/match_rules.cpp` `SetOwnClubRules`; `online/client/lobby/session_settings.cpp` |

@@ -78,8 +78,8 @@ set it before launching. Context for the probes is in [probes-and-diagnostics.md
 | `NHL_MENU_SPEED` | `0`: restore notices, interactive Press Start and stock menu waits | `shared/frontend/branding_assets.cpp`, `shared/frontend/menu_speed_assets.inc` |
 | `NHL_NATIVE_MENU_THEME` | Set to `0` to disable the arena scene, matchup styling, menu recoloring, 2× selection art, 4× prompts and ticker on the next launch. Enabled by default. | `shared/frontend/native_menu_theme.inc` |
 | `NHL_BRANDING_SKIP` | Comma list (e.g. `teamselect,autosave`): leave those archives unpatched | `shared/frontend/branding_assets.cpp` |
-| `NHL_BUTTON_ICONS` | `playstation` (or `ps`) / `xbox`: force the menus' button icons; unset, a connected Sony controller decides | `shared/input/ps_buttons.cpp` |
-| `NHL_PS_BUTTONS_DUMP` | `<dir>`: also write every button icon file served redrawn for a PlayStation controller there (`tools/e2e/ps_button_icons.ps1`) | `shared/input/ps_buttons.cpp` |
+| `NHL_BUTTON_ICONS` | `playstation` (or `ps`) / `xbox`: this kind of button icons, whatever the setting `button_icons` and the controllers say | `shared/input/ps_buttons.cpp` |
+| `NHL_PS_BUTTONS_DUMP` | `<dir>`: also write the PlayStation version of every button icon file served there (`tools/e2e/ps_button_icons.ps1`) | `shared/input/ps_buttons.cpp` |
 | `NHL_BRANDING_DUMP` | `<dir>`: write every arena file the game would serve redrawn (`PatchArenaTextures`) under that directory | `shared/frontend/branding_assets.cpp` |
 
 ## Performance, pacing and display
