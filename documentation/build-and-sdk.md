@@ -366,8 +366,8 @@ weakly-defined generated functions (see [re/hooking-guide.md](re/hooking-guide.m
 
 ## `tools/sdk/` patches
 
-The ReXGlue SDK is pinned at `bd9b5191`. `setup_sdk.ps1` applies 51 patches from `tools/sdk/`, the title patch
-first: 39 of the port (table below), then our 12 (`rexglue-lc-*`, "Our own patches"). They stack on the same files, so they
+The ReXGlue SDK is pinned at `bd9b5191`. `setup_sdk.ps1` applies 52 patches from `tools/sdk/`, the title patch
+first: 39 of the port (table below), then our 13 (`rexglue-lc-*`, "Our own patches"). They stack on the same files, so they
 are checked against a scratch git index, not one by one against a partly patched tree; only files
 that differ from the patched index are rewritten (a top-up keeps the SDK rebuild incremental), and
 files with edits that are not from the patches abort the run (discard with `git checkout -- <file>`
@@ -444,6 +444,7 @@ and what it depends on.
 | 11 | `scene-aa`: SMAA on the scene, no game FXAA | 03, 07, 10 | yes |
 | 12 | `cpu-time`: less CPU time per draw | 07 | yes |
 | 13 | `shader-preparation`: stored pipelines prepared before the start with progress, seeds for every GPU | 05, 07, 09, 11 | yes, without the game's progress display (`shader_progress.h`) |
+| 14 | `pad-use`: what kind of pad is in each slot and when it was last used (`InputSystem::GetPadUse`) | - | yes |
 
 "Yes" is about the text of the patches; no state but the last has been compiled. 07 without 08 is known not to link.
 
