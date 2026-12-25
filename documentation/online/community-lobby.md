@@ -12,8 +12,7 @@ using that same room subscription and join flow.
 With the native theme enabled, the Lobby screen displays a room and session guide
 in place of the server's Xbox-only image. Team Play shows member and session
 shortcuts above the player list. Both read the footer's controller preference
-when the screen opens. Set `NHL_BUTTON_ICONS=ps` or `NHL_BUTTON_ICONS=xbox` before
-launch to override detection when both controllers are connected.
+when the screen opens, so they do not follow a change of controllers on the open screen.
 
 `WithLobbyForm` (`online/client/lobby/lobby_menu_assets.inc`, the same appended
 ActionScript block the main menu's `WithDirectLobby` uses) wraps
