@@ -207,8 +207,7 @@ Place the app next to `game/` or `RinkSide Library/NHL Legacy/game/`, or pick
 the game directory when prompted. Hold Option during launch to choose a different
 installation. The launcher verifies the same executable hash as the build script.
 It stores saves, logs, settings and shader caches under
-`~/Library/Application Support/RinkSide Mac/`. Deleting just `user/language.txt`
-brings back the language picker.
+`~/Library/Application Support/RinkSide Mac/`.
 
 Choose **Play Offline** for regular play. The window title shows the guest
 frame submissions per second over the last second. It counts completed

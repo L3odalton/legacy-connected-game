@@ -28,7 +28,6 @@ $picture = Join-Path $Dir 'title.png'
 $pad = Join-Path $Dir 'pad.txt'
 New-Item -ItemType Directory -Force $user | Out-Null
 Remove-Item $log, $picture -ErrorAction SilentlyContinue
-Set-Content (Join-Path $user 'language.txt') '0'        # no language question
 Set-Content $pad 'mark forbidden'
 $toml = Join-Path (Split-Path $path) 'nhllegacy.toml'    # the SDK's settings file
 if (Test-Path $toml) { throw "$toml exists: the check writes its own" }

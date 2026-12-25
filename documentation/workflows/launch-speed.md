@@ -142,19 +142,10 @@ which only loads that language's string table (`fe\loc\nhl_<language>.db`). Noth
 stores it: the profile save is per gamer and loads after START, after the picker. So
 every launch started in English (`nhl_eng_us.db`) with English preselected.
 
-Now the pick is written to `<user data>\language.txt`. While that file holds a language,
-GetShowLanguageSelection answers no and sets that language through the same service
-call, so the boot goes from the splash straight to the legal screen. To choose again:
-the RinkSide menu (F1 or the Guide button) > Graphics > Language > "Ask at launch" on, or delete the file.
-
-`tools\e2e\language_test.ps1` checks it: launch 1 on an empty user folder picks the next
-language (RIGHT, A), launch 2 must show no picker and load the same string table. On
-master launch 2 showed the picker and loaded English; with the change it loads Swedish
-with no picker (screens `run<n>-menu.png`), and Czech with `-Right 6`.
-
-Warm launch to the first menu (`launch_time.ps1`, 2026-11-12, two warm runs each):
-23.9 s before, with the script pressing A 1 s after the picker opens; 22.9 s after.
-A player who does not press waits ~30 s more before, nothing after.
+Now the picker is always answered "no", and the language in `<user data>\language.txt` is set
+through the same service call: English without the file. The launcher writes it. The boot goes
+from the splash straight on. `tools\e2e\release_check.ps1` starts on an empty user folder, so it
+runs without the file.
 
 ## Not done / next
 
