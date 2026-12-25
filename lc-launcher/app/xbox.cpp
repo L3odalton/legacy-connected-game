@@ -94,29 +94,50 @@ std::string install(const fs::path& dir, const fs::path& image, bool anew, std::
 
 namespace {
 using Lines = std::vector<std::pair<std::string, std::string>>;     // key, value; a line without '=' is all key
-Lines read_lines(const fs::path& dir)
+
+// Tries again for a moment: the game or a virus scanner holds the file.
+bool retry(const std::function<bool()>& once)
 {
-    Lines lines;
-    std::ifstream f(dir / "xbox" / "nhl_enhancements.ini");
+    for (int left = 10; !once(); std::this_thread::sleep_for(std::chrono::milliseconds(5))) if (--left == 0) return false;
+    return true;
+}
+
+// True without a file. False: it is there and cannot be read.
+bool read_once(const fs::path& file, Lines& lines)
+{
+    lines.clear();
+    std::ifstream f(file);
+    if (!f) {
+        std::error_code ec;
+        return fs::status(file, ec).type() == fs::file_type::not_found;
+    }
     for (std::string l; std::getline(f, l);) {
         if (!l.empty() && l.back() == '\r') l.pop_back();
         const size_t eq = l.find('=');
         lines.push_back(eq == std::string::npos ? std::pair{ l, std::string("\n") } : std::pair{ l.substr(0, eq), l.substr(eq + 1) });
     }
-    return lines;
+    return !f.bad();
+}
+
+bool read_lines(const fs::path& dir, Lines& lines)
+{
+    return retry([&] { return read_once(dir / "xbox" / "nhl_enhancements.ini", lines); });
 }
 }  // namespace
 
 std::map<std::string, std::string> settings(const fs::path& dir)
 {
     std::map<std::string, std::string> out;
-    for (const auto& [k, v] : read_lines(dir)) if (v != "\n") out[k] = v;
+    Lines lines;
+    read_lines(dir, lines);
+    for (const auto& [k, v] : lines) if (v != "\n") out[k] = v;
     return out;
 }
 
 void set(const fs::path& dir, const std::vector<std::pair<std::string, std::string>>& values)
 {
-    Lines lines = read_lines(dir);
+    Lines lines;
+    if (!read_lines(dir, lines)) return;        // it would look empty, and every other key would be gone
     for (const auto& [key, value] : values) {
         bool found = false;
         for (auto& [k, v] : lines) if (k == key && v != "\n") { v = value; found = true; }
@@ -127,10 +148,11 @@ void set(const fs::path& dir, const std::vector<std::pair<std::string, std::stri
     {
         std::ofstream o(tmp, std::ios::trunc);
         for (const auto& [k, v] : lines) o << k << (v == "\n" ? "" : "=" + v) << "\n";
+        o.close();
         if (!o) return;
     }
     std::error_code ec;
-    fs::rename(tmp, file, ec);
+    if (!retry([&] { fs::rename(tmp, file, ec); return !ec; })) fs::remove(tmp, ec);
 }
 
 std::string music_gain(const fs::path& dir)

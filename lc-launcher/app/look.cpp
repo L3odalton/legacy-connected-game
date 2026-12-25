@@ -337,11 +337,14 @@ bool slider(const char* id, ImVec2 at, ImVec2 room, float track, int* v, int max
     ImGui::InvisibleButton(id, room, ImGuiButtonFlags_EnableNav);
     ImGui::PopStyleColor();
     const int was = *v;
-    if (ImGui::IsItemFocused()) *v += step;
+    static int before = 0;      // the value the mouse took hold of; it holds one slider at a time
+    if (ImGui::IsItemActivated()) before = was;
+    if (ImGui::IsItemFocused() && !ImGui::IsItemActive()) *v += step;
     // The mouse holds it only when it was pressed on the track, not on the label.
     const ImGuiIO& io = ImGui::GetIO();
     if (ImGui::IsItemActive() && ImGui::IsMouseDown(0) && ImGui::IsMousePosValid() && io.MouseClickedPos[0].x >= a.x - r) *v = (int)std::lround((io.MousePos.x - a.x) / track * max);
     *v = std::clamp(*v, 0, max);
+    const bool done = ImGui::IsItemDeactivated() ? *v != before : !ImGui::IsItemActive() && *v != was;
     ImDrawList* dl = ImGui::GetWindowDrawList();
     if (ImGui::IsItemFocused() && io.NavVisible)
         dl->AddRect(a - ImVec2(r + 5 * S, r + 5 * S), a + ImVec2(track + r + 5 * S, r + 5 * S), ImGui::GetColorU32(ImGuiCol_NavCursor), r + 5 * S, 0, 2 * S);
@@ -353,7 +356,7 @@ bool slider(const char* id, ImVec2 at, ImVec2 room, float track, int* v, int max
     const std::string n = std::to_string(*v);
     const ImVec2 size = measure(n, 14);
     text(at + ImVec2(room.x - size.x, (room.y - size.y) / 2), n, 14, C.text);
-    return *v != was;
+    return done;
 }
 
 int dropdown(const char* id, ImVec2 at, ImVec2 size, const std::string& now, const std::vector<const char*>& names, int chosen)

@@ -812,7 +812,7 @@ void App::draw_home(ImVec2 o, ImVec2 size)
     reading = false;
     frame_start = SDL_GetTicks();
     ImGuiContext& g = *ImGui::GetCurrentContext();
-    // Music and mods are made for the PS3 build's files; the Xbox 360 build has neither page yet.
+    // The page Sound is the Xbox 360 build's alone.
     auto hidden = [&](const Item& i) { return (i.offline && online) || (i.xbox && !xbox_game); };
     // LB and RB turn the menu's pages.
     if (const int d = ImGui::IsKeyPressed(ImGuiKey_GamepadR1, false) - ImGui::IsKeyPressed(ImGuiKey_GamepadL1, false); d && g.OpenPopupStack.empty()) {

@@ -33,7 +33,7 @@ bool installed(const fs::path& dir);            // this build's game is there, w
 std::string install(const fs::path& dir, const fs::path& image, bool anew, std::atomic<double>& frac, const std::atomic<bool>& cancel, std::string& log);
 
 // The build's own settings file, xbox\nhl_enhancements.ini (key=value). The pages Graphics and
-// Sound read and write it; set keeps what else is in it.
+// Sound read and write it; set keeps what else is in it, and saves nothing when the file cannot be read.
 std::map<std::string, std::string> settings(const fs::path& dir);
 void set(const fs::path& dir, const std::vector<std::pair<std::string, std::string>>& values);
 // The volume of the player's own songs in dB: that file's, else the one the page Music kept in nhl_settings.ini.

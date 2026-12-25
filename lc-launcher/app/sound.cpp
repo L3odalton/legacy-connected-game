@@ -31,7 +31,7 @@ int db_of(int level) { return level ? 12 + 2 * (level - 7) : -60; }
 
 void App::draw_sound(ImVec2 o, ImVec2 size)
 {
-    if (sound_read < 0 || ImGui::GetTime() > sound_read + 1) {      // the game's menus change them too
+    if (sound_read < 0 || (ImGui::GetTime() > sound_read + 1 && !ImGui::IsAnyItemActive())) {      // the game's menus change them too
         sound_read = ImGui::GetTime();
         const auto now = xbox::settings(dir);
         volumes.clear();

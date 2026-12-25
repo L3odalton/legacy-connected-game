@@ -213,7 +213,7 @@ void App::draw_graphics(ImVec2 o, ImVec2 size)
     };
     if (view == View::VeryLow) {
         p = at + ImVec2(0, 52 * S);
-        p.y += text(p, "Very Low lowers the 3D resolution and edge smoothing, and turns off reflections and particles.", 14, C.text, Font::Regular, std::min(room, 760 * S)).y + 20 * S;
+        p.y += text(p, "Very Low lowers the 3D resolution and edge smoothing, turns off reflections and particles, and shows simpler players in close-ups.", 14, C.text, Font::Regular, std::min(room, 760 * S)).y + 20 * S;
         const float bw = button_width("Use Very Low"), bh = 32 * S;
         if (button("yes", p, ImVec2(bw, bh), "Use Very Low", Kind::Primary)) {
             apply(kXVeryLow);
