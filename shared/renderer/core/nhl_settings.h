@@ -335,7 +335,7 @@ inline void SaveShowFps(bool v) { SaveSetting("show_fps", v ? "1" : "0"); }
 // the server under the FPS, which corner it sits in, a box behind it, and the
 // extra frame-time and draw-call figures.
 enum HudCorner { kHudTopLeft = 0, kHudTopRight = 1, kHudBottomLeft = 2, kHudBottomRight = 3 };
-inline bool LoadShowPing() { return LoadBool("show_ping", true); }
+inline bool LoadShowPing() { return LoadBool("show_ping", false); }
 inline void SaveShowPing(bool v) { SaveSetting("show_ping", v ? "1" : "0"); }
 inline int LoadHudCorner() { return LoadInt("hud_corner", kHudTopRight, kHudTopLeft, kHudBottomRight); }
 inline void SaveHudCorner(int v) { SaveSetting("hud_corner", std::to_string(v)); }
@@ -343,6 +343,10 @@ inline bool LoadHudBox() { return LoadBool("hud_box", false); }
 inline void SaveHudBox(bool v) { SaveSetting("hud_box", v ? "1" : "0"); }
 inline bool LoadHudDetails() { return LoadBool("hud_details", false); }
 inline void SaveHudDetails(bool v) { SaveSetting("hud_details", v ? "1" : "0"); }
+inline bool LoadHudLow() { return LoadBool("hud_low", false); }
+inline void SaveHudLow(bool v) { SaveSetting("hud_low", v ? "1" : "0"); }
+inline bool LoadHudGraph() { return LoadBool("hud_graph", false); }
+inline void SaveHudGraph(bool v) { SaveSetting("hud_graph", v ? "1" : "0"); }
 
 // The card over a player who scores in EASHL (online/client/ui/nhl_scorer_banner.cpp).
 inline bool LoadGoalCards() { return LoadBool("goal_cards", true); }

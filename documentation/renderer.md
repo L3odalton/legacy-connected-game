@@ -240,11 +240,13 @@ Used from: `NhllegacyApp::OnPreSetup` (reads at launch), the overlay (writes on 
 | `volume_goal_songs` | 0..10, default 7 (+12 dB, 2 dB a step, 0 silent) | live from F1; from the launcher at the next start | F1 General > Audio; launcher | The season's goal horn files (`goal_horn.cpp`), on top of the arena music. |
 | `usermusic_gain` | dB, default 12 (0..18 in steps of 2, -60 silent) | live from F1; from the launcher at the next start | F1 General > Audio; launcher | The player's own playlists, on top of the menu or arena music. Not in the file: `NHL_USERMUSIC_GAIN`. |
 | `discord_presence` | bool, default on | restart | F1 Profile > Show on Discord | Discord Rich Presence ([game/frontend-and-assets.md](game/frontend-and-assets.md) 7.1). `NHL_DISCORD` overrides. |
-| `show_fps` | bool, default on | live | Counter FPS; F2 | |
-| `show_ping` | bool, default on | live | Counter | Ping line (the server, or the other player in a peer-to-peer match). |
+| `show_fps` | bool, default off | live | Counter FPS; F2 | |
+| `show_ping` | bool, default off | live | Counter | Ping line (the server, or the other player in a peer-to-peer match). |
 | `hud_corner` | 0 TL, 1 TR (default), 2 BL, 3 BR | live | Counter > Position | `enum HudCorner`. |
 | `hud_box` | bool | live | Counter > Background box | |
-| `hud_details` | bool | live | Counter > Frame details | Adds slowest ms and the game's own fps/draws. |
+| `hud_details` | bool | live | Counter > Frame details | With the FPS: adds slowest ms and the game's own fps/draws. |
+| `hud_low` | bool, default off | live | Counter > 1% low | With the FPS: the frame rate of the slowest hundredth of the frames of the last ten seconds (their mean frame time), once a second. |
+| `hud_graph` | bool, default off | live | Counter > Frame time graph | With the FPS: the last three seconds, a column for each 60th of one (the longest frame in it), from 0 to three times the target frame time, which is the line (`frame_pacing::TargetFps`: the cap or the display's rate). |
 | `goal_cards` | bool, default on | live | Goal cards | The card over a player who scores in EASHL (`ShowGoalCards`); this screen only. |
 | `menu_theme` | `light` (default) / `dark` / `system` | live | Header theme picker | `enum MenuTheme`. `system` reads Windows' app theme (re-checked every 5 s). |
 | `fullscreen_menu` | bool, default off | live | Graphics > Menu > Full-screen menu | Also selects full-screen settings on supported screens. Independent of F11 and display mode. |
@@ -804,7 +806,7 @@ order, each row is a `RowBegin(label, help, control_width, restart)` / `RowEnd()
 | Frame rate | Frame rate (Restart) | Game default (30/60), 30, 40, 60, 90, 120, 144, 165, 240, Uncapped, and the display's rate | `fps_cap` (`FpsCapChoices`) |
 | Frame rate | V-Sync (Restart) | toggle | SDK cvar `vsync` + `vsync` key |
 | Goal cards | Show goal cards | toggle | `ShowGoalCards` (`online/client/ui/nhl_scorer_banner.cpp`), key `goal_cards` (default on); live, this copy's screen only |
-| On-screen counter | FPS, Ping, Position, Background box, Frame details | toggles/combo | `DrawCounterSettings`; keys `show_fps`, `show_ping`, `hud_corner`, `hud_box`, `hud_details` |
+| On-screen counter | FPS, Ping, Position, Background box, Frame details, 1% low, Frame time graph (the last three only with FPS) | toggles/combo | `DrawCounterSettings`; keys `show_fps`, `show_ping`, `hud_corner`, `hud_box`, `hud_details`, `hud_low`, `hud_graph` |
 | Display | Display | Windowed/Borderless/Fullscreen | `set_display_mode_(mode)` (live, persisted by the app) |
 | Display | Render resolution | 720p/1080p/1440p | `SaveWindowSize` + `set_window_size_` |
 | Image quality | Internal render resolution (Restart) | 720p / 1080p / 1440p | keys `render_1080p` + `supersampling` (`SaveRenderResolutionIndex`); shows the saved choice |

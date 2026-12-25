@@ -343,6 +343,17 @@ void BeforeSwap() {
 
 bool InGameplay() { return g_guest_interval.load(std::memory_order_relaxed) == 1; }
 
+double TargetFps() {
+  const auto display = rex::ui::Presenter::GetDisplayTiming();
+  // Neither limits in lockstep netplay or without the limiter: the game's own interval does.
+  const double fps = g_limit || g_uncapped
+                         ? PickClock(display).fps
+                         : 60.0 / std::max(1u, g_guest_interval.load(std::memory_order_relaxed));
+  const double hz = display.refresh_hz;
+  if (fps <= 0.0) return hz;
+  return display.vsync && hz > 0.0 ? std::min(fps, hz) : fps;
+}
+
 }  // namespace nhl::frame_pacing
 
 // Swap queue (r3 = swap descriptor; interval in bits 8-11).

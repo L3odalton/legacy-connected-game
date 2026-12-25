@@ -14,6 +14,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <future>
 #include <rex/ui/imgui_drawer.h>
 #include "shared/frontend/branding.h"
@@ -357,7 +358,7 @@ NhlEnhancementsDialog::NhlEnhancementsDialog(rex::ui::ImGuiDrawer* drawer,
     if (!set_display_mode_ || !display_mode_) return;
     set_display_mode_(display_mode_() == nhl::kWindowed ? nhl::LoadFullscreenKind() : nhl::kWindowed);
   });
-  show_fps_ = nhl::LoadShowFps(/*fallback=*/true);
+  show_fps_ = nhl::LoadShowFps(/*fallback=*/false);
   theme_ = nhl::LoadMenuTheme();
   full_menu_ = nhl::LoadBool("fullscreen_menu", false);
   // Rigs that drive the RinkSide menu (tools/e2e/otp_match.ps1, three_humans.ps1) share one exe
@@ -373,10 +374,54 @@ NhlEnhancementsDialog::NhlEnhancementsDialog(rex::ui::ImGuiDrawer* drawer,
   hud_corner_ = nhl::LoadHudCorner();
   hud_box_ = nhl::LoadHudBox();
   hud_details_ = nhl::LoadHudDetails();
+  hud_low_ = nhl::LoadHudLow();
+  hud_graph_ = nhl::LoadHudGraph();
   rex::ui::RegisterBind("bind_nhl_fps_counter", "F2", "Toggle FPS counter", [this] {
     show_fps_ = !show_fps_;
     nhl::SaveShowFps(show_fps_);
   });
+}
+
+namespace {
+// The counter's graph: the last three seconds, a column for each 60th of one. A column is as high as
+// the longest frame that was on screen in its time.
+struct FrameGraph {
+  static constexpr int kColumns = 180;
+  static constexpr double kColumnMs = 1000.0 / 60.0;
+  float ms[kColumns] = {};
+  double now = 0.0;     // the running time, in ms
+  int64_t column = 0;   // the one `now` is in; ms[column % kColumns]
+} g_graph;
+
+// The counter's 1% low: the frame rate of the slowest hundredth of the last ten seconds' frames.
+constexpr double kLowWindowMs = 10'000.0;
+constexpr size_t kLowFrames = 8192, kLowMinFrames = 100;
+float g_frame_ms[kLowFrames];
+uint64_t g_frames_noted = 0;
+
+double OnePercentLow() {
+  static float recent[kLowFrames];
+  size_t n = 0;
+  double sum = 0.0;
+  for (const size_t have = size_t(std::min<uint64_t>(g_frames_noted, kLowFrames)); n < have && sum < kLowWindowMs; ++n)
+    sum += recent[n] = g_frame_ms[(g_frames_noted - 1 - n) % kLowFrames];
+  if (n < kLowMinFrames) return 0.0;
+  const size_t slow = n / 100;
+  std::nth_element(recent, recent + slow, recent + n, std::greater<float>());
+  double slowest = 0.0;
+  for (size_t i = 0; i < slow; ++i) slowest += recent[i];
+  return slowest > 0.0 ? 1000.0 * double(slow) / slowest : 0.0;
+}
+}  // namespace
+
+void NhlEnhancementsDialog::NoteFrameTime(double ms) {
+  g_frame_ms[g_frames_noted++ % kLowFrames] = float(ms);
+  FrameGraph& g = g_graph;
+  g.ms[g.column % FrameGraph::kColumns] = std::max(g.ms[g.column % FrameGraph::kColumns], float(ms));
+  g.now += ms;
+  const int64_t last = int64_t(g.now / FrameGraph::kColumnMs);
+  g.column = std::max(g.column, last - FrameGraph::kColumns);
+  while (g.column < last) g.ms[++g.column % FrameGraph::kColumns] = float(ms);
 }
 
 void NhlEnhancementsDialog::UpdatePresentStats() {
@@ -401,6 +446,7 @@ void NhlEnhancementsDialog::UpdatePresentStats() {
     last_present_ = now;
     present_window_max_ms_ = std::max(present_window_max_ms_, frame_ms);
     ++present_window_frames_;
+    if (show_fps_ && (hud_low_ || hud_graph_)) NoteFrameTime(frame_ms);
   } else {
     ++probe_paints;
   }
@@ -432,7 +478,7 @@ void NhlEnhancementsDialog::DrawFpsCounter(ImGuiIO& io) {
   static std::chrono::steady_clock::time_point built_window;
   static int built_ping = -3, built_flags = -1;
   const int ping = show_ping_ ? nhl::online::CounterPingMs() : -1;
-  const int flags = (show_fps_ ? 1 : 0) | (hud_details_ ? 2 : 0) | (show_ping_ ? 4 : 0);
+  const int flags = (show_fps_ ? 1 : 0) | (hud_details_ ? 2 : 0) | (show_ping_ ? 4 : 0) | (hud_low_ ? 8 : 0);
   if (built_window != present_window_start_ || built_ping != ping || built_flags != flags) {
     built_window = present_window_start_;
     built_ping = ping;
@@ -445,6 +491,9 @@ void NhlEnhancementsDialog::DrawFpsCounter(ImGuiIO& io) {
                           : presented_fps_ >= 59.0 ? IM_COL32(255, 209, 89, 255)
                                                    : IM_COL32(255, 115, 102, 255);
       lines.push_back({fmt::format("{:.0f} FPS", presented_fps_), color});
+      if (hud_low_) {
+        if (const double low = OnePercentLow(); low > 0.0) lines.push_back({fmt::format("1% low {:.0f}", low), dim});
+      }
       if (hud_details_) {
         lines.push_back({fmt::format("slowest {:.1f} ms", presented_max_ms_), dim});
         const PerfSnapshot p = perf_ ? perf_() : PerfSnapshot{};
@@ -464,7 +513,8 @@ void NhlEnhancementsDialog::DrawFpsCounter(ImGuiIO& io) {
       }
     }
   }
-  if (lines.empty()) return;
+  const bool graph = show_fps_ && hud_graph_;
+  if (lines.empty() && !graph) return;
 
   ImFont* font = ImGui::GetFont();
   const float size = ImGui::GetFontSize();
@@ -473,6 +523,11 @@ void NhlEnhancementsDialog::DrawFpsCounter(ImGuiIO& io) {
   for (const Line& l : lines) {
     width = std::max(width, font->CalcTextSizeA(size, FLT_MAX, 0.0f, l.text.c_str()).x);
     height += size + gap;
+  }
+  const float column_w = std::max(1.0f, std::round(size / 18.0f)), graph_h = std::round(size * 3.0f);
+  if (graph) {
+    width = std::max(width, column_w * FrameGraph::kColumns);
+    height += graph_h + gap;
   }
   height -= gap;
   const bool right = hud_corner_ == nhl::kHudTopRight || hud_corner_ == nhl::kHudBottomRight;
@@ -492,6 +547,24 @@ void NhlEnhancementsDialog::DrawFpsCounter(ImGuiIO& io) {
     if (!hud_box_) draw->AddText(font, size, ImVec2(x + 1.0f, y + 1.0f), IM_COL32(0, 0, 0, 190), l.text.c_str());
     draw->AddText(font, size, ImVec2(x, y), l.color, l.text.c_str());
     y += size + gap;
+  }
+  if (graph) {
+    // From 0 to three times the frame time the game aims at, which is the line.
+    const double fps = nhl::frame_pacing::TargetFps();
+    const float target = float(1000.0 / (fps > 0.0 ? fps : 60.0)), scale = graph_h / (3.0f * target);
+    const float w = column_w * FrameGraph::kColumns, x = right ? x0 + pad + width - w : x0 + pad;
+    if (!hud_box_) draw->AddRectFilled(ImVec2(x, y), ImVec2(x + w, y + graph_h), IM_COL32(10, 14, 20, 110));
+    draw->PrimReserve(6 * FrameGraph::kColumns, 4 * FrameGraph::kColumns);
+    for (int i = 0; i < FrameGraph::kColumns; ++i) {
+      const float ms = g_graph.ms[(g_graph.column + 1 + i) % FrameGraph::kColumns];
+      const ImU32 color = ms > 2.5f * target   ? IM_COL32(255, 115, 102, 255)
+                          : ms > 1.5f * target ? IM_COL32(255, 209, 89, 255)
+                                               : IM_COL32(205, 212, 222, 170);
+      const float cx = x + column_w * float(i);
+      draw->PrimRect(ImVec2(cx, y + graph_h - std::min(ms * scale, graph_h)), ImVec2(cx + column_w, y + graph_h), color);
+    }
+    const float line = std::round(y + graph_h - target * scale);
+    draw->AddRectFilled(ImVec2(x, line), ImVec2(x + w, line + 1.0f), IM_COL32(115, 242, 115, 200));
   }
 }
 
@@ -1262,9 +1335,18 @@ void NhlEnhancementsDialog::DrawCounterSettings() {
   RowBegin("Background box", "A dark box behind the text.", ToggleWidth());
   if (rinkside::Toggle("##hud_box", &hud_box_)) nhl::SaveHudBox(hud_box_);
   RowEnd();
+  // These show with the FPS.
+  ImGui::BeginDisabled(!show_fps_);
   RowBegin("Frame details", "The slowest frame and the game's own frame rate.", ToggleWidth());
   if (rinkside::Toggle("##hud_details", &hud_details_)) nhl::SaveHudDetails(hud_details_);
   RowEnd();
+  RowBegin("1% low", nullptr, ToggleWidth());
+  if (rinkside::Toggle("##hud_low", &hud_low_)) nhl::SaveHudLow(hud_low_);
+  RowEnd();
+  RowBegin("Frame time graph", nullptr, ToggleWidth());
+  if (rinkside::Toggle("##hud_graph", &hud_graph_)) nhl::SaveHudGraph(hud_graph_);
+  RowEnd();
+  ImGui::EndDisabled();
 }
 
 void NhlEnhancementsDialog::DrawGeneralTab() {
