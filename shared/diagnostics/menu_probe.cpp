@@ -18,6 +18,7 @@
 
 #include "shared/diagnostics/menu_probe.h"
 #include "shared/input/menu_kbm.h"
+#include "shared/media/volumes_pump.h"
 
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -125,6 +126,7 @@ static void Repeated(PPCContext& ctx, uint8_t* base, F&& call) {
 // The frontend update (docs: a5-wallclock-readers finding 23): runs the ION scripts' 30 Hz
 // pump and advances the Apt movies.
 REX_HOOK_RAW(sub_8299B4A8) {
+  nhl::volumes::Pump(ctx, base);
   if (!nhl::menu_probe::g_on) return Repeated(ctx, base, [&] { __imp__sub_8299B4A8(ctx, base); });
   const auto t0 = std::chrono::steady_clock::now();
   Repeated(ctx, base, [&] { __imp__sub_8299B4A8(ctx, base); });
