@@ -674,10 +674,10 @@ bool install_complete(const std::wstring& install_dir)
            fs::exists(inst / "data" / "update" / "USRDIR" / "EBOOT.BIN", ec);
 }
 
-// [NHL-LC] The "year = 2026" line of a mod's season file (the game reads the rest, nhl_t32_roster.cpp).
-int season_year(const std::wstring& mod_dir)
+// [NHL-LC] The "year = 2026" line of a season file (the game reads the rest, nhl_t32_roster.cpp).
+int season_file_year(const fs::path& season_txt)
 {
-    FILE* f = _wfopen((fs::path(mod_dir) / "USRDIR" / "season" / "season.txt").c_str(), L"rb");
+    FILE* f = _wfopen(season_txt.c_str(), L"rb");
     if (!f) return 0;
     char line[256];
     int year = 0;
@@ -685,6 +685,8 @@ int season_year(const std::wstring& mod_dir)
     fclose(f);
     return year;
 }
+
+int season_year(const std::wstring& mod_dir) { return season_file_year(fs::path(mod_dir) / "USRDIR" / "season" / "season.txt"); }
 
 bool xbox_build(const std::wstring& install_dir)
 {

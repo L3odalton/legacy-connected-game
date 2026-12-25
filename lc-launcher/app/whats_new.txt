@@ -3,6 +3,7 @@
 - NHL Legacy 360: button icons follow the controller you use, Xbox or PlayStation. Under Controller you can choose one.
 - NHL Legacy 360: play a friend by invitation, from Play Now and from GM Connected.
 - NHL Legacy 360: GM Connected follows the NHL's salary rules, and a 32-team league no longer stops at the all-star break.
+- NHL Legacy 360: the page Mods. For offline games you choose the season, 2026-27 or the original, and turn Goal songs and Scorebug on or off.
 - Fixed in NHL Legacy 360: a new career could start with the salary cap of the career played before.
 
 1.0.8 | 25 December 2026

@@ -5,8 +5,9 @@
 // xbox\game is the disc's files, copied from the player's image by the helper (lcconnect xbox
 // -iso), plus _compiled: the disc's archives unpacked, which the game exe does itself
 // (--lc_unpack). What the server hands out comes in this build's own form and in parts (lcconnect
-// parts) to xbox\parts: season (the 32 teams with their graphics), goal_horns, scoreboard, a
-// folder each with its version in season.id; server.txt there names the parts that are on.
+// parts) to xbox\parts, a folder each with its version in season.id: season (the 32 teams with
+// their graphics, schedule and goal songs, in short all of a season), and the mods beside it, goal_horns
+// and scoreboard. server.txt there names those that are on at the server, a line each: name, tab, title.
 #pragma once
 #include <atomic>
 #include <filesystem>
@@ -42,13 +43,25 @@ std::string music_gain(const fs::path& dir);
 // Before a game: no presence in other programs, and in a new file fullscreen and no counters on the picture.
 void prepare_settings(const fs::path& dir);
 
-// The server's parts that are played, in the order they are laid over the game: online the ones
-// that are on there, the player has no say; offline, with the server's roster, the season and
-// the others as they were on at the last look.
+// Online the server decides alone, what it has on is played. Offline the player's choice counts, which
+// no online game changes: a season ([launcher] roster in nhl_settings.ini: kServerRoster, a mod with a
+// roster, or "" for the original game) and each of the server's mods on or off ([parts]). What the
+// server sent stays here for that, also when it is off there later.
+struct Part { std::string id, title; bool on; };
+std::string season_title(const fs::path& dir);          // of the server's season that is here, else ""
+std::vector<Part> part_mods(const fs::path& dir);       // the server's mods that are here
+void set_part(const fs::path& dir, const std::string& id, bool on);
+std::map<std::string, std::string> server_titles(const fs::path& dir);     // of what is on at the server
+void keep_titles(const fs::path& dir);                  // when all of that is here: offline has other sources
+// Moves over what an earlier launcher left, and chooses a season that was never here before. Before
+// anything looks at the parts.
+void settle(const fs::path& dir);
+
+// The server's parts that are played, in the order they are laid over the game.
 std::vector<std::string> parts_on(const fs::path& dir, bool online);
 // What is played is laid over the game, in xbox\game\_mods: the server's parts, then the
 // soundtrack with the player's songs (xbox\trax). And the game's list of mods that are on is
-// written: offline the ones chosen on the page Rosters & mods.
+// written: offline the ones chosen on the page Mods.
 // Blocking. "" or an error for the log.
 std::string prepare(const fs::path& dir, bool online, std::ostream& log);
 }  // namespace xbox
