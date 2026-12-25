@@ -413,6 +413,18 @@ void Run(const std::string& line) {
   } else if (cmd == "accept" || cmd == "decline") {
     REXLOG_INFO("[dev-pad] {} the game invite", cmd);
     nhl::online::AnswerInvite(cmd == "accept");
+  } else if (cmd == "invite") {
+    // invite <friendly|game|league> <name> [seconds] [league name]: as if one had arrived.
+    std::string kind, name, league;
+    int seconds = 0;
+    in >> kind >> name >> seconds;
+    std::getline(in >> std::ws, league);
+    using nhl::online::InviteKind;
+    nhl::online::TestInvite(kind == "league" ? InviteKind::League : kind == "game" ? InviteKind::LeagueGame
+                                                                                   : InviteKind::Friendly,
+                            name, seconds, league);
+  } else if (cmd == "picker") {
+    nhl::online::OpenInvites();
   } else if (cmd == "LT" || cmd == "RT") {
     uint32_t ms = 120;
     in >> ms;

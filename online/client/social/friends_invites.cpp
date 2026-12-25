@@ -84,6 +84,12 @@ struct Invite {
   // A GM Connected invite (tunnel kind 15, the inviter's Invite Friends message): nothing to
   // join from here; the league is joined from GM Connected > Search Leagues.
   bool league = false;
+  // Our server's (after RinkSide's fields; absent from theirs): what it is to, the league's name
+  // and when it runs out.
+  nhl::online::InviteKind kind = nhl::online::InviteKind::Unknown;
+  std::string league_name;
+  std::optional<std::chrono::steady_clock::time_point> until;
+  bool later = false;  // put off: it waits in the menu's list and shows no card
 };
 
 std::mutex g_live_mutex;
@@ -126,7 +132,38 @@ uint64_t XuidForName(std::string name) {
 // acks it: each shows once. Only a sender's newest invite waits for an answer, and at most
 // kMaxInvites in all: new ids from one sender can't stack prompts that hold the menus' pad.
 constexpr size_t kMaxInvites = 8;
+
+// Drops the invites whose time is over (under g_live_mutex): the server says so too (kind 22), but once
+// and without an acknowledgement.
+void DropExpiredInvites() {
+  const auto now = std::chrono::steady_clock::now();
+  std::erase_if(g_invites, [&](const Invite& inv) { return inv.until && *inv.until <= now; });
+}
+
+// A length byte and that many bytes at `at`, cut to the packet's `n`; moves `at` behind them.
+std::string ReadText(const char* p, int n, int* at) {
+  if (*at >= n) return {};
+  const int size = std::min<int>(uint8_t(p[*at]), n - *at - 1);
+  std::string text(p + *at + 1, size_t(size));
+  *at += 1 + size;
+  return text;
+}
+
+// The kind byte and the seconds left (u16) at `at`; moves it behind them. False: a server without them.
+bool ReadKindAndTime(const char* p, int n, int* at, Invite* inv) {
+  if (*at + 3 > n) return false;
+  const uint8_t kind = uint8_t(p[*at]);
+  inv->kind = kind <= uint8_t(nhl::online::InviteKind::League) ? nhl::online::InviteKind(kind)
+                                                               : nhl::online::InviteKind::Unknown;
+  uint16_t seconds;
+  std::memcpy(&seconds, p + *at + 1, 2);
+  inv->until = std::chrono::steady_clock::now() + std::chrono::seconds(seconds);
+  *at += 3;
+  return true;
+}
+
 void QueueInvite(Invite inv) {
+  DropExpiredInvites();
   const auto [last, first] = g_last_invite_id.try_emplace(inv.from, inv.id);
   if (!first && last->second == inv.id) return;
   last->second = inv.id;
@@ -139,7 +176,7 @@ void QueueInvite(Invite inv) {
     g_invites.push_back(std::move(inv));
 }
 
-// Tunnel kinds 6, 8, 9 and 15 (TunnelReceive hands them here).
+// Tunnel kinds 6, 8, 9, 15 and 22 (TunnelReceive hands them here).
 void OnTunnelLive(const char* p, int n) {
   const uint8_t kind = uint8_t(p[4]);
   std::lock_guard lock(g_live_mutex);
@@ -161,16 +198,14 @@ void OnTunnelLive(const char* p, int n) {
     std::memcpy(&inv.id, p + 8, 4);
     std::memcpy(&inv.from, p + 12, 8);
     inv.name.assign(p + 20, strnlen(p + 20, 16));
-    const int len = std::min(uint8_t(p[36]), uint8_t(n - 37));
+    const int len = std::min<int>(uint8_t(p[36]), n - 37);
     inv.info.assign(p + 37, p + 37 + len);
-    // Then what it's to (servers before that send nothing more).
-    if (const int at = 37 + len; at < n) {
-      const int what = std::min(uint8_t(p[at]), uint8_t(n - at - 1));
-      for (int i = 0; i < what; ++i) {
-        const char ch = p[at + 1 + i];
-        if (ch >= 32 && ch < 127) inv.what += ch;
-      }
-    }
+    // Then what it's to (servers before that send nothing more), and our server's kind, seconds
+    // left and league.
+    int at = 37 + len;
+    inv.what = ReadText(p, n, &at);
+    std::erase_if(inv.what, [](char ch) { return ch < 32 || ch >= 127; });
+    if (ReadKindAndTime(p, n, &at, &inv)) inv.league_name = ReadText(p, n, &at);
     QueueInvite(std::move(inv));
   } else if (kind == 9 && n >= 13) {
     uint32_t id;
@@ -188,13 +223,18 @@ void OnTunnelLive(const char* p, int n) {
     uint16_t len;
     std::memcpy(&len, p + 36, 2);
     len = uint16_t(std::min<int>(len, n - 38));
-    std::string league;
-    if (const int at = 38 + len; at < n) {
-      const int m = std::min(uint8_t(p[at]), uint8_t(n - at - 1));
-      league.assign(p + at + 1, p + at + 1 + m);
-    }
-    inv.what = league.empty() ? "their GM Connected league" : "their GM Connected league " + league;
+    int at = 38 + len;
+    inv.league_name = ReadText(p, n, &at);
+    inv.what = inv.league_name.empty() ? "their GM Connected league" : "their GM Connected league " + inv.league_name;
+    ReadKindAndTime(p, n, &at, &inv);
+    inv.kind = nhl::online::InviteKind::League;
     QueueInvite(std::move(inv));
+  } else if (kind == 22 && n >= 13) {
+    // An invite stands no longer: replaced, withdrawn, expired, or the player is in the game.
+    uint32_t id;
+    std::memcpy(&id, p + 8, 4);
+    if (std::erase_if(g_invites, [&](const Invite& inv) { return inv.id == id; }))
+      REXLOG_INFO("[online] invite {:08X} is gone (reason {})", id, int(uint8_t(p[12])));
   }
   g_live_cv.notify_all();
 }
@@ -558,6 +598,7 @@ using namespace detail;
 
 bool PendingInvite(std::string* from, std::string* what, bool* league) {
   std::lock_guard lock(g_live_mutex);
+  DropExpiredInvites();
   if (g_invites.empty()) return false;
   if (from) *from = g_invites.front().name;
   if (what) *what = g_invites.front().what;
@@ -573,20 +614,81 @@ static void NotifyInviteAccepted() {
 #endif
 }
 
+std::vector<ReceivedInvite> ReceivedInvites() {
+  std::vector<ReceivedInvite> out;
+  std::lock_guard lock(g_live_mutex);
+  DropExpiredInvites();
+  const auto now = std::chrono::steady_clock::now();
+  for (const Invite& inv : g_invites) {
+    ReceivedInvite r{inv.id, inv.name, inv.league ? InviteKind::League : inv.kind, inv.league_name, -1, inv.later};
+    if (inv.until) r.seconds = int(std::chrono::duration_cast<std::chrono::seconds>(*inv.until - now).count());
+    out.push_back(std::move(r));
+  }
+  return out;
+}
+
+void InviteLater(uint32_t id) {
+  std::lock_guard lock(g_live_mutex);
+  for (Invite& inv : g_invites)
+    if (inv.id == id) inv.later = true;
+}
+
 void AnswerInvite(bool accept) {
-  std::optional<Invite> chosen;
+  uint32_t id;
   {
     std::lock_guard lock(g_live_mutex);
     if (g_invites.empty()) return;
-    chosen = std::move(g_invites.front());
-    g_invites.pop_front();
+    id = g_invites.front().id;
+  }
+  AnswerInvite(id, accept);
+}
+
+// Tells the server (kind 23): a declined invite is over there, an accepted one leads the join to the
+// game. Datagrams can be lost and this one has no acknowledgement; the helper takes an id's first answer.
+static void SendInviteAnswer(uint32_t id, bool accept) {
+  if (!Tunneled()) return;
+  InviteWorker([id, accept] {
+    char body[5];
+    std::memcpy(body, &id, 4);
+    body[4] = accept ? 1 : 0;
+    for (int i = 0; i < 2; ++i) {
+      if (i) std::this_thread::sleep_for(std::chrono::milliseconds(300));
+      TunnelSend(23, body, sizeof(body));
+    }
+  });
+}
+
+void AnswerInvite(uint32_t id, bool accept) {
+  std::optional<Invite> chosen;
+  {
+    std::lock_guard lock(g_live_mutex);
+    DropExpiredInvites();
+    const auto it = std::find_if(g_invites.begin(), g_invites.end(), [&](const Invite& inv) { return inv.id == id; });
+    if (it == g_invites.end()) return;
+    chosen = std::move(*it);
+    g_invites.erase(it);
     if (accept && !chosen->league) g_accepted = chosen;
   }
   REXLOG_INFO("[online] invite from {} {}", chosen->name, accept ? "accepted" : "declined");
+  SendInviteAnswer(id, accept);  // before the game joins: the server looks the inviter's game up by it
   if (accept && !chosen->league) {  // a league invite has no game to join
     MarkFriendGame();
     NotifyInviteAccepted();
   }
+}
+
+void TestInvite(InviteKind kind, const std::string& name, int seconds, const std::string& league) {
+  Invite inv;
+  inv.id = std::random_device{}();
+  inv.name = name;
+  inv.from = XuidForName(name);
+  inv.info.assign(kSessionInfoSize, 0);
+  inv.kind = kind;
+  inv.league = kind == InviteKind::League;
+  inv.league_name = league;
+  if (seconds > 0) inv.until = std::chrono::steady_clock::now() + std::chrono::seconds(seconds);
+  std::lock_guard lock(g_live_mutex);
+  QueueInvite(std::move(inv));
 }
 
 void AcceptGameInvite(uint32_t game_id) {
