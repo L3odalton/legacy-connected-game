@@ -37,6 +37,7 @@ void OnTunnelWelcome(const char* p, int n);
 void DeliverTunnelDatagram(uint32_t ip, uint16_t port, uint16_t dport, const char* data, int n);
 void TunnelSend(uint8_t kind, const void* body, size_t len);
 void OnTunnelLive(const char* p, int n);
+void PollFriends();
 void OnSessionRequest(uint8_t* base, uint32_t msg, uint32_t buffer);
 void ResolvePeer(uint32_t ip);
 void ResetPeer(bool end_game);

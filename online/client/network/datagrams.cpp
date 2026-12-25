@@ -378,6 +378,7 @@ void TunnelReceive() {
     if (n < 8 || std::memcmp(buf.data(), "NHLT", 4) != 0) continue;
     if (buf[4] == 2) {
       OnTunnelWelcome(buf.data(), n);
+      PollFriends();
       continue;
     }
     if (buf[4] == 6 || buf[4] == 8 || buf[4] == 9 || buf[4] == 15 || buf[4] == 22) {

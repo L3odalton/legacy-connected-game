@@ -18,6 +18,7 @@
 #include "online/client/match/attention.h"
 #endif
 #include "online/client/match/session_state.h"
+#include "online/client/profile/account.h"
 
 using nhl::online::detail::Cfg;
 
@@ -67,6 +68,7 @@ constexpr size_t kFriendSize = 0xC4;
 constexpr uint32_t kTitleId = 0x454109EC;
 constexpr uint32_t kFriendOnline = 0x1, kFriendPlaying = 0x2, kFriendJoinable = 0x10;
 constexpr uint32_t kNotifyInviteAccepted = 0x02000002;  // XN_LIVE_INVITE_ACCEPTED
+constexpr uint32_t kNotifyFriendPresence = 0x04000001, kNotifyFriendAdded = 0x04000002;  // XN_FRIENDS_...
 constexpr size_t kSessionInfoSize = 60;                 // XSESSION_INFO
 
 struct Friend {
@@ -176,6 +178,35 @@ void QueueInvite(Invite inv) {
     g_invites.push_back(std::move(inv));
 }
 
+static void Notify(uint32_t id, uint32_t data) {
+#ifdef __APPLE__
+  REX_RUNTIME()->GetNotificationBroadcaster().BroadcastNotification(id, data);
+#else
+  REX_KERNEL_STATE()->BroadcastNotification(id, data);
+#endif
+}
+
+// The game asks for its friends at the start only (the lists of GM Connected's Invite Friends
+// and the Player Hub) and then waits to be told of changes, as Xbox Live does: a list that is
+// not the last one is announced. Under g_live_mutex.
+static uint32_t FriendsChange(const std::vector<Friend>& before, const std::vector<Friend>& now) {
+  uint32_t id = now.size() < before.size() ? kNotifyFriendPresence : 0;
+  for (const Friend& f : now) {
+    const auto it = std::find_if(before.begin(), before.end(), [&](const Friend& b) { return b.xuid == f.xuid; });
+    if (it == before.end()) return kNotifyFriendAdded;
+    if (it->online != f.online) id = kNotifyFriendPresence;
+  }
+  return id;
+}
+
+// From TunnelReceive, with every WELCOME (one in two seconds): asks for the friends every ten.
+void PollFriends() {
+  static int welcomes = 0;
+  if (nhl::account::Available() || ++welcomes % 5 != 1) return;
+  const uint32_t nonce = std::random_device{}() | 1;
+  TunnelSend(5, &nonce, 4);
+}
+
 // Tunnel kinds 6, 8, 9, 15 and 22 (TunnelReceive hands them here).
 void OnTunnelLive(const char* p, int n) {
   const uint8_t kind = uint8_t(p[4]);
@@ -191,8 +222,14 @@ void OnTunnelLive(const char* p, int n) {
       f.name.assign(e + 9, strnlen(e + 9, 16));
       list.push_back(std::move(f));
     }
+    const uint32_t change = nhl::account::Available() ? 0 : FriendsChange(g_friends, list);
     g_friends = std::move(list);
     std::memcpy(&g_friends_nonce, p + 8, 4);
+    if (change) {
+      REXLOG_INFO("[online] friends changed: {}, {} online", g_friends.size(),
+                  std::count_if(g_friends.begin(), g_friends.end(), [](const Friend& f) { return f.online; }));
+      Notify(change, 0);
+    }
   } else if (kind == 8 && n >= 37) {
     Invite inv;
     std::memcpy(&inv.id, p + 8, 4);
@@ -606,13 +643,7 @@ bool PendingInvite(std::string* from, std::string* what, bool* league) {
   return true;
 }
 
-static void NotifyInviteAccepted() {
-#ifdef __APPLE__
-  REX_RUNTIME()->GetNotificationBroadcaster().BroadcastNotification(kNotifyInviteAccepted, 0);
-#else
-  REX_KERNEL_STATE()->BroadcastNotification(kNotifyInviteAccepted, 0);
-#endif
-}
+static void NotifyInviteAccepted() { detail::Notify(kNotifyInviteAccepted, 0); }
 
 std::vector<ReceivedInvite> ReceivedInvites() {
   std::vector<ReceivedInvite> out;
