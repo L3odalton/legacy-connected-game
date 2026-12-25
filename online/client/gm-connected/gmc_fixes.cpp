@@ -400,6 +400,8 @@ extern "C" REX_FUNC(sub_831D0FF8) {
 // currently not available": the game words them all alike; tools/content/roster_default.py adds the
 // cause). Logged with its caller, so a player's log says which request failed and why.
 REX_EXTERN(__imp__sub_8316D6B8);
+REX_EXTERN(sub_826FB200);
+REX_EXTERN(sub_826F9928);
 namespace {
 // Set while a request that is about to be made again runs (sub_82A30F58 below): its error is kept, not shown.
 thread_local bool g_hold_error = false;
@@ -418,6 +420,10 @@ int64_t SteadyMs() {
 // sub_8313C780 reaches its one call (return address kAcceptedGameLr) on two ways: from the hub, with no current game
 // or one in state 1, 5 or 6, and from one's own lobby (DropPlayerLeft below), which stays as it is. In a league the
 // message is left out on the hub's way; everything the listener does before it still runs.
+//
+// The menus hold every accepted invite back while a "critical section" is open, and the league keeps one, IN_MUD_MODE,
+// from its hub on (sub_831F3298). Only leaving the league closed it (sub_8315A0A8), which the message's OK did: without
+// the message the invite waited for ever. So it is closed here as sub_8315A0A8 does it, and the menus go on to the join.
 constexpr uint32_t kAcceptedGameLr = 0x8313C8D0;
 constexpr uint32_t kCurrentGame = 0x83BFE99C;
 constexpr uint32_t kGameModePtr = 0x83BCE468;  // -> {u32 mode, ?, u32 state}
@@ -429,6 +435,15 @@ bool AcceptedInTheHub(uint32_t lr, uint8_t* base) {
   if (mode < 0x3E || mode > 0x41) return false;  // GM Connected's modes (sub_8297CB58)
   return !REX_LOAD_U32(kCurrentGame) || state == 1 || state == 5 || state == 6;
 }
+void LetInviteGoOn(PPCContext& ctx, uint8_t* base) {
+  sub_826FB200(ctx, base);  // -> the menus' script player in r3
+  ctx.r4.u64 = 0x8232ECF0;  // "_global"
+  ctx.r5.u64 = 0x8216BFB0;  // "DDFRemoveCriticalSection"
+  ctx.r6.u64 = 0x8216BFA4;  // "IN_MUD_MODE"
+  ctx.r7.u64 = 0x8234BAF4;  // "1"
+  ctx.r8.u64 = 0;           // end of the arguments
+  sub_826F9928(ctx, base);
+}
 }  // namespace
 extern "C" REX_FUNC(sub_8316D6B8) {
   if (g_hold_error) {
@@ -437,11 +452,23 @@ extern "C" REX_FUNC(sub_8316D6B8) {
   }
   if (ctx.r3.u32 == kErrorAcceptedGame && AcceptedInTheHub(uint32_t(ctx.lr), base)) {
     REXLOG_INFO("[gmc] invite accepted in the hub: the league stays open");
+    LetInviteGoOn(ctx, base);
     return;
   }
   if (ctx.r3.u32 == kErrorAcceptedGame) g_accepted_game_at = SteadyMs();
   REXLOG_WARN("[gmc] league service error {} shown (caller {:08X})", int32_t(ctx.r3.u32), uint32_t(ctx.lr));
   __imp__sub_8316D6B8(ctx, base);
+}
+
+// sub_82AAAF38 loads the league of a game one was invited to, without the unsigned players (kLeagueInPart, read by
+// sub_82B37EF8, sub_82B1A6A0 and sub_82B93168). The hub refuses such a league (sub_831ABCF0: "You will now be returned to
+// the main menu"), so the invited player ended there after the game or on leaving its setup, while the host went back to
+// the hub. The league is loaded whole: some ten more requests, and the hub opens for both.
+REX_EXTERN(__imp__sub_82AAAF38);
+extern "C" REX_FUNC(sub_82AAAF38) {
+  constexpr uint32_t kLeagueInPart = 0x83C10000 + 19671;
+  __imp__sub_82AAAF38(ctx, base);
+  REX_STORE_U8(kLeagueInPart, 0);
 }
 
 // An invite accepted in one's own GM Connected lobby joins the game.
