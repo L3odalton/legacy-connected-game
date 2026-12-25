@@ -69,6 +69,12 @@ uint32_t Ceiling(uint8_t* base, const Day& d) {
   return Summer(base, d) ? cap + cap / 10 : cap;
 }
 
+// Whether a club may stand over the cap: a league's first season has the real clubs' rosters, with the players they
+// have on long-term injured reserve. Later seasons ask for the cap from the first game on, as the game itself does.
+bool MayBeOver(uint8_t* base, const Day& d) {
+  return d.season <= 0 || d.phase < 2 || d.phase > 4 || Summer(base, d);
+}
+
 // The yearly salaries a club had before its general manager began to move players: what an over-the-cap club may not
 // go above. Known from the first recount on; the game's own recounts (trades, signings, an advance) renew it.
 std::array<std::atomic<uint32_t>, 64> g_before;
@@ -116,9 +122,8 @@ void nhl_payroll_recounted(PPCContext& ctx, uint8_t* base, uint32_t team, uint32
 // 5 two at a fifth of the cap, 6 too many players. Asked about a club as it is (sub_82B5F9B0) and as a deal would leave
 // it (sub_82B62F70, which lets a 1 pass when the club's salaries do not rise).
 //
-// A club as it is: the floor and the lowest salary keep nobody from playing, and neither does the cap in a league's
-// first season, whose rosters are the real clubs' with the players they have on long-term injured reserve. Later
-// seasons ask for the cap from the first game on, as the game itself does.
+// A club as it is: the floor and the lowest salary keep nobody from playing, and neither does the cap where MayBeOver
+// says so.
 // A deal: no more than the cap, a tenth more in summer; the floor and the lowest salary count only against a deal that
 // makes them worse.
 REX_EXTERN(__imp__sub_82B5F0E0);
@@ -152,7 +157,7 @@ extern "C" REX_FUNC(sub_82B5F0E0) {
       }
     } else if (g_asker == kAddOnAdvance) {
       if (over) result = 1;  // no more players for it
-    } else if (over && day.season > 0 && day.phase >= 2 && day.phase <= 4 && !Summer(base, day)) {
+    } else if (over && !MayBeOver(base, day)) {
       result = 1;
     }
   } else {
@@ -238,10 +243,32 @@ extern "C" REX_FUNC(sub_82B696A8) {
   ctx.r3.u64 = payroll < ceiling ? ceiling - payroll : 0;
 }
 
-// sub_82B4F6B0() -> the cap. Where the game asks whether a club may still offer a contract, summer's.
+// sub_82B639C8(r3 = manager, r4 = team) -> the money a day for the players' salaries. The game and the CPU fill a
+// roster within it: for a club that may stand over the cap it is what the club pays now, or the best players would go
+// to the farm for a roster that costs no more than the cap.
+void nhl_payroll_budget(PPCContext& ctx, uint8_t* base, uint32_t manager, uint32_t team) {
+  if (!nhl_season_k || !REX_LOAD_U8(kCapInUse)) return;
+  const uint32_t yearly = REX_LOAD_U32(Call(ctx, base, sub_82B5F478, {manager, team}) + 4);
+  const uint32_t days = std::max(REX_LOAD_U32(kSettings + 24), 1u);
+  if (yearly <= REX_LOAD_U32(kSettings + 4) || !MayBeOver(base, Now(ctx, base))) return;
+  ctx.r3.s64 = std::max<int32_t>(ctx.r3.s32, int32_t(yearly / days));
+}
+
+// sub_82B4F690() -> the floor, sub_82B4F6B0() -> the cap (below): where the game asks whether a club may still offer a
+// contract, summer's. sub_82B992F8, on an advance and where the CPU "fixes" the clubs of a new league,
+// scales all contracts of a club the check finds something wrong with until they fit between the two: a season's
+// contracts are the real ones and stay.
+constexpr uint32_t kFitFloor = 0x82B99350, kFitCap = 0x82B99358;
+REX_EXTERN(__imp__sub_82B4F690);
+extern "C" REX_FUNC(sub_82B4F690) {
+  const uint32_t caller = uint32_t(ctx.lr);
+  __imp__sub_82B4F690(ctx, base);
+  if (nhl_season_k && caller == kFitFloor) ctx.r3.u64 = 0;
+}
 REX_EXTERN(__imp__sub_82B4F6B0);
 extern "C" REX_FUNC(sub_82B4F6B0) {
   const uint32_t caller = uint32_t(ctx.lr);
   __imp__sub_82B4F6B0(ctx, base);
+  if (nhl_season_k && caller == kFitCap) return void(ctx.r3.u64 = 0x7FFFFFFF);
   if (nhl_season_k && REX_LOAD_U8(kCapInUse) && (caller == 0x82964C34 || caller == 0x829D3A5C || caller == 0x829DB500)) ctx.r3.u64 = Ceiling(base, Now(ctx, base));
 }

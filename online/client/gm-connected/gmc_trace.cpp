@@ -219,8 +219,9 @@ GMC_TRACE_CALL(sub_82975100, "cleanup gate 82975100")
 static thread_local int g_in_check_b = 0;
 REX_EXTERN(__imp__sub_82B639C8);
 extern "C" REX_FUNC(sub_82B639C8) {
-  const uint32_t team = ctx.r4.u32;
+  const uint32_t manager = ctx.r3.u32, team = ctx.r4.u32;
   __imp__sub_82B639C8(ctx, base);
+  nhl_payroll_budget(ctx, base, manager, team);  // a season's real limits (payroll.cpp)
   if (Tracing() && g_in_check_b) REXLOG_INFO("[gmc] cap(team {}) -> {}", int32_t(team), int32_t(ctx.r3.u32));
 }
 REX_EXTERN(__imp__sub_82B580B0);
