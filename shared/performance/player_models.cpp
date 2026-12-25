@@ -3,12 +3,16 @@
 // * Models: sub_8361FA70 fills a table at renderer + 340 once per frame, for each of 44
 //   characters {mesh LOD, material LOD} (BE32 each). It writes {1, 2} for a skater on the ice
 //   in play (the `_0` meshes, shader lod1) and {2, 3} in close-ups (`_2`, lod0). Other pairs:
-//   {1, 1} and {0, 1} bench, {2, 6} scenes with their own lights. Only the first two are swapped,
-//   each for the other, so every pair drawn is one the game draws itself. A part has all three
+//   {1, 1} and {0, 1} bench, {2, 6} scenes with their own lights (the goal celebration). Simple
+//   turns {2, 3} and {2, 6} into {1, 2}, detailed {1, 2} into {2, 3}, so every pair drawn is one
+//   the game draws itself; simple loses the red of the goal light on the players. A part has all three
 //   meshes loaded before it is drawn at all (sub_83627870), so nothing has to be streamed in.
 // * Passes: the render script runs both under `ifnot renderoptions is_in_gameplay`, the self
 //   shadows first, then the ambient occlusion, one pair per view. sub_8273E498 executes `ifnot`;
 //   the hook shows it another value for that one evaluation and puts the game's back.
+// * Depth pre-pass: cut-ins (not play, not replays) draw the players' depth first (script variable
+//   enable_z_prepass). Its shader and lod1 put the vertices in slightly different places, which
+//   tears black holes into the players, so simple models leave it out. sub_8273E2B0 executes `if`.
 // * Self shadows not drawn: `dispatchshadowbegin` is what clears each character's shadow map
 //   index. Where the pass is skipped the hook clears them, or the close-up shader would read the
 //   maps of the last close-up. Index -1 is the game's own "no map": a white texture.
@@ -32,6 +36,7 @@
 REX_EXTERN(__imp__sub_836372E8);
 REX_EXTERN(__imp__sub_8361FA70);
 REX_EXTERN(__imp__sub_8273E498);
+REX_EXTERN(__imp__sub_8273E2B0);
 REX_EXTERN(__imp__sub_8363C8D0);
 #endif
 
@@ -86,7 +91,7 @@ struct Frame {
   uint32_t lit = 0;          // of them {2, 6}
   uint32_t changed = 0;      // entries the switch changed
   uint32_t checks = 0;       // `ifnot is_in_gameplay` seen: even = self shadows, odd = SSAO
-  bool shadows = false, ssao = false;  // the passes ran
+  bool shadows = false, ssao = false, prepass = false;  // the passes ran
 };
 Frame g_frame;
 
@@ -102,15 +107,16 @@ void LogChange(const Frame& f) {
   // Counts change with every line change on the bench: the kinds present decide.
   const uint32_t key = f.scene | (f.mesh[0] ? 1u << 9 : 0) | (f.mesh[1] ? 1u << 10 : 0) |
                        (f.mesh[2] ? 1u << 11 : 0) | (f.lit ? 1u << 12 : 0) | (f.changed ? 1u << 13 : 0) |
-                       (f.shadows ? 1u << 14 : 0) | (f.ssao ? 1u << 15 : 0) | uint32_t(models) << 16 |
+                       (f.shadows ? 1u << 14 : 0) | (f.ssao ? 1u << 15 : 0) |
+                       (f.prepass ? 1u << 22 : 0) | uint32_t(models) << 16 |
                        uint32_t(ssao) << 18 | uint32_t(shadows) << 20;
   static uint32_t last = ~0u;
   if (key == last) return;
   last = key;
   REXLOG_INFO("[player-models] {} flags=0x{:03X} meshes _3={} _0={} _2={} (lit {}) switched={} ssao={} "
-              "self-shadows={} set={}/{}/{}",
+              "self-shadows={} depth-first={} set={}/{}/{}",
               f.scene & 2 ? "play" : "scene", f.scene, f.mesh[0], f.mesh[1], f.mesh[2], f.lit, f.changed,
-              f.ssao ? "on" : "off", f.shadows ? "on" : "off", models, ssao, shadows);
+              f.ssao ? "on" : "off", f.shadows ? "on" : "off", f.prepass ? "on" : "off", models, ssao, shadows);
 }
 
 // The game's "no shadow map" for every character, as dispatchshadowbegin sets it.
@@ -127,14 +133,19 @@ bool InCreationZone(uint8_t* base) {
   return mode && REX_LOAD_U32(mode + 28) == kCreationZone;
 }
 
-bool IsPlayVariable(uint8_t* base, uint32_t variable) {
-  static constexpr char kName[] = "is_in_gameplay";
-  const uint32_t name = REX_LOAD_U32(variable + 36);
-  if (!name) return false;
-  for (uint32_t i = 0; i < sizeof(kName); ++i) {
-    if (REX_LOAD_U8(name + i) != uint8_t(kName[i])) return false;
+// Address of the value a script condition tests, 0 when its variable is not `wanted` (r4 script,
+// r5 command: entry [r5 + 16] of the table at [r4 + 152], the variable at +12 of that, its name
+// at +36 and the value's address at +76).
+template <size_t N>
+uint32_t ConditionValue(PPCContext& ctx, uint8_t* base, const char (&wanted)[N]) {
+  const uint32_t entry = REX_LOAD_U32(REX_LOAD_U32(ctx.r4.u32 + 152) + 4 * REX_LOAD_U32(ctx.r5.u32 + 16));
+  const uint32_t variable = entry ? REX_LOAD_U32(entry + 12) : 0;
+  const uint32_t name = variable ? REX_LOAD_U32(variable + 36) : 0;
+  if (!name) return 0;
+  for (uint32_t i = 0; i < N; ++i) {
+    if (REX_LOAD_U8(name + i) != uint8_t(wanted[i])) return 0;
   }
-  return true;
+  return REX_LOAD_U32(variable + 76);
 }
 
 }  // namespace
@@ -173,10 +184,11 @@ REX_HOOK_RAW(sub_8361FA70) {
     call.r3.u64 = filled;
     __imp__sub_8361FA70(call, base);
   }
-  constexpr uint64_t kPlay = (uint64_t(1) << 32) | 2, kCloseUp = (uint64_t(2) << 32) | 3;
+  constexpr uint64_t kPlay = (uint64_t(1) << 32) | 2, kCloseUp = (uint64_t(2) << 32) | 3,
+                     kCloseUpLit = (uint64_t(2) << 32) | 6;
   for (uint32_t i = 0; i < kCharacters; ++i) {
     uint64_t lod = REX_LOAD_U64(filled + 8 * i);
-    if (models == kSimple && lod == kCloseUp) {
+    if (models == kSimple && (lod == kCloseUp || lod == kCloseUpLit)) {
       lod = kPlay;
       ++g_frame.changed;
     } else if (models == kDetailed && lod == kPlay) {
@@ -190,14 +202,33 @@ REX_HOOK_RAW(sub_8361FA70) {
   }
 }
 
-// Render script command `ifnot` (r4 script, r5 command): its condition is entry [r5 + 16] of
-// the table at [r4 + 152], the variable at +12 of that, the value's address at +76.
+// Render script command `if`.
+REX_HOOK_RAW(sub_8273E2B0) {
+  const uint32_t value = ConditionValue(ctx, base, "enable_z_prepass");
+  const uint8_t stock = value ? REX_LOAD_U8(value) : 0;
+  if (!stock) {
+    __imp__sub_8273E2B0(ctx, base);
+    return;
+  }
+  // NHL_PLAYER_DEPTH_FIRST=0: never, for measuring what it costs.
+  static const bool never = [] {
+    const char* v = std::getenv("NHL_PLAYER_DEPTH_FIRST");
+    return v && *v == '0';
+  }();
+  g_frame.prepass = !never && !(g_frame.changed && Get(kModels) == kSimple);
+  if (g_frame.prepass) {
+    __imp__sub_8273E2B0(ctx, base);
+    return;
+  }
+  REX_STORE_U8(value, 0);
+  __imp__sub_8273E2B0(ctx, base);
+  REX_STORE_U8(value, stock);
+}
+
+// Render script command `ifnot`.
 REX_HOOK_RAW(sub_8273E498) {
-  const uint32_t entry =
-      REX_LOAD_U32(REX_LOAD_U32(ctx.r4.u32 + 152) + 4 * REX_LOAD_U32(ctx.r5.u32 + 16));
-  const uint32_t variable = entry ? REX_LOAD_U32(entry + 12) : 0;
-  const uint32_t value = variable ? REX_LOAD_U32(variable + 76) : 0;
-  if (!value || !IsPlayVariable(base, variable)) {
+  const uint32_t value = ConditionValue(ctx, base, "is_in_gameplay");
+  if (!value) {
     __imp__sub_8273E498(ctx, base);
     return;
   }

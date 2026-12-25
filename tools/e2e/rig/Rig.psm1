@@ -313,6 +313,7 @@ function Start-RigGame {
     Set-Content -Path $pad -Value "" -Encoding ascii
     $vars = @{
         NHL_VK_BACKEND = "1"; NHL_DEV_PAD = $pad; NHL_FAST_BOOT = "4"; NHL_LOG_ASSET_OPENS = "1"; NHL_APT_TRACE = "1"
+        NHL_NO_DISPLAY_AWAKE = "1"   # a run must not turn sleeping monitors on
         NHL_ONLINE = $null; NHL_NETPLAY = $null; NHL_DEV_PAD_REAL = $null
     }
     if (-not $Heavy) {
