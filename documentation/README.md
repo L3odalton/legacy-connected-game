@@ -70,6 +70,7 @@ symbols with a quick grep before relying on them.
 | [game/pwhl.md](game/pwhl.md) | PWHL expansion: its engine patches (rules offline only), roster merge, save conversion |
 | [game/broadcast-overlays.md](game/broadcast-overlays.md) | Classic Broadcast match overlays (scorebug, goal card, banners, intermission, videos): merge check, packs, rig |
 | [game/env-vars.md](game/env-vars.md) | Every `NHL_*` environment variable the game reads, with effect and file |
+| [game/season-year.md](game/season-year.md) | The season's real year: which hooks move the calendar, contracts, draft and cap table, payroll check |
 | [online/client-online.md](online/client-online.md) | Game-side online stack: Xbox Live emulation, DNS redirect, tunnel client, friends, rules, Team Play/EASHL/HUT hooks, probes |
 | [online/moderation.md](online/moderation.md) | Admin bans (account and hardware ID), chat and voice mutes: where each is enforced, the launcher's hardware ID and its failure modes, rollout, tables |
 | [online/spectating.md](online/spectating.md) | Spectating end to end: observer role, relay stream, join at faceoff, website Watch, rink feed |
