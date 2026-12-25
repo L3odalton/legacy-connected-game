@@ -60,6 +60,11 @@ if [[ $(git -C "$sdk" rev-parse -q --verify HEAD || true) != "$pin" ]]; then
     git -C "$sdk" checkout -q --detach "$pin"
 fi
 echo "[sdk] pin $pin"
+# The SDK takes its version from the tags in its history, which this checkout does not have. The pin
+# is 31 commits after v0.8.0, which the SDK calls 0.8.1 (generated/rexglue.cmake asks for that).
+if ! git -C "$sdk" describe --tags --match 'v[0-9]*' > /dev/null 2>&1; then
+    git -C "$sdk" tag v0.8.1 "$pin"
+fi
 
 # Submodules, one level: the nested ones (benchmark, googletest, munit) serve only their tests.
 git -C "$sdk" config -f .gitmodules --get-regexp '^submodule\..*\.path$' | while read -r key path; do
