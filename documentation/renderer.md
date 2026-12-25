@@ -164,7 +164,8 @@ Key types and functions:
 4. Menu probe logging (`swap <n> <draws> <changed> <hashes>`) when `menu_probe::g_on`.
 5. `WaitForPresenter(swap)`: holds the game until the screen has caught up (see section 2).
 6. Frame statistics: the first call only starts the window. After that, per-frame ms goes into
-   `window_frame_ms_`; frames of 50 ms or more log `[nhl-vk-hitch]`. Once a second it logs
+   `window_frame_ms_`; frames of 50 ms or more log `[nhl-vk-hitch]`
+   (`first_draw_ms`: the wait for the game's first draw; `cp_mcycles`: what the command processor thread computed). Once a second it logs
    `[nhl-vk-fps] fps frame_ms max_ms draws/frame ... p50_ms p99_ms jank cp_cpu_ms` (`jank` = frames over 1.5x the
    median; `cp_cpu_ms` = CP thread CPU time per frame via `GetThreadTimes`), then calls `PublishVkPerf`.
    `NHL_FRAME_CSV=<file>` writes one row per frame (`frame,t_ms,frame_ms,draws,tick,live`), flushed once a second.

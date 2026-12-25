@@ -107,6 +107,7 @@ class NhlVkCommandProcessor : public rex::graphics::vulkan::VulkanCommandProcess
   float arena_view_[64]{};
   uint32_t draws_this_frame_ = 0;
   uint32_t last_frame_draws_ = 0;
+  std::chrono::steady_clock::time_point first_draw_{};  // of this frame ([nhl-vk-hitch])
   uint64_t window_frames_ = 0;
   uint64_t window_draws_ = 0;
   uint64_t frames_total_ = 0;
