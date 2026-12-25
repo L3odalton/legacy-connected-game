@@ -8,9 +8,6 @@
 #include <shellapi.h>
 #include <shlobj.h>
 #include <winhttp.h>
-#include <mmdeviceapi.h>
-#include <initguid.h>
-#include <functiondiscoverykeys_devpkey.h>
 
 #include <fstream>
 
@@ -319,27 +316,6 @@ int refresh_rate(int monitor)
     mode.dmSize = sizeof mode;
     if (!EnumDisplaySettingsExW(s.name.empty() ? nullptr : s.name.c_str(), ENUM_CURRENT_SETTINGS, &mode, 0)) return 0;
     return mode.dmDisplayFrequency > 1 ? (int)mode.dmDisplayFrequency : 0;     // 0 and 1: the hardware's own, whatever that is
-}
-
-std::vector<std::string> microphones()
-{
-    std::vector<std::string> names;
-    Com com;
-    Ref<IMMDeviceEnumerator> all;
-    Ref<IMMDeviceCollection> list;
-    UINT count = 0;
-    if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&all.p))) ||
-        FAILED(all->EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE, &list.p)) || FAILED(list->GetCount(&count))) return names;
-    for (UINT i = 0; i < count; i++) {
-        Ref<IMMDevice> device;
-        Ref<IPropertyStore> about;
-        PROPVARIANT name;
-        PropVariantInit(&name);
-        if (SUCCEEDED(list->Item(i, &device.p)) && SUCCEEDED(device->OpenPropertyStore(STGM_READ, &about.p)) &&
-            SUCCEEDED(about->GetValue(PKEY_Device_FriendlyName, &name)) && name.vt == VT_LPWSTR) names.push_back(utf8(name.pwszVal));
-        PropVariantClear(&name);
-    }
-    return names;
 }
 
 bool start(const fs::path& exe, const std::vector<std::string>& args, const fs::path& cwd)

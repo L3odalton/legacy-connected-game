@@ -168,14 +168,14 @@ private:
     void set_video(const std::vector<std::pair<const char*, const char*>>& values);
     void draw_graphics(ImVec2 at, ImVec2 size);
 
-    // the Xbox 360 build's own settings on the pages Settings and Sound (xbox.h)
+    // the Xbox 360 build's own settings on the page Settings (xbox.h)
     std::map<std::string, std::string> game_set;
     double game_set_read = -1;                      // when they were last read
     void read_game_set();
     std::string game_value(const char* key, const char* fallback) const;
     void set_game(const char* key, const std::string& value);
     void game_choice(Cards& c, const Choices& s, int column);
-    void game_switch(Cards& c, const char* id, const char* label, const char* key, bool fallback, int column, bool inverse = false);   // inverse: the key says what is off
+    void game_switch(Cards& c, const char* id, const char* label, const char* key, bool fallback, int column);
 
     // the page Sound, of the Xbox 360 build
     std::vector<int> volumes;                       // as kVolumes (sound.cpp)

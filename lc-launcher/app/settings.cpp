@@ -43,12 +43,14 @@ constexpr size_t kArrows = 1, kShapes = 2;
 
 // The game's own settings of the Xbox 360 build that stand here: labels, values and what counts without a
 // key are those of its menu (rinkside, nhl_overlay.cpp, General), the controller's of pad_tuning.h.
-const App::Choices kMenuTheme = { "gm1", "Theme", "menu_theme", "light", { "Light", "Dark", "System" }, { "light", "dark", "system" } },
-    kMenuSize = { "gm2", "Menu size", "menu_scale", "100", { "80%", "90%", "100%", "110%", "125%" }, { "80", "90", "100", "110", "125" }, "%" },
-    kChatTheme = { "gc0", "Theme", "chat_theme", "dark", { "Dark", "Light", "Like the menu" }, { "dark", "light", "menu" } },
-    kChatSize = { "gc1", "Chat size", "chat_scale", "100", { "80%", "90%", "100%", "110%", "125%" }, { "80", "90", "100", "110", "125" }, "%" },
-    kChatBack = { "gc3", "Background", "chat_opacity", "30", { "20%", "30%", "50%", "70%", "90%" }, { "20", "30", "50", "70", "90" }, "%" },
+const App::Choices kMenuSize = { "gm2", "F1 menu size", "menu_scale", "100", { "80%", "90%", "100%", "110%", "125%" }, { "80", "90", "100", "110", "125" }, "%" },
+    kDeadLeft = { "gp4", "Left stick dead zone", "pad_ls_deadzone", "", { "Default (24%)", "0%", "5%", "10%", "15%", "20%", "25%", "30%", "35%", "40%", "50%" },
+                  { "", "0", "5", "10", "15", "20", "25", "30", "35", "40", "50" }, "%" },
+    kDeadRight = { "gp5", "Right stick dead zone", "pad_rs_deadzone", "", { "Default (27%)", "0%", "5%", "10%", "15%", "20%", "25%", "30%", "35%", "40%", "50%" },
+                   { "", "0", "5", "10", "15", "20", "25", "30", "35", "40", "50" }, "%" },
     kVibration = { "gp1", "Vibration", "pad_rumble", "100", { "Off", "25%", "50%", "75%", "100%" }, { "0", "25", "50", "75", "100" }, "%" };
+// The languages on the disc; the place is the game's number for it.
+const std::vector<const char*> kLanguages = { "English", "Swedish", "German", "Finnish", "French", "Czech", "Russian" };
 }  // namespace
 
 // ---- the servers ------------------------------------------------------------------
@@ -85,21 +87,17 @@ void App::game_choice(Cards& c, const Choices& s, int column)
     for (const char* n : s.names) width = std::max(width, measure(n, 14).x + 36 * S);
     width = std::min(width, room);
     const ImVec2 size(width, bh);
-    std::vector<std::string> fit;       // a microphone's name can be longer than the row
-    for (const char* n : s.names) fit.push_back(cut(n, 14, width - 24 * S));
-    std::vector<const char*> names;
-    for (const std::string& n : fit) names.push_back(n.c_str());
-    const int n = dropdown(s.id, c.next(s.label) - ImVec2(width, bh / 2), size, cut(shown, 14, width - 34 * S), names, at);
+    const int n = dropdown(s.id, c.next(s.label) - ImVec2(width, bh / 2), size, cut(shown, 14, width - 34 * S), s.names, at);
     place(s.id, column);
     if (n >= 0) set_game(s.key, s.values[n]);
 }
 
-void App::game_switch(Cards& c, const char* id, const char* label, const char* key, bool fallback, int column, bool inverse)
+void App::game_switch(Cards& c, const char* id, const char* label, const char* key, bool fallback, int column)
 {
     const std::string now = game_value(key, fallback ? "1" : "0");
-    bool on = (now == "1" || now == "true") != inverse;
+    bool on = now == "1" || now == "true";
     const ImVec2 box(116 * S, 32 * S);
-    if (toggle(id, c.next(label) - ImVec2(box.x, box.y / 2), box, &on)) set_game(key, on != inverse ? "1" : "0");
+    if (toggle(id, c.next(label) - ImVec2(box.x, box.y / 2), box, &on)) set_game(key, on ? "1" : "0");
     place(id, column);
 }
 
@@ -272,7 +270,7 @@ void App::draw_settings(ImVec2 o, ImVec2 size)
         if (server.empty() && servers.empty()) sign(Step::Server);
         else { look_known(); show(View::Servers, "add"); }
     }
-    c.open(ImVec2(left.x, c.p.y + 24 * S), "Game", (online ? 1 : 2) * Cards::kRow * S);
+    c.open(ImVec2(left.x, c.p.y + 24 * S), "Game", ((online ? 1 : 2) + 2 * xbox_game) * Cards::kRow * S);
     const ImVec2 box(116 * S, bh);
     bool skip = !intro;
     if (toggle("intro", c.next("Skip intro") - ImVec2(box.x, box.y / 2), box, &skip)) { intro = !skip; save("game", "skip_intro", skip ? "1" : "0"); }
@@ -284,10 +282,18 @@ void App::draw_settings(ImVec2 o, ImVec2 size)
 
     if (xbox_game) {
         read_game_set();
-        c.open(ImVec2(left.x, c.p.y + 24 * S), "Controller", 3 * Cards::kRow * S);
-        game_choice(c, kVibration, column);
-        game_switch(c, "gp2", "Ignore extra controllers", "pad_mute_p2", false, column);
-        game_switch(c, "gp3", "Keyboard and mouse in menus", "menu_kbm", true, column);
+        // The game keeps its language in a file of its own, and asks at the start while there is none.
+        const path file = xbox::user(dir) / "language.txt";
+        int now = -1;
+        std::ifstream(file) >> now;
+        if (now < 0 || now >= (int)kLanguages.size()) now = -1;
+        if (const int n = dropdown("language", c.next("Language") - ImVec2(box.x, bh / 2), box, now < 0 ? "Not set" : kLanguages[now], kLanguages, now); n >= 0) {
+            std::error_code ec;
+            fs::create_directories(file.parent_path(), ec);
+            std::ofstream(file, std::ios::trunc) << n << "\n";
+        }
+        place("language", column);
+        game_choice(c, kMenuSize, column);
     }
 
     column = two;
@@ -296,33 +302,12 @@ void App::draw_settings(ImVec2 o, ImVec2 size)
     if (put("open", "Folder", plat::utf8(dir), "Open")) plat::open(dir);
     if (put("repair", "Game files", xbox_game ? "Xbox 360 disc" : european ? "European disc, update 1.01" : "US disc, update 1.01", "Repair", !locked() && !getting)) repair();
     if (xbox_game) {
-        const float x = c.p.x;
-        c.open(ImVec2(x, c.p.y + 24 * S), "Game menu", 4 * Cards::kRow * S);
-        game_switch(c, "gm0", "Full-screen menu", "fullscreen_menu", false, column);
-        game_choice(c, kMenuTheme, column);
-        game_choice(c, kMenuSize, column);
-        // The game keeps the language picked at its start in a file, and asks while there is none.
-        const path file = xbox::user(dir) / "language.txt";
-        static std::string picked;      // what was in it
-        std::ifstream f(file);
-        const bool there = f.good();
-        if (there) std::getline(f, picked);
-        f.close();
-        const ImVec2 r = c.next("Ask for language");
-        if (there || !picked.empty()) {
-            bool ask = !there;
-            if (toggle("gm3", r - ImVec2(box.x, box.y / 2), box, &ask)) {
-                std::error_code ec;
-                if (ask) fs::remove(file, ec);
-                else std::ofstream(file, std::ios::trunc) << picked << "\n";
-            }
-            place("gm3", column);
-        } else text(r - ImVec2(measure("On", 14).x + 10 * S, measure("On", 14).y / 2), "On", 14, C.dim);     // no language to keep yet
-        c.open(ImVec2(x, c.p.y + 24 * S), "Chat", 4 * Cards::kRow * S);
-        game_choice(c, kChatTheme, column);
-        game_choice(c, kChatSize, column);
-        game_switch(c, "gc2", "Pop-up messages", "chat_hidden", false, column, true);
-        game_choice(c, kChatBack, column);
+        c.open(ImVec2(c.p.x, c.p.y + 24 * S), "Controller", 5 * Cards::kRow * S);
+        game_choice(c, kDeadLeft, column);
+        game_choice(c, kDeadRight, column);
+        game_choice(c, kVibration, column);
+        game_switch(c, "gp2", "Ignore extra controllers", "pad_mute_p2", false, column);
+        game_switch(c, "gp3", "Keyboard and mouse in menus", "menu_kbm", true, column);
     }
     columns_end();
 

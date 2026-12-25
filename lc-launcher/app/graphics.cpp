@@ -385,9 +385,6 @@ void App::draw_graphics(ImVec2 o, ImVec2 size)
         on_off("g29", "Ping", "show_ping", "1", "0");
         choice(kXCorner);
         on_off("g31", "Background box", "hud_box", "1", "0");
-
-        below("Goal cards", 1);
-        on_off("g35", "Show goal cards", "goal_cards", "1", "0");
         columns_end();
         ImGui::SetCursorScreenPos(ImVec2(at.x, std::max(p.y, left_end) + 28 * S));
         ImGui::Dummy(ImVec2(1, 1));
