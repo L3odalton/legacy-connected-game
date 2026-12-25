@@ -420,6 +420,11 @@ void App::look_season()
     if (season.on()) return;
     problem.clear();
     season_reply.clear();
+    // Before there were parts the whole content was one folder; what is in it need not be loaded again.
+    if (std::error_code ec; fs::exists(dir / "xbox" / "season", ec) && !fs::exists(xbox::parts(dir), ec)) {
+        fs::create_directories(xbox::parts(dir), ec);
+        fs::rename(dir / "xbox" / "season", xbox::parts(dir) / "season", ec);
+    }
     if (!helper(season, season_args(false), "season.log")) season_done();
 }
 
