@@ -1,7 +1,7 @@
 // Player mods: see offline/mods/mods.h and documentation/game/mods.md.
 #include "offline/mods/mods.h"
 
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__linux__)
 #include <windows.h>
 #endif
 
@@ -427,7 +427,7 @@ std::string StampKey() {
 }
 
 void ApplyDataPatches(uint8_t* base) {
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__linux__)
   for (const auto& w : g_data) {
     uint8_t* at = base + w.address;
     MEMORY_BASIC_INFORMATION mbi{};

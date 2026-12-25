@@ -99,12 +99,12 @@ void StoreWord(uint8_t *p, uint32_t value) {
 // A word of the game's image (the text tables are in its read-only data).
 void StoreImage(uint8_t *base, uint32_t va, uint32_t value) {
   uint8_t *p = base + va;
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__linux__)
   DWORD old = 0;
   const bool changed = VirtualProtect(p, 4, PAGE_READWRITE, &old) != 0;
 #endif
   StoreWord(p, value);
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__linux__)
   if (changed) VirtualProtect(p, 4, old, &old);
 #endif
 }

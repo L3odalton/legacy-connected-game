@@ -1,12 +1,15 @@
 #include "shared/app/linux/window.h"
 
 #include <atomic>
+#include <cstdlib>
 
 #include <gio/gio.h>
 #include <gtk/gtk.h>
 
+#include <rex/logging.h>
 #include <rex/ui/window_gtk.h>
 
+#include "online/client/match/attention.h"
 #include "shared/app/quit_dialog.h"
 
 namespace nhl::app {
@@ -59,19 +62,23 @@ void OnAnswer(GtkDialog* dialog, gint answer, gpointer) {
   if (answer == GTK_RESPONSE_OK && game) gtk_window_close(game);
 }
 
+// UI thread.
+GtkWindow* GameWindow() {
+  GtkWindow* game = nullptr;
+  GList* windows = gtk_window_list_toplevels();
+  for (GList* w = windows; w; w = w->next)
+    if (w->data != g_dialog && gtk_widget_get_visible(GTK_WIDGET(w->data))) game = GTK_WINDOW(w->data);
+  g_list_free(windows);
+  return game;
+}
+
 // UI thread. Not modal in the sense of gtk_dialog_run: the game goes on under it.
 gboolean Ask(gpointer) {
   if (g_dialog) {
     gtk_window_present(GTK_WINDOW(g_dialog));
     return G_SOURCE_REMOVE;
   }
-  GtkWindow* game = nullptr;
-  GList* windows = gtk_window_list_toplevels();
-  for (GList* w = windows; w; w = w->next)
-    if (gtk_widget_get_visible(GTK_WIDGET(w->data)) && (!game || gtk_window_is_active(GTK_WINDOW(w->data))))
-      game = GTK_WINDOW(w->data);
-  g_list_free(windows);
-  g_dialog = gtk_message_dialog_new(game, GTK_DIALOG_DESTROY_WITH_PARENT, GTK_MESSAGE_WARNING, GTK_BUTTONS_OK_CANCEL,
+  g_dialog = gtk_message_dialog_new(GameWindow(), GTK_DIALOG_DESTROY_WITH_PARENT, GTK_MESSAGE_WARNING, GTK_BUTTONS_OK_CANCEL,
                                     "Quit the game?");
   gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(g_dialog), "Any unsaved progress will be lost.");
   gtk_window_set_title(GTK_WINDOW(g_dialog), "Confirm exit");
@@ -89,6 +96,34 @@ bool QuitAsking() { return g_asking; }
 void RequestQuit() {
   g_asking = true;
   g_idle_add(Ask, nullptr);
+}
+
+// The window asks for attention in the task bar until it has the focus.
+void attention::Request(const char* why) {
+  static const bool disabled = [] {
+    const char* value = std::getenv("NHL_NO_TASKBAR_FLASH");
+    return value && *value && *value != '0';
+  }();
+  if (disabled) return;
+  g_idle_add(
+      [](gpointer reason) -> gboolean {
+        GtkWindow* game = GameWindow();
+        if (!game || gtk_window_is_active(game) || gtk_window_get_urgency_hint(game)) return G_SOURCE_REMOVE;
+        static bool connected = false;
+        if (!connected) {
+          connected = true;
+          g_signal_connect(game, "focus-in-event",
+                           G_CALLBACK(+[](GtkWidget* widget, GdkEvent*, gpointer) -> gboolean {
+                             gtk_window_set_urgency_hint(GTK_WINDOW(widget), FALSE);
+                             return FALSE;
+                           }),
+                           nullptr);
+        }
+        gtk_window_set_urgency_hint(game, TRUE);
+        REXLOG_INFO("[attention] taskbar: {}", static_cast<const char*>(reason));
+        return G_SOURCE_REMOVE;
+      },
+      const_cast<char*>(why ? why : "unspecified"));
 }
 
 }  // namespace nhl

@@ -98,6 +98,10 @@ inline uint16_t _byteswap_ushort(uint16_t v) { return __builtin_bswap16(v); }
 inline uint64_t _byteswap_uint64(uint64_t v) { return __builtin_bswap64(v); }
 inline int _stricmp(const char* a, const char* b) { return strcasecmp(a, b); }
 inline int _strnicmp(const char* a, const char* b, size_t n) { return strncasecmp(a, b, n); }
+#ifndef __declspec
+#define __declspec(attribute) __attribute__((attribute))
+#endif
+inline int _wtoi(const wchar_t* text) { return int(wcstol(text, nullptr, 10)); }
 inline int _wcsicmp(const wchar_t* a, const wchar_t* b) { return wcscasecmp(a, b); }
 inline int _getpid() { return getpid(); }
 // An empty value removes the variable, as on Windows.
@@ -144,6 +148,7 @@ inline constexpr DWORD OPEN_EXISTING = 3;
 inline constexpr DWORD FILE_ATTRIBUTE_NORMAL = 0x80, FILE_FLAG_SEQUENTIAL_SCAN = 0x08000000u,
                        FILE_FLAG_DELETE_ON_CLOSE = 0x04000000u;
 inline constexpr DWORD SECURITY_SQOS_PRESENT = 0x00100000u, SECURITY_IDENTIFICATION = 0x00010000u;
+inline constexpr DWORD FILE_ATTRIBUTE_DIRECTORY = 0x10;
 inline constexpr DWORD INVALID_FILE_ATTRIBUTES = 0xFFFFFFFFu;
 inline constexpr DWORD MOVEFILE_REPLACE_EXISTING = 1, MOVEFILE_WRITE_THROUGH = 8;
 inline constexpr DWORD FILE_MAP_READ = 4;
@@ -172,6 +177,7 @@ DWORD WaitForSingleObject(HANDLE handle, DWORD ms);  // timers and mutexes
 BOOL CloseHandle(HANDLE handle);
 
 DWORD GetFileAttributesA(const char* path);
+DWORD GetFileAttributesW(const wchar_t* path);
 BOOL MoveFileExA(const char* from, const char* to, DWORD flags);
 // std::filesystem::path::c_str() is a wide string on Windows and a narrow one here.
 inline BOOL MoveFileExW(const char* from, const char* to, DWORD flags) { return MoveFileExA(from, to, flags); }

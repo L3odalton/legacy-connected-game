@@ -30,8 +30,9 @@ done
 [[ -d $game ]] || { echo "--game needs the game folder" >&2; exit 2; }
 [[ -x $exe ]] || { echo "build not found: $exe" >&2; exit 2; }
 exe=$(realpath "$exe")
+game=$(realpath "$game")
 shopt -s nullglob
-files=("$traces"/*.xtr)
+files=("$(realpath "$traces")"/*.xtr)
 [[ ${#files[@]} -gt 0 ]] || { echo "no traces in $traces" >&2; exit 2; }
 
 if [[ -z ${DISPLAY:-} ]]; then
@@ -56,7 +57,7 @@ failed=0
 for file in "${files[@]}"; do
     name=$(basename "$file" .xtr)
     code=0
-    (cd "$out/work" && NHL_REPLAY_XTR=$(realpath "$file") NHL_REPLAY_OUT=$out/$name.png \
+    (cd "$out/work" && NHL_REPLAY_XTR=$file NHL_REPLAY_OUT=$out/$name.png \
         timeout -k 5 "$limit" "$exe" --game_data_root "$game" --user_data_root "$out/work/user" \
         --cache_root "$out/work/cache" --log_file "$out/$name.log" &> "$out/$name.out") || code=$?
     why=

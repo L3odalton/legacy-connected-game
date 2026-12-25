@@ -39,7 +39,7 @@
 #include "shared/frontend/branding.h"
 #include "shared/media/broadcast_wipe.h"
 
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__linux__)
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -131,7 +131,7 @@ const Wipe* ClassicWipe(const uint8_t* chunk, uint32_t bytes) {
 
 rinkside::wipe::Caption MakeCaption([[maybe_unused]] std::string_view lines, [[maybe_unused]] uint32_t w,
                                     [[maybe_unused]] uint32_t h) {
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__linux__)
   return rinkside::wipe::MakeCaption(lines, int(w), int(h));
 #else
   return {};  // its text is drawn with GDI

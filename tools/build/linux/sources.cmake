@@ -28,6 +28,7 @@ list(REMOVE_ITEM NHLLEGACY_LINUX_SOURCES
     # Written anew for Linux.
     shared/diagnostics/crash_report.cpp
     shared/diagnostics/hang_watchdog.cpp
+    online/client/match/attention.cpp
     online/client/social/voice.cpp
     online/client/social/voice_wasapi.cpp)
 

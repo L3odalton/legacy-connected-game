@@ -27,6 +27,20 @@ set_property(SOURCE ${NHLLEGACY_LINUX_SOURCES} APPEND PROPERTY COMPILE_OPTIONS
     "-I${CMAKE_SOURCE_DIR}/shared/app/linux/compat" -include windows.h -gline-tables-only)
 set_property(SOURCE shared/gameplay/hybrid_icing.cpp APPEND PROPERTY COMPILE_OPTIONS -ffp-contract=off)
 
+# The same precompiled header as on Windows; some sources rely on what it includes.
+set(_pch "")
+foreach(_header IN ITEMS algorithm atomic chrono cstdint cstdio cstdlib cstring filesystem fstream memory mutex
+        string thread unordered_map vector rex/logging.h rex/hook.h rex/types.h rex/cvar.h rex/runtime.h
+        rex/system/kernel_state.h rex/graphics/graphics_system.h)
+    list(APPEND _pch "$<$<COMPILE_LANGUAGE:CXX>:<${_header}$<ANGLE-R>>")
+endforeach()
+target_precompile_headers(nhllegacy PRIVATE ${_pch}
+    "$<$<COMPILE_LANGUAGE:CXX>:${REXGLUE_ENTRYPOINT_INCLUDE_DIR}/nhllegacy_init.h>")
+# Those that define or include something which has to come first.
+set(_no_pch ${NHLLEGACY_LINUX_SOURCES})
+list(FILTER _no_pch INCLUDE REGEX "(^|/)(account|chat|favorite_schedule|image_dump|live_score|modern_team_assets|name_tags|netplay|nhl_lobby_pictures|nhl_rating_card|rinksave/upgrade|shader_seed|vp6_bridge)[.]cpp$|^shared/app/linux/")
+set_property(SOURCE ${REXGLUE_ENTRYPOINT_GENERATED_SOURCES} ${_no_pch} PROPERTY SKIP_PRECOMPILE_HEADERS ON)
+
 # vlogefp's log2f from our own code, the same on every system: the C library's differs from
 # Windows', and online play needs the same bits on both sides. The Windows build has the same
 # option, off by default; the two can play each other only with it on in both.
@@ -48,7 +62,7 @@ target_include_directories(nhllegacy SYSTEM PRIVATE
 set_property(SOURCE shared/frontend/favorite_schedule.cpp online/client/profile/name_tags.cpp
     online/client/profile/account.cpp online/client/social/discord_presence.cpp
     APPEND PROPERTY INCLUDE_DIRECTORIES "${_thirdparty}/tomlplusplus/vendor")
-set_property(SOURCE shared/media/vp6_bridge.cpp APPEND PROPERTY INCLUDE_DIRECTORIES "${_thirdparty}/FFmpeg")
+set_property(SOURCE shared/media/vp6_bridge.cpp shared/app/linux/music_file.cpp APPEND PROPERTY INCLUDE_DIRECTORIES "${_thirdparty}/FFmpeg")
 set_property(SOURCE shared/app/linux/wincodec.cpp APPEND PROPERTY INCLUDE_DIRECTORIES
     "${_thirdparty}/tracy/profiler/src")  # stb_image.h
 set_property(SOURCE shared/app/linux/caption.cpp APPEND PROPERTY INCLUDE_DIRECTORIES "${_thirdparty}/imgui")

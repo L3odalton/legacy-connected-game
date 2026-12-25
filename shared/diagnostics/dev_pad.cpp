@@ -532,7 +532,7 @@ bool GetState(uint32_t user_index, rex::input::X_INPUT_STATE* out, uint32_t* res
     return v && *v == '1';
   }();
   bool focused = true;
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__linux__)
   if (needs_focus) {
     DWORD pid = 0;
     GetWindowThreadProcessId(GetForegroundWindow(), &pid);

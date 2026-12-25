@@ -58,7 +58,9 @@
 #include "online/client/match/live_score.h"
 #include "online/client/diagnostics/trajectory_body.h"
 
+#ifdef _WIN32
 #pragma comment(lib, "winhttp.lib")
+#endif
 
 namespace {
 

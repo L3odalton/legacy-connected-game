@@ -22,7 +22,7 @@
 #include <cstring>
 #include <vector>
 
-#if defined(_WIN32)
+#if defined(_WIN32) || defined(__linux__)
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -34,7 +34,7 @@
 
 namespace nhllegacy {
 
-#if defined(_WIN32)
+#if defined(_WIN32) || defined(__linux__)
 
 // The 23 stick model IDs the picker currently shows (capture nhllegacy_055.log,
 // user-confirmed count). Any other selectable-list would still be dense in this

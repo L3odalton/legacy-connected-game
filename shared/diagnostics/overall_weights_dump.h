@@ -35,7 +35,7 @@
 #include <vector>
 #include <string>
 
-#if defined(_WIN32)
+#if defined(_WIN32) || defined(__linux__)
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -257,7 +257,7 @@ done:
 // VA `a` -> host `vbase + a`; host `h` -> guest VA `(uint32_t)(h - vbase)`.
 // ---------------------------------------------------------------------------
 
-#if defined(_WIN32)
+#if defined(_WIN32) || defined(__linux__)
 // True if [vbase+gva, +len) is committed and readable.
 inline bool rt_readable(const uint8_t* vbase, uint32_t gva, size_t len) {
   const uint8_t* p = vbase + gva;

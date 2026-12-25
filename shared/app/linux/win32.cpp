@@ -400,10 +400,11 @@ BOOL CloseHandle(HANDLE handle) {
 
 DWORD GetFileAttributesA(const char* path) {
   struct stat s;
-  if (stat(path, &s) == 0) return FILE_ATTRIBUTE_NORMAL;
+  if (stat(path, &s) == 0) return S_ISDIR(s.st_mode) ? FILE_ATTRIBUTE_DIRECTORY : FILE_ATTRIBUTE_NORMAL;
   Fail(FromErrno(errno));
   return INVALID_FILE_ATTRIBUTES;
 }
+DWORD GetFileAttributesW(const wchar_t* path) { return GetFileAttributesA(Narrow(path).c_str()); }
 BOOL MoveFileExA(const char* from, const char* to, DWORD flags) {
   if (!(flags & MOVEFILE_REPLACE_EXISTING)) {
     if (renameat2(AT_FDCWD, from, AT_FDCWD, to, RENAME_NOREPLACE) == 0) return TRUE;

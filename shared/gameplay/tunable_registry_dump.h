@@ -441,7 +441,7 @@ inline void DumpTunableRegistry(const uint8_t* img, uint32_t base_va,
   }
 }
 
-#if defined(_WIN32)
+#if defined(_WIN32) || defined(__linux__)
 // ---------------------------------------------------------------------------
 // Runtime value resolution.
 //

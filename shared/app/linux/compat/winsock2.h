@@ -11,6 +11,8 @@
 #include <sys/socket.h>
 #include <sys/time.h>
 
+#include <fmt/format.h>  // has names that the select macro below would break
+
 #include <windows.h>
 
 using SOCKET = int;
