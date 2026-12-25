@@ -43,12 +43,22 @@ The PS3 port's functions are the ones it changes for the same purpose, matched b
 | `sub_82B1B9D8` | `func_00272BD4` | a league is loaded | sets k |
 | `sub_82BBCAE8` | `func_004A8C00` | salary cap table (floor, cap, lowest, rookie) | the season file's `cap` lines by year |
 | `sub_829CF1D0`, `sub_82B1E368`, `sub_82B1E988`, `sub_82B3BDC8`, `sub_82B445D0`, `sub_82BAD200` | not changed there | a date's year held against the data's (season statistics, a day's events, schedules, a new league's first season) | the date's year - k |
+| `sub_82B5F0E0` | the same rule, not changed there | what is wrong with a club's payroll | see below |
 | `sub_82970DE0`, `sub_829CB6C8`, `sub_82AA6CD0`, `sub_82B906F8` | not changed there | a draft pick in texts, trade lists, trade offers and phone calls | shown year |
 | `sub_82976468`, `sub_829E3328` | not changed there | a player's draft | see below |
 
 A shown year is k later from 2015 on; an earlier one is a real season and stays. A player's draft: the roster has the
 real year (2022) beside a birth year on the game's count, a player drafted in the game has both on the game's count.
 The draft age tells them apart (`nhl_season_draft_year`), so nothing stored changes and the server gets what it always got.
+
+## Payroll against the real limits
+
+A club whose check (`sub_82B5F9B0`) finds a problem cannot play a GM Connected game ("Your team has problems with its
+roster"), and each advance lets the CPU redo its roster and lines. With the 2026-27 numbers that was 28 of 32 clubs: 20
+for a player under the $850,000 minimum (contracts of $775,000 from earlier seasons, which stay valid), 7 for a payroll
+under the $76.9M floor, 1 over the cap. In a season with a season file the club check leaves out the minimum and the
+floor; the cap still counts. Signing a player still asks for the season's minimum, and the CPU's planning
+(`sub_82B62F70`) still sees the floor. The check starts when a league is loaded, not in the session that made it.
 
 ## Checks
 

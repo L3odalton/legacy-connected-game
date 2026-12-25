@@ -135,3 +135,28 @@ extern "C" REX_FUNC(sub_82BBCAE8) {
   const uint32_t value = row == 0 ? c.floor : row == 1 ? c.cap : row == 3 ? c.lowest : row == 4 ? c.rookie : 0;
   if (value) ctx.r3.u64 = value;
 }
+
+// sub_82B5F0E0(r3 = &the salary cap's settings, r4 = a club's money, r5 = the club's players, r6 = &today): what is
+// wrong with it, 0 = nothing: 1 over the cap, 2 under the floor, 4 a player below the lowest salary... A club with a
+// problem cannot play a GM Connected game, and each advance lets the CPU redo its roster and lines. With a season's real
+// numbers that hit 28 of 32 clubs: contracts signed under an earlier season's lowest salary stay valid, and the rosters
+// hold less money than the real clubs owe. So the club check (sub_82B5F9B0) leaves these two out in such a season; the
+// CPU's own planning still sees the floor.
+REX_EXTERN(__imp__sub_82B5F0E0);
+extern "C" REX_FUNC(sub_82B5F0E0) {
+  constexpr uint32_t kClubCheckLr = 0x82B5FA48;
+  if (!nhl_season_k || uint32_t(ctx.lr) != kClubCheckLr) return __imp__sub_82B5F0E0(ctx, base);
+  // {floor, cap, lowest, rookie, first day, last day, days}
+  constexpr uint32_t kFloor = 0, kLowest = 2, kWords = 7;
+  constexpr uint32_t kSlack = 4000;  // the check takes this much off the floor
+  const uint32_t stack = ctx.r1.u32, settings = REX_LOAD_U32(ctx.r3.u32);
+  ctx.r1.u32 = stack - 128;
+  REX_STORE_U32(ctx.r1.u32, stack);
+  const uint32_t copy = ctx.r1.u32 + 84;
+  REX_STORE_U32(copy - 4, copy);
+  for (uint32_t i = 0; i < kWords; ++i)
+    REX_STORE_U32(copy + 4 * i, i == kLowest ? 0 : i == kFloor ? kSlack : REX_LOAD_U32(settings + 4 * i));
+  ctx.r3.u64 = copy - 4;
+  __imp__sub_82B5F0E0(ctx, base);
+  ctx.r1.u32 = stack;
+}
