@@ -25,6 +25,7 @@
 #include <rex/ui/imgui_dialog.h>
 
 #include "shared/renderer/core/nhl_tunable_store.h"
+#include "shared/renderer/core/quick_menu_view.h"
 #include "online/client/network/online.h"
 
 namespace nhl::ui {
@@ -143,6 +144,15 @@ class NhlEnhancementsDialog : public rex::ui::ImGuiDialog {
   bool DrawInvitePicker(ImGuiIO& io, const PadState& pad);
   void DrawGamePopupList(ImGuiIO& io, const std::vector<nhl::online::InviteFriend>& friends,
                          bool loaded, int selected, int first);
+  // Without RinkSide's services (nhl_quick_menu.inc): the menu with Friends and Settings, the invite
+  // card and the friend picker, instead of the pages and prompts above.
+  static bool PlainMenu();
+  quick::Canvas QuickCanvas(ImGuiIO& io);
+  void ToggleByPad(const PadState& pad);
+  bool DrawPlainInvite(ImGuiIO& io, const PadState& pad);
+  bool DrawPlainPicker(ImGuiIO& io, const PadState& pad);
+  void DrawPlainMenu(ImGuiIO& io, const PadState& pad, bool opened);
+  bool card_shown_ = false;  // the invite card is up: Escape is not "quit the game"
   void DrawProfileTab();
   void DrawDeveloperTab(bool friend_game);  // NHL_DEV_OVERLAYS only
   void DrawFooter();
@@ -152,6 +162,7 @@ class NhlEnhancementsDialog : public rex::ui::ImGuiDialog {
   // [nhl-vk-fps] tap, which counts guest swaps before presentation.
   void UpdatePresentStats();
   void DrawFpsCounter(ImGuiIO& io);
+  void NoteFrameTime(double ms);  // for the counter's 1% low and graph, while one of them is on
   void DrawCounterSettings();  // the Graphics tab's ON-SCREEN COUNTER section
 
   // "Engine Tunables" section (live World-B constant editor).
@@ -190,11 +201,13 @@ class NhlEnhancementsDialog : public rex::ui::ImGuiDialog {
   void DrawDevTools();
 
   bool visible_ = false;
-  bool show_fps_ = true;
-  bool show_ping_ = true;    // the counter's options (nhl_settings.h)
+  bool show_fps_ = false;
+  bool show_ping_ = false;   // the counter's options (nhl_settings.h)
   int hud_corner_ = 1;       // nhl::HudCorner
   bool hud_box_ = false;
   bool hud_details_ = false;
+  bool hud_low_ = false;     // these three show with the FPS
+  bool hud_graph_ = false;
   // Presented-frame stats for the FPS counter (1 s windows).
   std::chrono::steady_clock::time_point present_window_start_{};
   std::chrono::steady_clock::time_point last_present_{};

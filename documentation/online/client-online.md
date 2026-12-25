@@ -162,16 +162,18 @@ Authoritative table is the comment above `TUNNEL_MAGIC` in `online/matchserver/m
 | 4 DATA | both | out: dest addr, dest port, source port, payload; in: source addr, source port, dest port, payload | `SendDatagram` / `TunnelReceive` -> `g_tunnel_in[dport]` |
 | 5 / 6 | out / in | friends request / friends list (`u8 count`, 25-byte entries: xuid, flags, name[16]) | `FriendList` / `OnTunnelLive` |
 | 7 | out | invite (`id`, to XUID, session info) | `SendInvite` |
-| 8 | in | invite received (+ optional "what" text) | `OnTunnelLive` -> `g_invites` |
+| 8 | in | invite received (+ optional "what" text; our server adds kind, seconds left, league) | `OnTunnelLive` -> `g_invites` |
 | 9 | in | invite/message ack (status 0 delivered, 1 not in game, 2 not a friend) | `OnTunnelLive` -> `g_invite_acks` |
 | 10 / 11 | out / in | voice packet | `VoiceSend` / `nhl::voice::OnTunnelPacket` (`online/client/social/voice.h`) |
 | 12 / 13 | out / in | voice join / roster | same |
 | 14 | out | message to friend (GM Connected "Invite Friends") | `SendMessageTo` |
-| 15 | in | message / league invite | `OnTunnelLive` (league invite, `Invite::league`) |
+| 15 | in | message / league invite (our server adds league, kind, seconds left) | `OnTunnelLive` (league invite, `Invite::league`) |
 | 16 | out / in (direct socket) | DIRECT-HELLO every 2 s: where the server sees the direct socket | `direct_path.cpp` `Tick` / `Receive` |
 | 17 | in | PROBE-START: token, peer vip, peer direct ip:port | `TunnelReceive` -> `direct::OnProbeStart` |
 | 18 | out | PROBE-REPORT: token, direct ms, server ms (1.5 s after 17) | `direct_path.cpp` `Report` (via the tunnel socket) |
 | 19 / 20 / 21 | game to game (direct socket) | PING / PONG / DIRECT-DATA | `direct_path.cpp` |
+| 22 | in | invite gone: id, why (1 replaced, 2 withdrawn, 3 expired, 4 joined) | `OnTunnelLive`: off the list and the card |
+| 23 | out | invite answered: id, accepted; sent twice | `SendInviteAnswer` |
 
 ### Direct path (`online/client/network/direct_path.h`, `.cpp`)
 
@@ -286,7 +288,7 @@ shared with Windows. See [Mac testing](../macos.md#friends-and-invitations).
 
 - `XFriendsCreateEnumerator` = `XMsgInProcessCall(0xFC, 0x58020)`: the first call waits in `FriendList()` (sends kind 5, waits
   1.5 s for kind 6); once a list has arrived, later calls return it at once and send kind 5 for the next one; entries
-  written as `XONLINE_FRIEND` (0xC4 bytes, `WriteFriend`), presence text "Playing RinkSide". Title id constant `kTitleId = 0x454109EC`.
+  written as `XONLINE_FRIEND` (0xC4 bytes, `WriteFriend`), presence text "NHL Legacy". Title id constant `kTitleId = 0x454109EC`.
 - `OnSessionRequest` (XGI 0xB0010 create / 0xB0011 delete): fills a host session's `XSESSION_INFO` (random XNKID with
   XNET_XNKID_ONLINE_PEER bit, our XNADDR, key) and tracks it in `g_sessions` / `g_presence_session` (what an invite carries).
 - `sub_830D75F0` (XInviteSend wrapper): sends each invitee through the server (`SendInvite`, repeats up to 5 times until acked)
@@ -300,6 +302,20 @@ shared with Windows. See [Mac testing](../macos.md#friends-and-invitations).
   `OpenInvites` (opens the picker), `LeftStickInvites` (left stick on an online game-setup screen opens the picker; `OnAssetOpen` tracks the screen through
   `\screens\online\gamesetup\`), `HasInviteSession`, `InFriendGame` (an invite sent/accepted marks the game for 3 minutes;
   the overlay only offers engine tunables there), `SetInGame` (called by the network pump), `VoiceTunnel` / `VoiceSend` (voice over the tunnel, kinds 10-13), `PinnedLocalAddr` (`NHL_ONLINE_IP` was given).
+- `ReceivedInvites()` (id, name, kind, league, seconds left, put off), `AnswerInvite(id, accept)`, `InviteLater(id)`, `RefreshFriends()`:
+  what the card and the menu below use. `TestInvite` makes one up (scripted pad: `invite`).
+- **Without a RinkSide account** (`PlainMenu()` = `!account::Available()`; `shared/renderer/core/nhl_quick_menu.inc`, its look in
+  `quick_menu_view.h`) the overlay has its own card, menu and friend picker; RinkSide's pages, prompts and
+  their full-screen menu stay in the code for its accounts, and Discord presence is off (`discord_presence.cpp`).
+  - Invite card (`DrawPlainInvite`), top right: A accept, B decline, Y later (Enter, Backspace, Y); a league invite only `OK`. It answers
+    0.7 s after it came up and once every button was let go; the game's input is blocked only while it shows.
+    It shows only where `MenusShown()`: the first menu has been reached, no match is loading or on (`menu_kbm::MatchLoading()`,
+    `InGameplay()`), no league is loading (`menu_kbm::LeagueLoading()`, `mudhubloadingscreen.big`), an online game that was
+    played has been left, no menu, picker or text field is open. One after another; one put off waits in the menu.
+  - Menu: F1, Guide, or View held and Menu pressed (`shared/input/view_menu.h`: the game never sees half of the pair). In an online match the pad
+    has to hold them 0.5 s. Friends (invites, who is online) and Settings (what acts at once; the rest is the launcher's).
+    Accept is offered only where leaving is safe (`AcceptAllowed()`: not on a loading screen).
+  - Text 28 px at 1080 lines, times the height, times `menu_scale`. Pictures of all of it: `tools/e2e/invite_ui_test.ps1`.
 - Used by: the overlay (`src/overlay*`, F1), `shared/input/input_block.cpp`, `online/client/social/chat_hooks.cpp`, spectating.
 
 ## 1.5 GM Connected plumbing that lives here

@@ -10,6 +10,7 @@
 #pragma once
 
 #include <atomic>
+#include <cstdint>
 
 namespace nhl {
 
@@ -20,5 +21,9 @@ inline std::atomic<bool> g_block_guest_input{false};
 // is typing; kept apart so the two overlays don't overwrite each other's flag.
 inline std::atomic<bool> g_menu_enter{false};
 inline std::atomic<bool> g_chat_typing{false};
+// View + Menu on a pad (shared/input/view_menu.h, fed by shared/input/input_block.cpp): held now (a bit per
+// pad), and how often it was pressed. It opens and closes the F1 menu as the Guide button does.
+inline std::atomic<uint32_t> g_view_menu_held{0};
+inline std::atomic<uint32_t> g_view_menu_presses{0};
 
 }  // namespace nhl

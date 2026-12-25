@@ -47,6 +47,11 @@ if "%1"=="configure" (
     -DNHLLEGACY_VULKAN_BACKEND=ON ^
     -DNHLLEGACY_BUILD_TRACE_TOOLS=OFF
   if errorlevel 1 (echo CONFIGURE_EXIT=1) else (echo CONFIGURE_EXIT=0)
+) else if "%1"=="release" (
+  REM What players get, in %BDIR%\release: the same objects, without the switches for tests
+  REM (documentation/workflows/release-build.md). The configure comes first, as for the dev build.
+  cmake --build %BDIR% --target nhllegacy_release
+  if errorlevel 1 (echo BUILD_EXIT=1) else (echo BUILD_EXIT=0)
 ) else (
   cmake --build %BDIR% --target nhllegacy
   if errorlevel 1 (echo BUILD_EXIT=1) else (echo BUILD_EXIT=0)

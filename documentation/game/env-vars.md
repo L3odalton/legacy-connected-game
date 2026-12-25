@@ -22,6 +22,7 @@ set it before launching. Context for the probes is in [probes-and-diagnostics.md
 
 ## Conventions
 
+- The release build ignores all of these but a few ([workflows/release-build.md](../workflows/release-build.md)).
 - "On" depends on the call site; the common patterns are `v && *v && *v != '0'` (set, non-empty, not `0`),
   `std::getenv(name) != nullptr` (any value, even empty, turns it on), and default-ON switches that only the value `0`
   disables. The Effect column says which applies where the code is explicit; otherwise set it to `1`.
@@ -229,7 +230,7 @@ See [../online/client-online.md](../online/client-online.md) and [../online/spec
 | `NHL_ONLINE_IP` | This console's address as peers see it (two local copies use 127.0.0.2 / 127.0.0.3) | `online/client/network/online.cpp`, `online/client/spectating/c1_capture.cpp`, `online/client/spectating/observer_feed.cpp` |
 | `NHL_ONLINE_TRACE` | `1`: log network/Live diagnostics; `2` includes per-packet calls | `online/client/network/online.cpp` |
 | `NHL_ONLINE_TUNNEL` | `<host>:<port>` of the server's game tunnel; peer traffic goes through it | `online/client/network/online.cpp` |
-| `NHL_ONLINE_FRIENDS` | Dev/test: `Name1,Name2` shown online as friends | `online/client/social/friends_invites.cpp` |
+| `NHL_ONLINE_FRIENDS` | Dev/test: `Name1,Name2` shown online as friends, and the friend picker as in a game's setup | `online/client/social/friends_invites.cpp` |
 | `NHL_FIND_STRING` | Dev: `<text>` logs where the game image holds that text | `online/client/network/xnet.cpp` |
 | `NHL_TUNNEL_DUMP` | `1`: log the first packets of each ProtoTunnel virtual connection (hook `sub_82595D48`) | `online/client/network/datagrams.cpp` |
 | `NHL_PROBE` | `1`: Phase 0B probe build (press latency, sim CPU per tick, fine digest per confirmed tick, stats upload) | `online/client/diagnostics/probe.cpp`, `online/client/diagnostics/probe_digest.cpp`, `online/client/spectating/c1.h`, `online/client/spectating/observer.cpp` |

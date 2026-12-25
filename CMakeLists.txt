@@ -156,6 +156,23 @@ endif()
 
 rexglue_setup_target(nhllegacy)
 
+# Dev and release from the same objects: only shared/app/build_kind.cpp is compiled twice, outside
+# the LTO, so nothing else is built any differently (documentation/workflows/release-build.md).
+# nhllegacy is the dev build; the release build is the target nhllegacy_release at the end.
+set(_nhl_commit_header "${CMAKE_CURRENT_BINARY_DIR}/build_kind/nhl_build_commit.h")
+add_custom_target(nhl_build_commit BYPRODUCTS "${_nhl_commit_header}"
+    COMMAND ${CMAKE_COMMAND} "-DREPO=${CMAKE_CURRENT_SOURCE_DIR}" "-DOUT=${_nhl_commit_header}"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/tools/build/commit_header.cmake" VERBATIM)
+foreach(_kind dev release)
+    add_library(nhl_build_kind_${_kind} OBJECT shared/app/build_kind.cpp)
+    add_dependencies(nhl_build_kind_${_kind} nhl_build_commit)
+    target_include_directories(nhl_build_kind_${_kind} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}"
+        "${CMAKE_CURRENT_BINARY_DIR}/build_kind")
+    target_compile_options(nhl_build_kind_${_kind} PRIVATE -fno-lto)
+endforeach()
+target_compile_definitions(nhl_build_kind_release PRIVATE NHL_RELEASE_BUILD=1)
+target_link_libraries(nhllegacy PRIVATE $<TARGET_OBJECTS:nhl_build_kind_dev>)
+
 # SPIKE (documentation/archive/vulkan-rov-backend-spike-prompt.md): the SDK's Vulkan ROV backend is
 # a COMPILE-TIME option (REXGLUE_USE_VULKAN, OFF in the stock win-amd64 zips). When
 # CMAKE_PREFIX_PATH points at an SDK built with it ON, enable this to compile the
@@ -682,4 +699,33 @@ endif()
 if(CMAKE_BUILD_TYPE STREQUAL "RelWithDebInfo")
     set_property(SOURCE ${REXGLUE_ENTRYPOINT_GENERATED_SOURCES} APPEND PROPERTY
         COMPILE_OPTIONS -gline-tables-only)
+endif()
+
+# The release build: the objects and libraries of nhllegacy with the other build kind, in a folder of
+# its own (tools\build\_build_vk_opt.bat release). Not part of a plain build.
+add_executable(nhllegacy_release EXCLUDE_FROM_ALL
+    $<TARGET_OBJECTS:nhllegacy> $<TARGET_OBJECTS:nhl_build_kind_release>)
+add_dependencies(nhllegacy_release nhllegacy)  # its generated files
+get_target_property(_nhl_libs nhllegacy LINK_LIBRARIES)
+list(REMOVE_ITEM _nhl_libs "$<TARGET_OBJECTS:nhl_build_kind_dev>")
+target_link_libraries(nhllegacy_release PRIVATE ${_nhl_libs})
+get_target_property(_nhl_link_options nhllegacy LINK_OPTIONS)
+if(_nhl_link_options)
+    target_link_options(nhllegacy_release PRIVATE ${_nhl_link_options})
+endif()
+set_target_properties(nhllegacy_release PROPERTIES LINKER_LANGUAGE CXX OUTPUT_NAME nhllegacy
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/release")
+if(WIN32)
+    set_target_properties(nhllegacy_release PROPERTIES WIN32_EXECUTABLE ON)
+    add_custom_command(TARGET nhllegacy_release POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_RUNTIME_DLLS:nhllegacy_release>
+            $<TARGET_FILE_DIR:nhllegacy_release>
+        COMMAND_EXPAND_LISTS VERBATIM)
+    # The SDK's scaling filters, which it loads itself.
+    set(_nhl_ffx "${_rexsdk_lib}/../bin/amd_fidelityfx_vk.dll")
+    if(EXISTS "${_nhl_ffx}")
+        add_custom_command(TARGET nhllegacy_release POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_nhl_ffx}" $<TARGET_FILE_DIR:nhllegacy_release>
+            VERBATIM)
+    endif()
 endif()

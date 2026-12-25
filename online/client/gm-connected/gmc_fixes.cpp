@@ -421,10 +421,31 @@ int64_t SteadyMs() {
   return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch())
       .count();
 }
+
+// Accepting a game invite from the league's hub showed the same message, although the game is most often the league's
+// own: its OK ends the league session, so the match was no league game and the menus could not go back to the hub.
+// sub_8313C780 reaches its one call (return address kAcceptedGameLr) on two ways: from the hub, with no current game
+// or one in state 1, 5 or 6, and from one's own lobby (DropPlayerLeft below), which stays as it is. In a league the
+// message is left out on the hub's way; everything the listener does before it still runs.
+constexpr uint32_t kAcceptedGameLr = 0x8313C8D0;
+constexpr uint32_t kCurrentGame = 0x83BFE99C;
+constexpr uint32_t kGameModePtr = 0x83BCE468;  // -> {u32 mode, ?, u32 state}
+bool AcceptedInTheHub(uint32_t lr, uint8_t* base) {
+  if (lr != kAcceptedGameLr) return false;
+  const uint32_t game = REX_LOAD_U32(kGameModePtr);
+  if (!game) return false;
+  const uint32_t mode = REX_LOAD_U32(game), state = REX_LOAD_U32(game + 8);
+  if (mode < 0x3E || mode > 0x41) return false;  // GM Connected's modes (sub_8297CB58)
+  return !REX_LOAD_U32(kCurrentGame) || state == 1 || state == 5 || state == 6;
+}
 }  // namespace
 extern "C" REX_FUNC(sub_8316D6B8) {
   if (g_hold_error) {
     g_held_error = int32_t(ctx.r3.u32);
+    return;
+  }
+  if (ctx.r3.u32 == kErrorAcceptedGame && AcceptedInTheHub(uint32_t(ctx.lr), base)) {
+    REXLOG_INFO("[gmc] invite accepted in the hub: the league stays open");
     return;
   }
   if (ctx.r3.u32 == kErrorAcceptedGame) g_accepted_game_at = SteadyMs();

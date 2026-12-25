@@ -531,6 +531,34 @@ Bytes WithoutAutosaveNotice(const Bytes &original) {
   constants->bytes = Pack(pool);
   return Repack(original, entries);
 }
+// Where the menus go after an online GM Connected game. The game reports LoadingComplete
+// "DYNASTY"; the flow script (HandleLoadingComplete) answers with
+// __enterMudHub(flowState == MUD_OFFLINE_GAME), and __enterMudHub opens the league's hub only
+// for true: every online league game ended in the main menu, outside the league. The argument
+// becomes true, in the same 11 bytes:
+//   PushReg r4, PushReg r2, GetNamedMember Notification, eState, MUD_OFFLINE_GAME, Equals2
+//   -> PushTrue, 5 x (Dup, Pop)
+// The hub's other conditions (signed in, still in the league) stay as they are.
+Bytes WithLeagueHubAfterGame(const Bytes &original) {
+  constexpr size_t kSize = 0x2A23, kAt = 0xA50;
+  constexpr uint8_t kBefore[] = {0xB9, 0x04, 0xB9, 0x02, 0xAF, 0x2B, 0xAF, 0x2C,
+                                 0xAF, 0x88, 0x49, 0x5A, 0xB9, 0x01, 0xB2, 0x8C};
+  constexpr uint8_t kAfter[] = {0x73, 0x4C, 0x17, 0x4C, 0x17, 0x4C, 0x17, 0x4C,
+                                0x17, 0x4C, 0x17, 0x5A, 0xB9, 0x01, 0xB2, 0x8C};
+  static_assert(sizeof(kBefore) == sizeof(kAfter));
+  auto entries = Parse(original);
+  auto script = std::find_if(entries.begin(), entries.end(),
+                             [](const Entry &e) { return e.name == "0"; });
+  if (script == entries.end())
+    throw std::runtime_error("flow script missing");
+  auto code = Unpack(script->bytes);
+  if (code.size() != kSize ||
+      !std::equal(std::begin(kBefore), std::end(kBefore), code.begin() + kAt))
+    throw std::runtime_error("unexpected flow script");
+  std::copy(std::begin(kAfter), std::end(kAfter), code.begin() + kAt);
+  script->bytes = Pack(code);
+  return Repack(original, entries);
+}
 
 // "Apt Data:1:8" archives (team select) take no EA dictionary opcodes: values
 // come only from Push (0x96), whose operands are records of the constant file
@@ -893,6 +921,18 @@ bool Generate(const std::filesystem::path &root, const std::filesystem::path &ca
       std::error_code ec;
       std::filesystem::remove(cache / report, ec);
       REXLOG_WARN("[branding] EASHL progress report unchanged: {}", e.what());
+    }
+  }
+  {
+    const std::filesystem::path flow = "fe/ion/game/pods/flowcontrolhandlers.big";
+    try {
+      Write(cache / flow, WithLeagueHubAfterGame(Source(root, flow)));
+      REXLOG_INFO("[branding] online GM Connected games return to the league's hub");
+    } catch (const std::exception &e) {
+      complete = false;
+      std::error_code ec;
+      std::filesystem::remove(cache / flow, ec);
+      REXLOG_WARN("[branding] online GM Connected games return to the main menu: {}", e.what());
     }
   }
   {

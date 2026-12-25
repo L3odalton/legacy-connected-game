@@ -22,6 +22,8 @@ enum Curve { kLinear = 0, kSnappy = 1, kExponential = 2, kSCurve = 3 };
 struct Stick {
   float sens = 1.0f, anti = 0.0f, outer = 1.0f;
   int curve = kLinear;
+  int dead = -1;  // percent, -1 the game's own
+  // Of the stick model (TuneStick); the dead zone is applied on its own (SetDeadZone).
   bool Identity() const { return sens == 1.0f && anti == 0.0f && outer == 1.0f && curve == kLinear; }
 };
 
@@ -29,6 +31,8 @@ struct Stick {
 constexpr int kInputs = 16;
 constexpr int kLT = 6, kRT = 7;
 constexpr uint8_t kTriggerThreshold = 30;  // XInput's XINPUT_GAMEPAD_TRIGGER_THRESHOLD
+// The game's own dead zones (sub_828972A8: 0 up to these, on the distance from the centre).
+constexpr float kGameDeadLeft = 7849.0f / 32767.0f, kGameDeadRight = 8689.0f / 32767.0f;
 constexpr const char* kNames[kInputs] = {"A",  "B",  "X",    "Y",     "LB",      "RB",        "LT",        "RT",
                                          "L3", "R3", "BACK", "START", "DPAD_UP", "DPAD_DOWN", "DPAD_LEFT", "DPAD_RIGHT"};
 constexpr uint16_t kBits[kInputs] = {
@@ -53,6 +57,7 @@ Stick LoadStick(const char* prefix) {
   s.anti = nhl::LoadInt(p + "_antidz", 0, 0, 35) / 100.0f;
   s.outer = nhl::LoadInt(p + "_outer", 100, 70, 100) / 100.0f;
   s.curve = nhl::LoadInt(p + "_curve", kLinear, kLinear, kSCurve);
+  s.dead = nhl::LoadInt(p + "_deadzone", -1, 0, 50);
   return s;
 }
 
@@ -93,6 +98,10 @@ const Config& C() {
                   c.right.anti * 100, c.right.outer * 100, c.right.curve, map, c.rumble,
                   c.mute_p2 ? "ignored" : "kept");
     }
+    if (c.left.dead >= 0 || c.right.dead >= 0) {
+      const auto name = [](int percent) { return percent < 0 ? std::string("the game's") : std::to_string(percent) + "%"; };
+      REXLOG_INFO("[pad] dead zone: left {}, right {}", name(c.left.dead), name(c.right.dead));
+    }
     return c;
   }();
   return c;
@@ -129,12 +138,30 @@ void TuneStick(const Stick& s, int16_t& x, int16_t& y) {
   y = int16_t(std::clamp(std::lround(ny * scale * 32767.0f), -32767l, 32767l));
 }
 
+// The game makes a stick at distance r (0..1) into r * (r - g) / (1 - g), 0 up to its dead zone g.
+// This moves the stick to where the game's answer is that of a dead zone d: 0 up to d, the same
+// full travel at the edge, and nothing changes for d = g.
+void SetDeadZone(int percent, float g, int16_t& x, int16_t& y) {
+  if (percent < 0) return;
+  const float d = percent / 100.0f;
+  const float r = std::hypot(float(x), float(y)) / 32767.0f;
+  if (r >= 1.0f) return;
+  if (r <= d) {
+    x = y = 0;
+    return;
+  }
+  const float wanted = r * (r - d) / (1.0f - d);
+  const float scale = (g + std::sqrt(g * g + 4.0f * wanted * (1.0f - g))) / 2.0f / r;
+  x = int16_t(std::clamp(std::lround(x * scale), -32767l, 32767l));
+  y = int16_t(std::clamp(std::lround(y * scale), -32767l, 32767l));
+}
+
 }  // namespace
 
 void Apply(uint32_t user_index, X_INPUT_STATE* state) {
   const Config& c = C();
   if (user_index != 0 || !state) return;
-  if (c.left.Identity() && c.right.Identity() && !c.remapped) return;
+  if (c.left.Identity() && c.right.Identity() && c.left.dead < 0 && c.right.dead < 0 && !c.remapped) return;
   X_INPUT_GAMEPAD& pad = state->gamepad;
   const uint16_t buttons = pad.buttons;
   const uint8_t lt = pad.left_trigger, rt = pad.right_trigger;
@@ -142,6 +169,8 @@ void Apply(uint32_t user_index, X_INPUT_STATE* state) {
   const int16_t raw[4] = {lx, ly, rx, ry};
   if (!c.left.Identity()) TuneStick(c.left, lx, ly);
   if (!c.right.Identity()) TuneStick(c.right, rx, ry);
+  SetDeadZone(c.left.dead, kGameDeadLeft, lx, ly);
+  SetDeadZone(c.right.dead, kGameDeadRight, rx, ry);
   uint16_t out_buttons = buttons;
   uint8_t out_lt = lt, out_rt = rt;
   if (c.remapped) {

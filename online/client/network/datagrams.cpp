@@ -370,7 +370,7 @@ void TunnelReceive() {
       OnTunnelWelcome(buf.data(), n);
       continue;
     }
-    if (buf[4] == 6 || buf[4] == 8 || buf[4] == 9 || buf[4] == 15) {
+    if (buf[4] == 6 || buf[4] == 8 || buf[4] == 9 || buf[4] == 15 || buf[4] == 22) {
       OnTunnelLive(buf.data(), n);
       continue;
     }

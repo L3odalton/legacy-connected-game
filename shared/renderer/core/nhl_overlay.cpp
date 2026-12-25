@@ -14,6 +14,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <future>
 #include <rex/ui/imgui_drawer.h>
 #include "shared/frontend/branding.h"
@@ -32,6 +33,7 @@
 #include <rex/filesystem.h>
 #include <rex/logging.h>
 #include <rex/ui/keybinds.h>
+#include <rex/ui/presenter.h>
 
 
 #include "online/client/ui/nhl_chat_overlay.h"
@@ -136,6 +138,10 @@ ImFont* g_front_bold = nullptr;
 ImFont* g_front_caption = nullptr;
 ImFont* g_front_display = nullptr;
 ImFont* g_front_matchup = nullptr;
+// The text of the menu without RinkSide's services (nhl_quick_menu.inc), from 1080 lines on.
+ImFont* g_quick_regular = nullptr;
+ImFont* g_quick_bold = nullptr;
+constexpr float kQuickBakeSize = 42.0f;
 constexpr float kBoldBakeSize = 56.0f;
 
 // The menu is laid out for a 1080p window and grows with taller ones.
@@ -343,6 +349,7 @@ NhlEnhancementsDialog::NhlEnhancementsDialog(rex::ui::ImGuiDrawer* drawer,
   // Escape asks "Quit the game?", as the PS3 build does. With this menu open it closes the menu,
   // and in the chat box it leaves the box.
   rex::ui::RegisterBind("bind_nhl_quit", "Escape", "Quit the game (asks first)", [this] {
+    if (card_shown_ || nhl::online::InvitePickerOpen()) return;
     if (visible_ || setup_open_ || nhl::g_chat_typing.load(std::memory_order_relaxed)) return;
     REXLOG_INFO("[overlay] Escape: quit dialog");
     nhl::RequestQuit();
@@ -356,9 +363,9 @@ NhlEnhancementsDialog::NhlEnhancementsDialog(rex::ui::ImGuiDrawer* drawer,
     if (!set_display_mode_ || !display_mode_) return;
     set_display_mode_(display_mode_() == nhl::kWindowed ? nhl::LoadFullscreenKind() : nhl::kWindowed);
   });
-  show_fps_ = nhl::LoadShowFps(/*fallback=*/true);
+  show_fps_ = nhl::LoadShowFps(/*fallback=*/false);
   theme_ = nhl::LoadMenuTheme();
-  full_menu_ = nhl::LoadBool("fullscreen_menu", false);
+  full_menu_ = !PlainMenu() && nhl::LoadBool("fullscreen_menu", false);  // RinkSide's
   // Rigs that drive the RinkSide menu (tools/e2e/otp_match.ps1, three_humans.ps1) share one exe
   // folder and its ini: NHL_FULLSCREEN_MENU=1|0 sets the menu for this copy only.
   if (const char* v = std::getenv("NHL_FULLSCREEN_MENU"); v && *v) full_menu_ = *v == '1';
@@ -372,10 +379,54 @@ NhlEnhancementsDialog::NhlEnhancementsDialog(rex::ui::ImGuiDrawer* drawer,
   hud_corner_ = nhl::LoadHudCorner();
   hud_box_ = nhl::LoadHudBox();
   hud_details_ = nhl::LoadHudDetails();
+  hud_low_ = nhl::LoadHudLow();
+  hud_graph_ = nhl::LoadHudGraph();
   rex::ui::RegisterBind("bind_nhl_fps_counter", "F2", "Toggle FPS counter", [this] {
     show_fps_ = !show_fps_;
     nhl::SaveShowFps(show_fps_);
   });
+}
+
+namespace {
+// The counter's graph: the last three seconds, a column for each 60th of one. A column is as high as
+// the longest frame that was on screen in its time.
+struct FrameGraph {
+  static constexpr int kColumns = 180;
+  static constexpr double kColumnMs = 1000.0 / 60.0;
+  float ms[kColumns] = {};
+  double now = 0.0;     // the running time, in ms
+  int64_t column = 0;   // the one `now` is in; ms[column % kColumns]
+} g_graph;
+
+// The counter's 1% low: the frame rate of the slowest hundredth of the last ten seconds' frames.
+constexpr double kLowWindowMs = 10'000.0;
+constexpr size_t kLowFrames = 8192, kLowMinFrames = 100;
+float g_frame_ms[kLowFrames];
+uint64_t g_frames_noted = 0;
+
+double OnePercentLow() {
+  static float recent[kLowFrames];
+  size_t n = 0;
+  double sum = 0.0;
+  for (const size_t have = size_t(std::min<uint64_t>(g_frames_noted, kLowFrames)); n < have && sum < kLowWindowMs; ++n)
+    sum += recent[n] = g_frame_ms[(g_frames_noted - 1 - n) % kLowFrames];
+  if (n < kLowMinFrames) return 0.0;
+  const size_t slow = n / 100;
+  std::nth_element(recent, recent + slow, recent + n, std::greater<float>());
+  double slowest = 0.0;
+  for (size_t i = 0; i < slow; ++i) slowest += recent[i];
+  return slowest > 0.0 ? 1000.0 * double(slow) / slowest : 0.0;
+}
+}  // namespace
+
+void NhlEnhancementsDialog::NoteFrameTime(double ms) {
+  g_frame_ms[g_frames_noted++ % kLowFrames] = float(ms);
+  FrameGraph& g = g_graph;
+  g.ms[g.column % FrameGraph::kColumns] = std::max(g.ms[g.column % FrameGraph::kColumns], float(ms));
+  g.now += ms;
+  const int64_t last = int64_t(g.now / FrameGraph::kColumnMs);
+  g.column = std::max(g.column, last - FrameGraph::kColumns);
+  while (g.column < last) g.ms[++g.column % FrameGraph::kColumns] = float(ms);
 }
 
 void NhlEnhancementsDialog::UpdatePresentStats() {
@@ -400,6 +451,7 @@ void NhlEnhancementsDialog::UpdatePresentStats() {
     last_present_ = now;
     present_window_max_ms_ = std::max(present_window_max_ms_, frame_ms);
     ++present_window_frames_;
+    if (show_fps_ && (hud_low_ || hud_graph_)) NoteFrameTime(frame_ms);
   } else {
     ++probe_paints;
   }
@@ -431,7 +483,7 @@ void NhlEnhancementsDialog::DrawFpsCounter(ImGuiIO& io) {
   static std::chrono::steady_clock::time_point built_window;
   static int built_ping = -3, built_flags = -1;
   const int ping = show_ping_ ? nhl::online::CounterPingMs() : -1;
-  const int flags = (show_fps_ ? 1 : 0) | (hud_details_ ? 2 : 0) | (show_ping_ ? 4 : 0);
+  const int flags = (show_fps_ ? 1 : 0) | (hud_details_ ? 2 : 0) | (show_ping_ ? 4 : 0) | (hud_low_ ? 8 : 0);
   if (built_window != present_window_start_ || built_ping != ping || built_flags != flags) {
     built_window = present_window_start_;
     built_ping = ping;
@@ -444,6 +496,9 @@ void NhlEnhancementsDialog::DrawFpsCounter(ImGuiIO& io) {
                           : presented_fps_ >= 59.0 ? IM_COL32(255, 209, 89, 255)
                                                    : IM_COL32(255, 115, 102, 255);
       lines.push_back({fmt::format("{:.0f} FPS", presented_fps_), color});
+      if (hud_low_) {
+        if (const double low = OnePercentLow(); low > 0.0) lines.push_back({fmt::format("1% low {:.0f}", low), dim});
+      }
       if (hud_details_) {
         lines.push_back({fmt::format("slowest {:.1f} ms", presented_max_ms_), dim});
         const PerfSnapshot p = perf_ ? perf_() : PerfSnapshot{};
@@ -463,15 +518,23 @@ void NhlEnhancementsDialog::DrawFpsCounter(ImGuiIO& io) {
       }
     }
   }
-  if (lines.empty()) return;
+  const bool graph = show_fps_ && hud_graph_;
+  if (lines.empty() && !graph) return;
 
-  ImFont* font = ImGui::GetFont();
-  const float size = ImGui::GetFontSize();
-  const float gap = 2.0f, margin = 12.0f, pad = hud_box_ ? 7.0f : 0.0f;
+  // Read from a sofa too: it grows with the screen, 20 pixels at 1080 lines.
+  const float k = std::max(io.DisplaySize.y / 1080.0f, 0.6f), size = std::round(20.0f * k);
+  ImFont* font = size <= 23.0f || !g_quick_regular ? g_menu_font : g_quick_regular;
+  if (!font) font = ImGui::GetFont();
+  const float gap = 2.0f * k, margin = 12.0f * k, pad = hud_box_ ? 7.0f * k : 0.0f;
   float width = 0.0f, height = 0.0f;
   for (const Line& l : lines) {
     width = std::max(width, font->CalcTextSizeA(size, FLT_MAX, 0.0f, l.text.c_str()).x);
     height += size + gap;
+  }
+  const float column_w = std::max(1.0f, std::round(size / 18.0f)), graph_h = std::round(size * 3.0f);
+  if (graph) {
+    width = std::max(width, column_w * FrameGraph::kColumns);
+    height += graph_h + gap;
   }
   height -= gap;
   const bool right = hud_corner_ == nhl::kHudTopRight || hud_corner_ == nhl::kHudBottomRight;
@@ -481,16 +544,34 @@ void NhlEnhancementsDialog::DrawFpsCounter(ImGuiIO& io) {
   ImDrawList* draw = ImGui::GetBackgroundDrawList();
   if (hud_box_) {
     draw->AddRectFilled(ImVec2(x0, y0), ImVec2(x0 + width + pad * 2, y0 + height + pad * 2),
-                        IM_COL32(10, 14, 20, 150), 6.0f);
+                        IM_COL32(10, 14, 20, 150), 6.0f * k);
   }
   float y = y0 + pad;
   for (const Line& l : lines) {
     // Lines line up on the side of the screen edge they sit against.
     const float w = font->CalcTextSizeA(size, FLT_MAX, 0.0f, l.text.c_str()).x;
     const float x = right ? x0 + pad + width - w : x0 + pad;
-    if (!hud_box_) draw->AddText(font, size, ImVec2(x + 1.0f, y + 1.0f), IM_COL32(0, 0, 0, 190), l.text.c_str());
+    if (!hud_box_) draw->AddText(font, size, ImVec2(x + k, y + k), IM_COL32(0, 0, 0, 190), l.text.c_str());
     draw->AddText(font, size, ImVec2(x, y), l.color, l.text.c_str());
     y += size + gap;
+  }
+  if (graph) {
+    // From 0 to three times the frame time the game aims at, which is the line.
+    const double fps = nhl::frame_pacing::TargetFps();
+    const float target = float(1000.0 / (fps > 0.0 ? fps : 60.0)), scale = graph_h / (3.0f * target);
+    const float w = column_w * FrameGraph::kColumns, x = right ? x0 + pad + width - w : x0 + pad;
+    if (!hud_box_) draw->AddRectFilled(ImVec2(x, y), ImVec2(x + w, y + graph_h), IM_COL32(10, 14, 20, 110));
+    draw->PrimReserve(6 * FrameGraph::kColumns, 4 * FrameGraph::kColumns);
+    for (int i = 0; i < FrameGraph::kColumns; ++i) {
+      const float ms = g_graph.ms[(g_graph.column + 1 + i) % FrameGraph::kColumns];
+      const ImU32 color = ms > 2.5f * target   ? IM_COL32(255, 115, 102, 255)
+                          : ms > 1.5f * target ? IM_COL32(255, 209, 89, 255)
+                                               : IM_COL32(205, 212, 222, 170);
+      const float cx = x + column_w * float(i);
+      draw->PrimRect(ImVec2(cx, y + graph_h - std::min(ms * scale, graph_h)), ImVec2(cx + column_w, y + graph_h), color);
+    }
+    const float line = std::round(y + graph_h - target * scale);
+    draw->AddRectFilled(ImVec2(x, line), ImVec2(x + w, line + 1.0f), IM_COL32(115, 242, 115, 200));
   }
 }
 
@@ -551,6 +632,7 @@ void NhlEnhancementsDialog::FeedGamepadNav(ImGuiIO& io, const PadState& pad) {
 // mouse is over one of RinkSide's own windows (ImGui only sees the keyboard and mouse while the game
 // window has focus).
 #include "shared/renderer/core/nhl_frontend.inc"
+#include "shared/renderer/core/nhl_quick_menu.inc"
 
 static int ScorebugClub(std::string_view abbreviation) {
   // The scorebug's short forms of the clubs list's abbreviations.
@@ -715,15 +797,7 @@ void NhlEnhancementsDialog::OnDraw(ImGuiIO& io) {
   PadState pad;
   if (poll_pad_) {
     pad = poll_pad_();
-    const bool guide = (pad.buttons & kPadGuide) != 0;
-    if (guide && !prev_guide_) {
-      visible_ = !visible_;
-      REXLOG_INFO("[overlay] menu {} by the Guide button", visible_ ? "open" : "shut");  // rigs
-      if (!visible_) {
-        confirm_exit_ = false;  // reset the exit confirm when closing
-      }
-    }
-    prev_guide_ = guide;
+    ToggleByPad(pad);
   }
   // ImGui discards queued gamepad events unless the backend reports a pad.
   if (pad.connected) {
@@ -802,6 +876,7 @@ void NhlEnhancementsDialog::OnDraw(ImGuiIO& io) {
     FrontCanvas editor{*front_art_};
     DrawLobbyForm(editor,eligible ? form : online::RoomForm::None,pad.buttons & ~previous_buttons_,front_.user,front || !eligible);
   }
+  if (visible_) card_shown_ = false;
   const bool prompt = editing || (!visible_ && (DrawInvitePicker(io, pad) || DrawInvitePrompt(io, pad)));
   // These shortcuts belong only to recognized interactive pages. Reserve
   // them at the guest input boundary before the first press can leak through.
@@ -895,6 +970,7 @@ void NhlEnhancementsDialog::OnDraw(ImGuiIO& io) {
   }
   was_visible_ = visible_;
   if (!visible_) return;
+  if (PlainMenu()) return DrawPlainMenu(io, pad, opened);
   const bool game_invite_waiting = nhl::online::Enabled() && nhl::online::PendingInvite(nullptr);
 
   // Enable + feed gamepad navigation while the menu is open so it is fully
@@ -1059,8 +1135,8 @@ void NhlEnhancementsDialog::TrackMenuPlace(const ImGuiIO& io, float bar_bottom) 
 }
 
 void NhlEnhancementsDialog::ApplyTheme() {
-  bool dark = theme_ == nhl::kMenuDark;
-  if (theme_ == nhl::kMenuSystem) {
+  bool dark = theme_ == nhl::kMenuDark || PlainMenu();
+  if (!dark && theme_ == nhl::kMenuSystem) {
     // Checked every few seconds: switching Windows' theme shows on the next open.
     if (ImGui::GetTime() - system_checked_ > 5.0) {
       system_dark_ = SystemPrefersDark();
@@ -1217,6 +1293,8 @@ void NhlEnhancementsDialog::AddFonts(ImFontAtlas* atlas) {
   g_front_caption = ResourceFont(atlas, 10218, 22.f);
   g_front_display = ResourceFont(atlas, 10218, 44.f);
   g_front_matchup = ResourceFont(atlas, 10218, 88.f);
+  g_quick_regular = ResourceFont(atlas, 10212, kQuickBakeSize);
+  g_quick_bold = ResourceFont(atlas, 10213, kQuickBakeSize);
   // An exe without them (an older resource file): Segoe UI.
   ImFontConfig config;
   config.OversampleH = 2;
@@ -1228,6 +1306,8 @@ void NhlEnhancementsDialog::AddFonts(ImFontAtlas* atlas) {
   };
   if (!g_menu_font) g_menu_font = system_font("C:\\Windows\\Fonts\\segoeui.ttf", kMenuFontSize);
   if (!g_menu_semibold) g_menu_semibold = system_font("C:\\Windows\\Fonts\\seguisb.ttf", kMenuFontSize);
+  if (!g_quick_regular) g_quick_regular = system_font("C:\\Windows\\Fonts\\segoeui.ttf", kQuickBakeSize);
+  if (!g_quick_bold) g_quick_bold = system_font("C:\\Windows\\Fonts\\seguisb.ttf", kQuickBakeSize);
   if (!g_menu_bold) g_menu_bold = system_font("C:\\Windows\\Fonts\\segoeuib.ttf", kBoldBakeSize);
   if (!g_menu_semibold) g_menu_semibold = g_menu_font;
   if (!g_menu_bold) g_menu_bold = g_menu_semibold;
@@ -1261,9 +1341,18 @@ void NhlEnhancementsDialog::DrawCounterSettings() {
   RowBegin("Background box", "A dark box behind the text.", ToggleWidth());
   if (rinkside::Toggle("##hud_box", &hud_box_)) nhl::SaveHudBox(hud_box_);
   RowEnd();
+  // These show with the FPS.
+  ImGui::BeginDisabled(!show_fps_);
   RowBegin("Frame details", "The slowest frame and the game's own frame rate.", ToggleWidth());
   if (rinkside::Toggle("##hud_details", &hud_details_)) nhl::SaveHudDetails(hud_details_);
   RowEnd();
+  RowBegin("1% low", nullptr, ToggleWidth());
+  if (rinkside::Toggle("##hud_low", &hud_low_)) nhl::SaveHudLow(hud_low_);
+  RowEnd();
+  RowBegin("Frame time graph", nullptr, ToggleWidth());
+  if (rinkside::Toggle("##hud_graph", &hud_graph_)) nhl::SaveHudGraph(hud_graph_);
+  RowEnd();
+  ImGui::EndDisabled();
 }
 
 void NhlEnhancementsDialog::DrawGeneralTab() {
@@ -1479,26 +1568,26 @@ void NhlEnhancementsDialog::DrawGraphicsTab() {
   }
   rinkside::Section("Frame rate");
   {
-    static const int kCaps[] = {0, 60, 120, 144, 165, 240, -1};
-    static const char* const kCapNames[] = {"Game default (30 / 60)", "60 fps", "120 fps",
-                                            "144 fps", "165 fps", "240 fps", "Uncapped"};
-    const auto saved_cap = [] {
-      const int saved = nhl::LoadFpsCap(nhl::kDefaultFpsCap);
-      for (int i = 0; i < int(std::size(kCaps)); ++i) {
-        if (kCaps[i] == saved) return i;
-      }
-      return 0;
-    };
-    static int cap_index = saved_cap();
-    if (reload) cap_index = saved_cap();
+    static int cap = nhl::LoadFpsCap(nhl::kDefaultFpsCap);
+    if (reload) cap = nhl::LoadFpsCap(nhl::kDefaultFpsCap);
     RowBegin("Frame rate",
              "How many pictures per second the game draws. Higher feels smoother but works your PC "
              "harder. Game default is what the console did (30 or 60). With V-Sync on, the display's "
              "refresh rate is the upper limit. "
              "The game speed stays the same either way.",
              combo_w, true);
-    if (rinkside::Combo("##fps", &cap_index, kCapNames, int(std::size(kCapNames)))) {
-      nhl::SaveFpsCap(kCaps[cap_index]);
+    const bool cap_open = ImGui::BeginCombo("##fps", nhl::FpsCapName(cap).c_str(),
+                                            ImGuiComboFlags_NoArrowButton | ImGuiComboFlags_HeightLargest);
+    rinkside::ComboChevron(cap_open);
+    if (cap_open) {
+      for (const int choice : nhl::FpsCapChoices(rex::ui::Presenter::GetDisplayTiming().refresh_hz)) {
+        if (ImGui::Selectable(nhl::FpsCapName(choice).c_str(), choice == cap) && choice != cap) {
+          cap = choice;
+          nhl::SaveFpsCap(cap);
+        }
+        if (choice == cap) ImGui::SetItemDefaultFocus();
+      }
+      ImGui::EndCombo();
     }
     RowEnd();
     bool vsync_on = REXCVAR_GET(vsync);
@@ -1885,6 +1974,7 @@ void NhlEnhancementsDialog::DrawInviteCard(ImGuiIO& io, const std::string& from,
 // shows as a small card that takes no input; only the keyboard answers it (F3
 // accepts, F4 declines; Enter is chat's), or the F1 menu's Friends tab.
 bool NhlEnhancementsDialog::DrawInvitePrompt(ImGuiIO& io, const PadState& pad) {
+  if (PlainMenu()) return DrawPlainInvite(io, pad);
   static bool answered = false;   // waiting for the buttons to be let go
   static uint16_t prev = 0xFFFF;  // a button held when the invite arrives doesn't answer it
   std::string from, what;
@@ -1931,6 +2021,7 @@ bool NhlEnhancementsDialog::DrawInvitePrompt(ImGuiIO& io, const PadState& pad) {
 // B / Esc closes. The game gets no controller input while it shows, nor until the
 // closing button is let go (B would leave the lobby).
 bool NhlEnhancementsDialog::DrawInvitePicker(ImGuiIO& io, const PadState& pad) {
+  if (PlainMenu()) return DrawPlainPicker(io, pad);
   static bool closing = false;    // waiting for the buttons to be let go
   static uint16_t prev = 0xFFFF;  // a button held when it opens does nothing
   static int selected = 0, first = 0;

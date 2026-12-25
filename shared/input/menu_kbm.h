@@ -67,6 +67,8 @@ enum class BootScreen { Loading, Language, Legal, Title, Finished };
 BootScreen Boot();
 enum class MatchPhase { None, Loading, Intro, Scoreboard };
 MatchPhase MatchLoading();
+// A GM Connected league's loading screen is up (a minute at most: its hub opens a file then).
+bool LeagueLoading();
 // The overlay requests live video only while it owns the matchup screen.
 // The renderer acknowledges a frame only when it replaced the movie draw.
 void RequestArena(bool enable);

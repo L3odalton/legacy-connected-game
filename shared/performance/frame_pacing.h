@@ -23,4 +23,8 @@ void BeforeSwap();
 // gameplay and 2 in its menus (read before the cap rewrites it).
 bool InGameplay();
 
+// The frame rate the game aims at now: the cap, or the display's rate where that is the limit
+// (V-Sync, or no cap). 0 when neither is known.
+double TargetFps();
+
 }  // namespace nhl::frame_pacing
