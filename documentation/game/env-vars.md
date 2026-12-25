@@ -120,6 +120,9 @@ set it before launching. Context for the probes is in [probes-and-diagnostics.md
 |---|---|---|
 | `NHL_OFFICIALS_TRACE` | Log crew positions, faceoff assignments, native zone and offside flags, pending penalty, arm weights and replay keys every 10 rendered frames when present. | `shared/renderer/core/officials_vk.inl` |
 | `NHL_FOUR_OFFICIALS` | Local Vulkan presentation, including online games. At launch `0` selects one referee and `1` selects four officials, overriding the officials bit of `NHL_PERF_HIDE` or the saved setting (`four_officials`, off by default). | `shared/performance/perf_mode.cpp` |
+| `NHL_PLAYER_MODELS` | `0` the game's choice, `1` simple player models everywhere, `2` detailed ones everywhere; overrides `player_models` at launch | `shared/performance/player_models.cpp` |
+| `NHL_PLAYER_SSAO`, `NHL_PLAYER_SELF_SHADOWS` | `0` the game's choice (close-ups only), `1` off, `2` on in play too; override `player_ssao` and `player_self_shadows` at launch | `shared/performance/player_models.cpp` |
+| `NHL_PLAYER_MODELS_LOG` | `1`: `[player-models]` lines with the original settings too | `shared/performance/player_models.cpp` |
 | `NHL_VK_BACKEND` | Selects the Vulkan graphics system (`NhlVkGraphicsSystem`); default on; also gates the enhancements overlay | `app.h` |
 | `NHL_VK_BACKEND_OFF` | `1` forces the legacy D3D12 path (GPUs without fragment shader interlock) | `app.h` |
 | `NHL_VK_RT_PATH` | `fbo` (default, host render targets) or `fsi` (EDRAM emulation via fragment shader interlock); `fsi` skips `execute_unclipped_draw_vs_on_cpu` | `app.h` |

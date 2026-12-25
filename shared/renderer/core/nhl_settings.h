@@ -240,6 +240,16 @@ inline void SavePerfHide(uint32_t v) { SaveSetting("perf_hide", std::to_string(v
 inline bool LoadFourOfficials() { return LoadBool("four_officials", false); }
 inline void SaveFourOfficials(bool v) { SaveSetting("four_officials", v ? "1" : "0"); }
 
+// Player models (shared/performance/player_models.h): 0 the game's choice by scene, 1 simple
+// everywhere, 2 detailed everywhere. The ambient occlusion and the self shadows of players:
+// 0 the game's choice (close-ups only), 1 off, 2 on in play too. Live.
+inline int LoadPlayerModels() { return LoadInt("player_models", 0, 0, 2); }
+inline void SavePlayerModels(int v) { SaveSetting("player_models", std::to_string(v)); }
+inline int LoadPlayerSsao() { return LoadInt("player_ssao", 0, 0, 2); }
+inline void SavePlayerSsao(int v) { SaveSetting("player_ssao", std::to_string(v)); }
+inline int LoadPlayerSelfShadows() { return LoadInt("player_self_shadows", 0, 0, 2); }
+inline void SavePlayerSelfShadows(int v) { SaveSetting("player_self_shadows", std::to_string(v)); }
+
 // Shadow softness: extra depth-domain blur passes on guest depth/shadow maps
 // (SDK `shadow_softness` cvar), 0..4. 0 = off. Hot-reloadable; persisted.
 inline int LoadShadowSoftness(int fallback) {

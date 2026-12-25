@@ -55,6 +55,7 @@
 #include "shared/frontend/favorite_schedule.h"
 #include "online/client/profile/name_tags.h"
 #include "shared/performance/perf_mode.h"
+#include "shared/performance/player_models.h"
 #include "online/client/social/voice.h"
 #include "online/client/match/forfeit.h"
 #include "online/client/match/vote_kick.h"
@@ -1708,6 +1709,31 @@ void NhlEnhancementsDialog::DrawGraphicsTab() {
       nhl::SaveShadowFilterLinear(soften);
     }
     RowEnd();
+  }
+  {
+    static const char* const kModels[] = {"Original", "Simple", "Detailed"};
+    static const char* const kPass[] = {"Original", "Off", "On"};
+    static const struct {
+      const char* label;
+      const char* const* choices;
+      nhl::player_models::Item item;
+      void (*save)(int);
+    } kRows[] = {
+        {"Player models", kModels, nhl::player_models::kModels, nhl::SavePlayerModels},
+        {"Player ambient occlusion", kPass, nhl::player_models::kAmbientOcclusion, nhl::SavePlayerSsao},
+        {"Player self shadows", kPass, nhl::player_models::kSelfShadows, nhl::SavePlayerSelfShadows},
+    };
+    for (const auto& row : kRows) {
+      int choice = nhl::player_models::Get(row.item);
+      RowBegin(row.label, nullptr, combo_w);
+      ImGui::PushID(row.label);
+      if (rinkside::Combo("##choice", &choice, row.choices, 3)) {
+        nhl::player_models::Set(row.item, choice);  // live
+        row.save(choice);
+      }
+      ImGui::PopID();
+      RowEnd();
+    }
   }
   rinkside::Section("Performance");
   {
