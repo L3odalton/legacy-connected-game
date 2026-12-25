@@ -64,6 +64,8 @@ void InviteToGame(uint64_t xuid);
 void CloseInvitePicker();
 // Asks the server for the list again, for InvitePickerFriends outside the picker (the F1 menu).
 void RefreshFriends();
+// Tells the game that the system's own menu is over it, as the Xbox did for the Guide: a match pauses.
+void NotifySystemUi(bool open);
 
 // Whether this console is in a game against a friend: the game it joined from an
 // accepted invite, or the one it invited a friend to (an invite marks the game

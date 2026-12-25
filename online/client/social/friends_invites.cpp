@@ -632,6 +632,11 @@ bool MatchActive() { return g_in_game.load(); }
 namespace nhl::online {
 using namespace detail;
 
+void NotifySystemUi(bool open) {
+  Notify(/*XN_SYS_UI=*/0x9, open);
+  REXLOG_INFO("[overlay] system menu {}", open ? "open" : "shut");
+}
+
 
 bool PendingInvite(std::string* from, std::string* what, bool* league) {
   std::lock_guard lock(g_live_mutex);

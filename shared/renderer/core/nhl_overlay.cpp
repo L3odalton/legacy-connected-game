@@ -489,7 +489,7 @@ void NhlEnhancementsDialog::DrawFpsCounter(ImGuiIO& io) {
     built_ping = ping;
     built_flags = flags;
     lines.clear();
-    const ImU32 dim = IM_COL32(205, 212, 222, 200);
+    const ImU32 dim = IM_COL32(222, 227, 234, 255);
     if (show_fps_ && presented_fps_ > 0.0) {
       // Green at or above 144, amber from 60, red below.
       const ImU32 color = presented_fps_ >= 143.0  ? IM_COL32(115, 242, 115, 255)
@@ -551,7 +551,10 @@ void NhlEnhancementsDialog::DrawFpsCounter(ImGuiIO& io) {
     // Lines line up on the side of the screen edge they sit against.
     const float w = font->CalcTextSizeA(size, FLT_MAX, 0.0f, l.text.c_str()).x;
     const float x = right ? x0 + pad + width - w : x0 + pad;
-    if (!hud_box_) draw->AddText(font, size, ImVec2(x + k, y + k), IM_COL32(0, 0, 0, 190), l.text.c_str());
+    if (!hud_box_) {  // an outline: a shadow on one side is not enough on the ice
+      for (const auto& [ox, oy] : {std::pair{-1, -1}, {0, -1}, {1, -1}, {-1, 0}, {1, 0}, {-1, 1}, {0, 1}, {1, 1}})
+        draw->AddText(font, size, ImVec2(x + k * float(ox), y + k * float(oy)), IM_COL32(0, 0, 0, 170), l.text.c_str());
+    }
     draw->AddText(font, size, ImVec2(x, y), l.color, l.text.c_str());
     y += size + gap;
   }
@@ -946,6 +949,12 @@ void NhlEnhancementsDialog::OnDraw(ImGuiIO& io) {
   }
   if (visible_ || was_visible_ || editing) wait_for_release_ = true;
   if (!pad.buttons && std::abs(pad.lx) < 0.35f && std::abs(pad.ly) < 0.35f) wait_for_release_ = false;
+  // A match against the CPU waits meanwhile; one online goes on.
+  static bool told = false;
+  if (visible_ && !was_visible_ && nhl::frame_pacing::InGameplay() && !nhl::online::InOnlineGame())
+    nhl::online::NotifySystemUi(told = true);
+  else if (told && !visible_)
+    nhl::online::NotifySystemUi(told = false);
   const bool capture = visible_ || setup_open_ || prompt || wait_for_release_;
   nhl::g_block_guest_input.store(capture, std::memory_order_relaxed);
   menu_kbm::SetTileNavigation(tile_navigation_ && !capture);
