@@ -61,8 +61,10 @@ MenuImage LoadMenuImage(const std::string &relative, bool playstation) {
           // Draw straight to RGBA. StoreLossless swaps red and blue for the
           // guest texture fetch, which ImGui never performs.
           const auto stem = std::filesystem::path(relative).stem().string();
+          const Image *drawn = Icon(stem, playstation, 0);
+          if (drawn) image = *drawn, visibleW = image.w, visibleH = image.h;
           for (const auto &b : kPsButtons) {
-            if (stem != b.stem) continue;
+            if (drawn || stem != b.stem) continue;
             // Atlas edge padding can be opaque. Restrict Xbox glyphs to
             // the same visible rectangle the original movie samples.
             if (b.w && b.h) {

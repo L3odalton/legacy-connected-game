@@ -16,6 +16,7 @@ param(
     [Parameter(Mandatory = $true)][string]$Dir,
     [string]$Exe = "out\build\win-amd64-vk-ffx\nhllegacy.exe",
     [string]$Lock = (& "$PSScriptRoot\rig\default_lock.ps1"),
+    [int]$Height = 720,
     [int]$TimeoutSec = 200
 )
 $ErrorActionPreference = "Stop"
@@ -84,8 +85,9 @@ try {
             catch { if ((Get-Date) -gt $end) { throw "lock $Lock held for 30 min" }; Start-Sleep -Seconds 15 }
         }
     }
-    Set-Content $ini -Encoding ascii -Value (@($iniBackup | Where-Object { $_ -and $_ -notmatch '^(display_mode|fullscreen|window_width|window_height|button_icons)=' }) +
-        @("display_mode=0", "fullscreen=0", "window_width=1280", "window_height=720"))
+    Set-Content $ini -Encoding ascii -Value (@($iniBackup | Where-Object { $_ -and $_ -notmatch '^(display_mode|fullscreen|window_width|window_height|render_1080p|supersampling|button_icons)=' }) +
+        @("display_mode=0", "fullscreen=0", "window_width=$([int]($Height * 16 / 9))", "window_height=$Height",
+          "render_1080p=$([int]($Height -eq 1080))", "supersampling=$([Math]::Max(1, [Math]::Floor($Height / 720)))"))
     Set-Content $pads[0] ""; Set-Content $pads[1] "kind playstation"
     $game = Start-Process -FilePath $exePath -WorkingDirectory $Dir -PassThru -ArgumentList @(
         "--game_data_root", "`"$GameRoot`"", "--user_data_root", "`"$user`"", "--cache_root", "`"$cache`"", "--log_file", "`"$log`"")

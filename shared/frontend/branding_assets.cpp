@@ -1263,6 +1263,29 @@ std::shared_ptr<const std::vector<uint8_t>> PatchArenaTextures(const std::vector
 }
 #ifndef NHL_OFFLINE_ONLY
 #include "shared/input/ps_button_art.inc"
+namespace {
+#include "shared/input/button_icons.inc"
+
+// Our own drawing of a button's picture (tools/content/button_icons.py), kIconScale times larger
+// than the game's; nullptr for one that has none.
+const Image *Icon(std::string_view stem, bool sony, unsigned texture) {
+  static const std::vector<Image> icons = [] {
+    const HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    if (FAILED(com) && com != RPC_E_CHANGED_MODE) throw std::runtime_error("COM unavailable");
+    Image all = Art(10245).Draw(kIconsWide, kIconsHigh, false);
+    std::vector<Image> out;
+    for (const auto &at : kIconPlaces) {
+      Image &one = out.emplace_back(Image{at.w, at.h, Bytes(size_t(at.w) * at.h * 4)});
+      for (unsigned y = 0; y < at.h; ++y) std::copy_n(all.at(at.x, at.y + y), size_t(at.w) * 4, one.at(0, y));
+    }
+    return out;
+  }();
+  for (size_t i = 0; i < icons.size(); ++i)
+    if (stem == kIconPlaces[i].stem && sony == kIconPlaces[i].sony && texture == kIconPlaces[i].texture)
+      return &icons[i];
+  return nullptr;
+}
+}  // namespace
 
 #include "shared/frontend/menu_images.inc"
 
@@ -1343,6 +1366,31 @@ constexpr PadPicture kPadPictures[] = {
     {"stdcontroller", "26", 64, 46, "19", 71, 47}, {"stdcontroller", "23", 32, 7, "16", 41, 9},
     {"nhlcontrollers", "16", 59, 41, "19", 71, 47}, {"nhlcontrollers", "12", 34, 8, "16", 41, 9},
 };
+
+// Puts `art` in the place of a menu texture that one quad shows whole. The quad's fill is in
+// texels, so scaling it with the texture leaves the picture's place and size on the screen.
+void Sharpen(std::vector<Entry> &entries, Entry &texture, const Image &art) {
+  const unsigned bitmap = unsigned(std::stoul(texture.name)) - 1;
+  const auto shape = std::find_if(entries.begin(), entries.end(), [&](const Entry &e) {
+    if (e.marker || e.name == texture.name) return false;
+    const Bytes g = Unpack(e.bytes);
+    return g.size() == 288 && Word(g, 0) == 288 && Word(g, 4) == 1 && Word(g, 0x34) == bitmap;
+  });
+  if (shape == entries.end()) throw std::runtime_error("no quad for the icon");
+  Bytes data = Unpack(texture.bytes), geometry = Unpack(shape->bytes);
+  Layout layout = Describe(data);
+  if (layout.w * kIconScale != art.w || layout.h * kIconScale != art.h || layout.max_level || !layout.blocks())
+    throw std::runtime_error("unexpected icon size");
+  for (unsigned i = 0; i < 6; ++i) {
+    const size_t at = 0x40 + 4 * i;
+    Store(geometry, at, std::bit_cast<uint32_t>(std::bit_cast<float>(Word(geometry, at)) * kIconScale));
+  }
+  layout.w = art.w, layout.h = art.h;
+  Store(data, 0x50, (Word(data, 0x50) & ~0x3ffffffu) | (layout.h - 1) << 13 | (layout.w - 1));
+  StoreLossless(data, layout, art);
+  shape->bytes = std::move(geometry);
+  texture.bytes = std::move(data);
+}
 }  // namespace
 
 ControllerArt ControllerButton(const std::vector<uint8_t> &big, std::string_view stem) {
@@ -1351,7 +1399,9 @@ ControllerArt ControllerButton(const std::vector<uint8_t> &big, std::string_view
     if (stem == b.stem) button = &b;
   const bool pad = std::any_of(std::begin(kPadPictures), std::end(kPadPictures),
                                [&](const auto &p) { return stem == p.stem; });
-  if (!button && !pad) return {};
+  const bool drawn = std::any_of(std::begin(kIconPlaces), std::end(kIconPlaces),
+                                 [&](const auto &p) { return stem == p.stem; });
+  if (!button && !pad && !drawn) return {};
   try {
     ControllerArt out;
     for (const bool sony : {false, true}) {
@@ -1374,6 +1424,15 @@ ControllerArt ControllerButton(const std::vector<uint8_t> &big, std::string_view
           }
           StoreLossless(texture, layout, std::move(img));
           entry.bytes = std::move(texture);
+          ++textures;
+        }
+      } else if (drawn) {
+        for (auto &entry : entries) {
+          if (entry.marker || entry.bytes.size() < 2 || entry.bytes[0] != 0x10 || entry.bytes[1] != 0xFB) continue;
+          if (const Bytes t = Unpack(entry.bytes); t.size() < 4 || Word(t, 0) != 0x58505232) continue;
+          const Image *art = Icon(stem, sony, textures);
+          if (!art) throw std::runtime_error("no picture");
+          Sharpen(entries, entry, *art);
           ++textures;
         }
       } else if (button->w && native_menu::Enabled()) {
