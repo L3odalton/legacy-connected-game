@@ -47,10 +47,12 @@ const Setting kXPlayers[] = { { "g25", "Player models", "player_models", { "Orig
 const Setting kXCorner = { "g30", "Position", "hud_corner", { "Top left", "Top right", "Bottom left", "Bottom right" }, { "0", "1", "2", "3" } };
 const Setting kXCrowd = { "g10", "Crowd", "crowd", { "Full", "Empty seats", "Off" }, { "0", "1", "2" } };
 const Setting kXEffect = { "g11", "Scaling filter", "ffx_effect", { "Bilinear", "FSR 1", "CAS" }, { "bilinear", "fsr", "cas" } };
-const std::vector<const char*> kXScales = { "720p", "1080p", "1440p", "2160p" }, kXSizes = { "720p", "1080p", "1440p", "2160p" }, kXAa = { "Off", "SMAA" };
+const std::vector<const char*> kXSizes = { "720p", "1080p", "1440p", "2160p" }, kXAa = { "Off", "SMAA" };
 constexpr const char* kXSize[][2] = { { "1280", "720" }, { "1920", "1080" }, { "2560", "1440" }, { "3840", "2160" } };
-const std::vector<const char*> kXScene = { "100 %", "85 %", "75 %", "67 %", "50 %" };
-constexpr int kXScenes[] = { 100, 85, 75, 67, 50 };
+// What the game draws in. Below 720p only the 3D scene is smaller (scene_resolution, in percent); above, all of it.
+struct Resolution { const char* name; int scene; const char* full; const char* multiple; };
+constexpr Resolution kXResolutions[] = { { "360p", 50, "0", "1" }, { "480p", 67, "0", "1" }, { "540p", 75, "0", "1" }, { "720p", 100, "0", "1" },
+                                         { "1080p", 100, "1", "1" }, { "1440p", 100, "0", "2" }, { "4K", 100, "0", "3" } };
 const std::vector<const char*> kXSharp = { "0%", "10%", "20%", "30%", "40%", "50%", "60%", "70%", "80%", "90%", "100%" };
 const std::vector<const char*> kXMonitors = { "Default", "Monitor 1", "Monitor 2", "Monitor 3", "Monitor 4", "Monitor 5", "Monitor 6", "Monitor 7", "Monitor 8" };
 // The items the menu can leave out: bits of perf_hide (nhl::perf::kHide*).
@@ -317,21 +319,20 @@ void App::draw_graphics(ImVec2 o, ImVec2 size)
                 set_video({ { "monitor", std::to_string(n).c_str() } });
         }
 
-        below("Image quality", 7 + sharpens + (int)std::size(kXPlayers));
         // 1080p has a key of its own, which wins; the others are multiples of 720p.
         const int multiple = atoi(video["supersampling"].c_str());
-        const int scale = yes(video["render_1080p"]) ? 1 : multiple == 2 || multiple == 3 ? multiple : 0;
-        if (const int n = wide("g1", "Internal render resolution", kXScales[scale], kXScales, scale); n >= 0)
-            set_video({ { "render_1080p", n == 1 ? "1" : "0" }, { "supersampling", n == 3 ? "3" : n == 2 ? "2" : "1" } });
-        const int saved = atoi(video["scene_resolution"].c_str());
-        int scene = 0;
-        if (saved >= 50 && saved <= 100) while (saved < kXScenes[scene]) scene++;
-        if (scale == 0) {
-            if (const int n = wide("g22", "3D scene resolution", kXScene[scene], kXScene, scene); n >= 0)
-                set_video({ { "scene_resolution", std::to_string(kXScenes[n]).c_str() } });
-        } else {        // only the 720p render has it
-            const ImVec2 r = next("3D scene resolution"), size_of = measure(kXScene[scene], 14);
-            text(r - ImVec2(size_of.x + 10 * S, size_of.y / 2), kXScene[scene], 14, C.dim);
+        const bool full = yes(video["render_1080p"]), console = !full && multiple != 2 && multiple != 3;
+        const int saved = atoi(video["scene_resolution"].c_str()), scene = console && saved >= 50 && saved <= 100 ? saved : 100;
+        below("Image quality", 5 + console + sharpens + (int)std::size(kXPlayers));
+        std::vector<const char*> resolutions;
+        int resolution = -1;
+        for (const Resolution& r : kXResolutions) {
+            if (full ? r.full[0] == '1' : console ? r.full[0] == '0' && r.multiple[0] == '1' && r.scene == scene : multiple == atoi(r.multiple)) resolution = (int)resolutions.size();
+            resolutions.push_back(r.name);
+        }
+        if (const int n = wide("g1", "Resolution", resolution < 0 ? std::to_string(720 * scene / 100) + "p" : resolutions[resolution], resolutions, resolution); n >= 0) {
+            const Resolution& r = kXResolutions[n];
+            set_video({ { "render_1080p", r.full }, { "supersampling", r.multiple }, { "scene_resolution", std::to_string(r.scene).c_str() } });
         }
         // Both keys at once, written as the game writes them.
         auto set_sharpness = [&](int percent) {
@@ -348,12 +349,7 @@ void App::draw_graphics(ImVec2 o, ImVec2 size)
         choice(kXFilter);
         const int aa = yes(video["scene_aa"]);
         if (const int n = wide("g5", "Anti-aliasing", kXAa[aa], kXAa, aa); n >= 0) set_video({ { "scene_aa", n ? "1" : "0" } });
-        if (scale == 0) on_off("g24", "2x MSAA", "scene_msaa", "1", "0");
-        else {          // only the 720p render can do without it
-            const char* shown = yes(video["scene_msaa"]) ? "On" : "Off";
-            const ImVec2 r = next("2x MSAA"), size_of = measure(shown, 14);
-            text(r - ImVec2(size_of.x + 10 * S, size_of.y / 2), shown, 14, C.dim);
-        }
+        if (console) on_off("g24", "2x MSAA", "scene_msaa", "1", "0");     // above 720p it is always on
         on_off("g7", "Soft shadows", "shadow_filter_linear", "1", "0");
         for (const Setting& s : kXPlayers) choice(s);
         const float left_end = p.y;
