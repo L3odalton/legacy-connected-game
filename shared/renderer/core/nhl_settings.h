@@ -451,7 +451,8 @@ inline void SaveGradeTonemap(double v) { SaveSetting("grade_tonemap", std::to_st
 // Graphics preset: one choice that sets the settings below. Nothing is saved for the
 // preset itself; it shows as whatever the settings are, kPresetCustom for any mix.
 // The crowd, the hidden items, the players, the scene, its anti-aliasing and the texture filtering change live, the rest on restart.
-enum GraphicsPreset { kPresetDefault = 0, kPresetLow = 1, kPresetVeryLow = 2, kPresetCustom = 3 };
+// Best picture first; the overlay lists them in this order.
+enum GraphicsPreset { kPresetHigh = 0, kPresetDefault, kPresetLow, kPresetVeryLow, kPresetCustom };
 struct GraphicsPresetValues {
   int render_resolution;  // LoadRenderResolutionIndex
   const char* ffx_effect;
@@ -476,6 +477,8 @@ struct GraphicsPresetValues {
   }
 };
 inline constexpr GraphicsPresetValues kGraphicsPresets[] = {
+    // High: Default drawn at 1440p. scene_resolution and scene_msaa act only at 720p.
+    {2, "bilinear", true, 0, 5, 0, 0, kDefaultFpsCap, 100, true, 0, 0, 0},
     {0, "bilinear", true, 0, 5, 0, 0, kDefaultFpsCap, 100, true, 0, 0, 0},
     // Low gives up only what measurably buys frame rate on an integrated GPU: the scene has
     // one sample instead of two, and SMAA smooths it as in Default; close-ups go without the
@@ -487,6 +490,7 @@ inline constexpr GraphicsPresetValues kGraphicsPresets[] = {
     // generic faces. The overlay asks before it sets this one.
     {0, "bilinear", true, 0, 5, 0, 70, kDefaultFpsCap, 75, false, 1, 1, 1},
 };
+static_assert(sizeof(kGraphicsPresets) / sizeof(kGraphicsPresets[0]) == kPresetCustom);
 inline GraphicsPreset LoadGraphicsPreset() {
   const SettingsBatch batch;
   const std::string effect = LoadFfxEffect("bilinear");
