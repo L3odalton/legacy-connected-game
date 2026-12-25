@@ -86,6 +86,24 @@ std::string Lower(std::string s) {
 }
 
 // What the _mods overlay did while the tree was built (logged once).
+// An overlay's folder for a path of the game (backslashes, any letter case).
+std::filesystem::path OverlayFolder(const std::filesystem::path& root, std::string game_path) {
+#ifdef _WIN32
+  return root / std::filesystem::path(game_path).make_preferred();
+#else
+  std::replace(game_path.begin(), game_path.end(), '\\', '/');
+  std::filesystem::path dir = root;
+  std::error_code ec;
+  for (const auto& part : std::filesystem::path(game_path)) {
+    std::filesystem::path next = dir / part;
+    if (!std::filesystem::exists(next, ec))
+      for (const auto& e : std::filesystem::directory_iterator(dir, ec))
+        if (Lower(e.path().filename().string()) == Lower(part.string())) next = e.path();
+    dir = std::move(next);
+  }
+  return dir;
+#endif
+}
 size_t g_mods_replaced = 0, g_mods_added = 0;
 
 bool StartsWithCi(std::string_view s, std::string_view prefix) {
@@ -214,7 +232,7 @@ class LooseTreeEntry final : public fs::Entry {
     std::vector<std::optional<std::unordered_map<std::string, std::filesystem::directory_entry>>>
         overlays(roots.size());
     for (size_t i = 0; i < roots.size(); ++i) {
-      const auto dir = roots[i] / std::filesystem::path(path()).make_preferred();
+      const auto dir = OverlayFolder(roots[i], path());
       if (dir == host_) continue;
       auto& files = overlays[i].emplace();
       std::error_code lec;
@@ -269,7 +287,7 @@ class LooseTreeEntry final : public fs::Entry {
     }
     // Files and folders only an overlay has (a new player's photo): added to the tree.
     for (const auto& root : static_cast<LooseTreeDevice*>(device_)->overlay_roots()) {
-      const auto mods_dir = root / std::filesystem::path(path()).make_preferred();
+      const auto mods_dir = OverlayFolder(root, path());
       if (mods_dir != host_) AddOverlayOnly(mods_dir, names);
     }
   }
