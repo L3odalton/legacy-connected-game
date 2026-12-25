@@ -124,24 +124,45 @@ struct Pace {
 // The display paces the game now (read by the swap queue hook below).
 std::atomic<bool> g_display_is_clock{false};
 
-// Waits until `until`: sleeps on a high-resolution timer while more than
-// kLimitSpin is left (Windows 10 1803+; wine/Proton have it too, else Sleep(1)),
-// then spins, so the flip lands within tens of microseconds of its slot.
-constexpr auto kLimitSpin = std::chrono::microseconds(1500);
+// Waits until `until`: sleeps on a high-resolution timer (Windows 10 1803+; wine/Proton
+// have it too, else Sleep(1)) until shortly before, then spins, so the flip lands within
+// tens of microseconds of its slot. How long before is how late this PC's timer wakes:
+// the latest wake-up of the last second or so and a little more. A fixed 1.5 ms spun
+// away 9 % of a core at 60 fps. NHL_LIMIT_SPIN_US=<n> fixes it (1500 = as before).
+constexpr auto kLimitSpin = std::chrono::microseconds(1500);  // the most, and the first
+constexpr auto kLimitSpinMin = std::chrono::microseconds(100);
+
+std::chrono::nanoseconds FixedLimitSpin() {
+  static const auto fixed = [] {
+    const char* e = std::getenv("NHL_LIMIT_SPIN_US");
+    return std::chrono::nanoseconds(e && *e ? std::strtoll(e, nullptr, 10) * 1000 : -1);
+  }();
+  return fixed;
+}
+
 void WaitUntil(std::chrono::steady_clock::time_point until) {
   thread_local HANDLE timer = CreateWaitableTimerExW(
       nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+  const std::chrono::nanoseconds fixed = FixedLimitSpin();
+  thread_local std::chrono::nanoseconds spin =
+      fixed.count() >= 0 ? fixed : std::chrono::nanoseconds(kLimitSpin);
   for (;;) {
     const auto left = until - std::chrono::steady_clock::now();
     if (left <= std::chrono::nanoseconds::zero()) return;
-    if (left > kLimitSpin) {
-      const auto sleep = left - kLimitSpin;
+    if (left > spin) {
+      const auto sleep = left - spin;
       LARGE_INTEGER due;
       due.QuadPart = -std::max<LONGLONG>(
           1, std::chrono::duration_cast<std::chrono::nanoseconds>(sleep).count() / 100);
       if (!(timer && SetWaitableTimerEx(timer, &due, 0, nullptr, nullptr, nullptr, 0) &&
             WaitForSingleObject(timer, INFINITE) == WAIT_OBJECT_0)) {
         Sleep(1);
+      }
+      if (fixed.count() < 0) {
+        const auto late = std::chrono::steady_clock::now() - (until - spin);
+        spin = std::clamp<std::chrono::nanoseconds>(
+            std::max<std::chrono::nanoseconds>(late + late / 4, spin - spin / 64),
+            kLimitSpinMin, kLimitSpin);
       }
       continue;
     }
