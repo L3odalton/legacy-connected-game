@@ -157,11 +157,13 @@ void Show(bool playstation, const std::string &why) {
               std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
 }
 
-void Follow() {
+std::jthread g_follow;
+
+void Follow(std::stop_token stop) {
   PadChoice choice;
   uint32_t said = 0;
   bool twin = false;
-  for (;; std::this_thread::sleep_for(std::chrono::milliseconds(25))) {
+  for (; !stop.stop_requested(); std::this_thread::sleep_for(std::chrono::milliseconds(25))) {
     const auto pads = Pads();
     const bool automatic = choice.Next(pads, nhl::pad_tuning::IgnoreExtraPads(), rex::input::PadUseNow());
     std::string pad = "no controller";
@@ -253,8 +255,10 @@ void Start() {
   g_playstation.store(Setting() == kPlayStation);
   static constexpr const char *kNames[] = {"automatic", "Xbox", "PlayStation"};
   REXLOG_INFO("[ps-buttons] button icons: {}", kNames[Setting()]);
-  std::thread(Follow).detach();
+  g_follow = std::jthread(Follow);
 }
+
+void Stop() { g_follow = {}; }
 
 std::shared_ptr<const std::vector<uint8_t>> Serve(std::string_view path, const std::filesystem::path &host) {
   const bool large = SameCi(path, kLarge);

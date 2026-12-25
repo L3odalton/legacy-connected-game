@@ -1227,6 +1227,7 @@ class NhllegacyApp : public rex::ReXApp {
 
   void OnShutdown() override {
     nhl::user_music::Shutdown();
+    nhl::ps_buttons::Stop();
 #ifdef NHL_PGO_INSTRUMENT
     // Safety net: OnShutdown runs at the START of OnDestroy, before the teardown
     // that hangs — so flush the PGO profile here too (covers an X-close exit).

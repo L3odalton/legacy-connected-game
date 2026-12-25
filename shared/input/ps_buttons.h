@@ -23,8 +23,9 @@ enum Icons { kAutomatic, kXbox, kPlayStation };
 int Setting();
 void SetSetting(int icons);  // saves it
 
-// Follows the pads from now on. Called once the game's input and memory exist.
+// Follows the pads from now on. Called once the game's input and memory exist, Stop before they go.
 void Start();
+void Stop();
 
 // The bytes to serve for the game file at `path` (the loose tree's path, backslashes) whose
 // copy on disk is `host`, or nullptr to serve it as it is.
