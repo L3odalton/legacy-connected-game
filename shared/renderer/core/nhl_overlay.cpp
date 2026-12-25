@@ -1387,7 +1387,8 @@ bool NhlEnhancementsDialog::DrawVeryLowQuestion() {
                                                ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings);
   ImGui::PopStyleVar(2);
   if (!open) return false;
-  ImGui::TextWrapped("Very Low lowers the 3D resolution and edge smoothing, and turns off reflections and particles.");
+  ImGui::TextWrapped("Very Low lowers the 3D resolution and edge smoothing, turns off reflections and particles, and shows "
+                     "simpler players in close-ups.");
   ImGui::Dummy(ImVec2(0, U(8)));
   const bool yes = rinkside::Button("Use Very Low", rinkside::Kind::Solid);
   ImGui::SameLine();
@@ -1468,6 +1469,9 @@ void NhlEnhancementsDialog::DrawGraphicsTab() {
       REXCVAR_SET(skip_unread_resolves, v.scene_resolution < 100);
       REXCVAR_SET(skip_guest_fxaa, !v.scene_aa);
       REXCVAR_SET(scene_msaa, v.scene_msaa);
+      nhl::player_models::Set(nhl::player_models::kModels, v.player_models);
+      nhl::player_models::Set(nhl::player_models::kAmbientOcclusion, v.player_ssao);
+      nhl::player_models::Set(nhl::player_models::kSelfShadows, v.player_self_shadows);
       nhl::perf::SetCrowdMode(v.crowd);
       nhl::perf::SetHidden((nhl::perf::GetHidden() & nhl::perf::kHideExtraOfficials) | v.perf_hide);
       reload = true;

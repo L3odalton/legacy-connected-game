@@ -352,14 +352,19 @@ its 720p size, so packing, eviction, metrics, layout and texture coordinates are
 
 #### 3.2.1 Player models, their ambient occlusion and self shadows (`shared/performance/player_models.{h,cpp}`)
 
-Read from the lifted code; not yet run (2026-12-25).
-
 * The game draws players in play with the `_0` meshes and shader `lod1`, and in replays, goal scenes and cut-ins with the `_2`
   meshes (4 to 5 times the triangles) and `lod0`. Only `lod0` uses the ambient occlusion and the self-shadow maps, and the
   render script draws both only out of play.
 * Models: once per frame `sub_8361FA70` fills a table (renderer + 340) with {mesh LOD, material LOD} for 44 characters.
-  "Simple" turns {2, 3} into {1, 2}, "Detailed" the other way round. Untouched: bench ({1, 1}, {0, 1}), scenes with their
-  own lights ({2, 6}), fights and the create zone. All three meshes of a part are always loaded.
+  "Simple" turns {2, 3} and {2, 6} (scenes with their own lights: the goal celebration) into {1, 2}, "Detailed" {1, 2}
+  into {2, 3}. Untouched: {1, 1} and {0, 1} (30 of the 44 in play, probably the bench), fights and the create zone. All
+  three meshes of a part are always loaded.
+* Depth pre-pass: cut-ins (not play or replays) draw the players' depth first, script variable `enable_z_prepass`. Its shader
+  does not match `lod1`, which tore black holes into the players, so "Simple" skips it (`sub_8273E2B0` executes `if`).
+  Skipping it with the original models gains nothing (31.5 against 32.3 fps on an integrated GPU).
+* What it looks like: "Simple" draws one common head with the player's skin, so close-ups show a different face. Without
+  the two passes only faint contact shadows go (neck, under the helmet). "Detailed" and "On" in play cannot be told from
+  the original even at 2160p, so no preset uses them.
 * Passes: `sub_8273E498` executes the script's `ifnot`. For `is_in_gameplay`, first check of a pair self shadows, second ambient
   occlusion, it is shown the wanted value during that one call. Where self shadows are skipped, every character's shadow map
   index is set to -1, the game's "none", so that `lod0` does not read the maps of the last close-up.
@@ -497,14 +502,18 @@ Presets (`nhl::kGraphicsPresets`, `shared/renderer/core/nhl_settings.h`); the ov
 | `fps_cap` | -1 (uncapped) | -1 (uncapped; the console cap holds goal scenes and replays at 30) | -1 (uncapped) |
 | `scene_resolution` | 100 | 100 | 75 |
 | `scene_msaa` | 1 | 0 | 0 |
+| `player_models` | 0 (original) | 0 (original) | 1 (simple) |
+| `player_ssao`, `player_self_shadows` | 0 (original) | 1 (off) | 1 (off) |
 
 Low contains only what gained more than the measurement's noise of 3 fps on a Radeon with two compute units, and of that only
 what the picture does not suffer much from. Live matches at 1280x720, median fps in play / in goal scenes and replays:
-Default 51 / 33, Low 55 / 35, Very Low 68 / 43. On top of Low: ice reflections off 3 / 1, scene at 75 % 5 / 4. In place of Low's one
+Default 49 / 32, Low 55 / 41, Very Low 67 / 58. Of that in goal scenes: the players' two passes 6 in Low and 8 in Very Low,
+the simple models another 8. On top of Low: ice reflections off 3 / 1, scene at 75 % 5 / 4. In place of Low's one
 sample: SMAA off gains 8 / 4, but every edge is jagged. Measured against Default earlier: camera flashes and 2x texture
 filtering 0 / 0, glass reflections and particles 2 / 1, shadows 1 / 0, scene at 85 % 3 / 1.
 
-Very Low is for when the frame rate matters more than the picture: sticks break up, small text on the jerseys is soft. The
+Very Low is for when the frame rate matters more than the picture: sticks break up, small text on the jerseys is soft, and
+players have another face in close-ups. The
 overlay asks before it sets it (`DrawVeryLowQuestion`), unless the settings already are Very Low.
 
 ## 4. Input gate: `shared/renderer/core/nhl_input_gate.h`

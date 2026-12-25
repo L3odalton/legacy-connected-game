@@ -450,7 +450,7 @@ inline void SaveGradeTonemap(double v) { SaveSetting("grade_tonemap", std::to_st
 
 // Graphics preset: one choice that sets the settings below. Nothing is saved for the
 // preset itself; it shows as whatever the settings are, kPresetCustom for any mix.
-// The crowd, the hidden items, the scene, its anti-aliasing and the texture filtering change live, the rest on restart.
+// The crowd, the hidden items, the players, the scene, its anti-aliasing and the texture filtering change live, the rest on restart.
 enum GraphicsPreset { kPresetDefault = 0, kPresetLow = 1, kPresetVeryLow = 2, kPresetCustom = 3 };
 struct GraphicsPresetValues {
   int render_resolution;  // LoadRenderResolutionIndex
@@ -463,22 +463,29 @@ struct GraphicsPresetValues {
   int fps_cap;
   int scene_resolution;
   bool scene_msaa;
+  int player_models;
+  int player_ssao;
+  int player_self_shadows;
   bool operator==(const GraphicsPresetValues& o) const {
     return render_resolution == o.render_resolution && std::string(ffx_effect) == o.ffx_effect &&
            scene_aa == o.scene_aa && shadow_softness == o.shadow_softness && anisotropic == o.anisotropic &&
            crowd == o.crowd && perf_hide == o.perf_hide && fps_cap == o.fps_cap &&
-           scene_resolution == o.scene_resolution && scene_msaa == o.scene_msaa;
+           scene_resolution == o.scene_resolution && scene_msaa == o.scene_msaa &&
+           player_models == o.player_models && player_ssao == o.player_ssao &&
+           player_self_shadows == o.player_self_shadows;
   }
 };
 inline constexpr GraphicsPresetValues kGraphicsPresets[] = {
-    {0, "bilinear", true, 0, 5, 0, 0, kDefaultFpsCap, 100, true},
+    {0, "bilinear", true, 0, 5, 0, 0, kDefaultFpsCap, 100, true, 0, 0, 0},
     // Low gives up only what measurably buys frame rate on an integrated GPU: the scene has
-    // one sample instead of two, and SMAA smooths it as in Default. The rest gains too
-    // little, or costs too much of the picture (measured: renderer.md 3.5).
-    {0, "bilinear", true, 0, 5, 0, 0, kDefaultFpsCap, 100, false},
-    // Very Low: Low, the 3D scene at 75 %, and no ice reflections, glass reflections or
-    // particles (nhl::perf::kHide*, 2 + 4 + 64). The overlay asks before it sets this one.
-    {0, "bilinear", true, 0, 5, 0, 70, kDefaultFpsCap, 75, false},
+    // one sample instead of two, and SMAA smooths it as in Default; close-ups go without the
+    // players' ambient occlusion and self shadows. The rest gains too little, or costs too
+    // much of the picture (measured: renderer.md 3.2.1, 3.5).
+    {0, "bilinear", true, 0, 5, 0, 0, kDefaultFpsCap, 100, false, 0, 1, 1},
+    // Very Low: Low, the 3D scene at 75 %, no ice reflections, glass reflections or particles
+    // (nhl::perf::kHide*, 2 + 4 + 64), and the simple player models in close-ups, which have
+    // generic faces. The overlay asks before it sets this one.
+    {0, "bilinear", true, 0, 5, 0, 70, kDefaultFpsCap, 75, false, 1, 1, 1},
 };
 inline GraphicsPreset LoadGraphicsPreset() {
   const SettingsBatch batch;
@@ -486,7 +493,8 @@ inline GraphicsPreset LoadGraphicsPreset() {
   const GraphicsPresetValues now = {LoadRenderResolutionIndex(), effect.c_str(), LoadSceneAa(true),
                                     LoadShadowSoftness(0), LoadAnisotropic(5), LoadCrowdMode(0),
                                     LoadPerfHide(0), LoadFpsCap(kDefaultFpsCap),
-                                    LoadSceneResolution(100), LoadSceneMsaa(true)};
+                                    LoadSceneResolution(100), LoadSceneMsaa(true),
+                                    LoadPlayerModels(), LoadPlayerSsao(), LoadPlayerSelfShadows()};
   for (int i = 0; i < kPresetCustom; ++i) {
     if (now == kGraphicsPresets[i]) return GraphicsPreset(i);
   }
@@ -504,6 +512,9 @@ inline void SaveGraphicsPreset(const GraphicsPresetValues& v) {
   SaveFpsCap(v.fps_cap);
   SaveSceneResolution(v.scene_resolution);
   SaveSceneMsaa(v.scene_msaa);
+  SavePlayerModels(v.player_models);
+  SavePlayerSsao(v.player_ssao);
+  SavePlayerSelfShadows(v.player_self_shadows);
 }
 
 }  // namespace nhl

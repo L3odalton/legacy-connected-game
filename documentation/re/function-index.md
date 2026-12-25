@@ -167,6 +167,7 @@ Companion files: [function-index-subsystems.md](function-index-subsystems.md) (s
 | `82713A70` | An allocation found no room: reports it and stops the game (here the report's stack walk, sub_825FADB8, crashed). | hooked (never runs) | shared/runtime/heap_overflow.cpp | any thread |
 | `82714390` | Guard on the engine's free (sub_82714390, reached from 0x828A3478 and every delete). | hooked | heap_guard.cpp | all guest threads (sim included) |
 | `8272BAD0` | Prod 2026-11-10 (D95, single copy): the same null call in this walk from sub_8272BAD0, a non-null free, so the NULL return alone does not cover it. | named in comments only | heap_guard.cpp | all guest threads (sim included) |
+| `8273E2B0` | Render script command `if` (r4 script, r5 command). | hooked | player_models.cpp | render thread |
 | `8273E498` | Render script command `ifnot` (r4 script, r5 command). | hooked | player_models.cpp | render thread |
 | `8276AC70` | ...on bug in the VP6 dequant/inverse transform, reached through a VIRTUAL dispatch from the per-block driver sub_8276AC70: it calls vtable[0] of the singleton at *(0x83B3AA10) (matching the address the code below ... | hooked | shared/media/vp6_hooks.cpp | render/video path |
 | `8276ADB0` | Sweep: the frame driver sub_8277ABB8's direct callees (plus the block driver's sibling sub_8276ADB0). | hooked | shared/media/vp6_hooks.cpp | render/video path |

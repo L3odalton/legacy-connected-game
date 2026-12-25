@@ -210,12 +210,7 @@ REX_HOOK_RAW(sub_8273E2B0) {
     __imp__sub_8273E2B0(ctx, base);
     return;
   }
-  // NHL_PLAYER_DEPTH_FIRST=0: never, for measuring what it costs.
-  static const bool never = [] {
-    const char* v = std::getenv("NHL_PLAYER_DEPTH_FIRST");
-    return v && *v == '0';
-  }();
-  g_frame.prepass = !never && !(g_frame.changed && Get(kModels) == kSimple);
+  g_frame.prepass = !(g_frame.changed && Get(kModels) == kSimple);
   if (g_frame.prepass) {
     __imp__sub_8273E2B0(ctx, base);
     return;
