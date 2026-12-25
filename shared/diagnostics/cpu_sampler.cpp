@@ -4,6 +4,8 @@
 //   NHL_CPU_SAMPLE_SECONDS=<n>        sample for n seconds (default 20)
 //   NHL_CPU_SAMPLE_STACKS=<name;...>  threads (name substrings) to record call
 //                                     stacks for (default "GPU Commands")
+//   NHL_CPU_SAMPLE_LONG=<ms>          keep only the samples of game frames that took at
+//                                     least this long (what a hitch waits for or computes)
 //
 // A background thread wakes about every millisecond, briefly suspends each
 // other thread of the process, reads its instruction pointer (and for the stack
@@ -46,6 +48,7 @@
 #include <rex/logging.h>
 
 #include "shared/diagnostics/dev_watch.h"
+#include "shared/renderer/core/nhl_vk_backend.h"
 
 namespace {
 
@@ -210,9 +213,42 @@ void Run(double delay_s, double seconds) {
   std::vector<DWORD> tids;
   uint64_t ticks = 0;
   std::vector<uint8_t> stack_copy(kStackCopyBytes);  // reused for every sample
+  // NHL_CPU_SAMPLE_LONG: the running frame's samples wait here until its length is known.
+  struct Pending {
+    ThreadSamples* thread;
+    uint64_t rip;
+    int frames;
+    uint64_t stack[kMaxFrames];
+  };
+  const char* long_env = std::getenv("NHL_CPU_SAMPLE_LONG");
+  const double long_ms = long_env && *long_env ? std::atof(long_env) : 0.0;
+  std::vector<Pending> pending;
+  uint64_t pending_ticks = 0, swap = nhl::graphics::VkSwapCount();
+  bool whole_frame = false;  // the first one began before sampling did
+  auto frame_start = std::chrono::steady_clock::now();
+  const auto keep = [](ThreadSamples& t, uint64_t rip, const uint64_t* frames, int nframes) {
+    ++t.samples;
+    ++t.rips[rip];
+    if (nframes) t.stacks.insert(t.stacks.end(), frames, frames + kMaxFrames);
+  };
   const auto end = std::chrono::steady_clock::now() + std::chrono::duration<double>(seconds);
   auto next_list = std::chrono::steady_clock::now();
   while (std::chrono::steady_clock::now() < end) {
+    if (const uint64_t now_swap = nhl::graphics::VkSwapCount(); long_ms > 0.0 && now_swap != swap) {
+      const auto now = std::chrono::steady_clock::now();
+      const double frame_ms = std::chrono::duration<double, std::milli>(now - frame_start).count();
+      // More than one swap since the last look: none of them was long.
+      if (whole_frame && frame_ms >= long_ms && now_swap == swap + 1) {
+        for (const Pending& p : pending) keep(*p.thread, p.rip, p.stack, p.frames);
+        ticks += pending_ticks;
+        REXLOG_INFO("[cpu-sample] kept a frame of {:.1f} ms, {} ticks", frame_ms, pending_ticks);
+      }
+      pending.clear();
+      pending_ticks = 0;
+      swap = now_swap;
+      frame_start = now;
+      whole_frame = true;
+    }
     if (std::chrono::steady_clock::now() >= next_list) {
       tids = ListThreads(self);
       for (DWORD tid : tids) {
@@ -261,11 +297,14 @@ void Run(double delay_s, double seconds) {
       if (copied) {
         nframes = Unwind(it->second, ctx, stack_copy.data(), ctx.Rsp, ctx.Rsp + copied, frames);
       }
-      ++t.samples;
-      ++t.rips[ctx.Rip];
-      if (nframes) t.stacks.insert(t.stacks.end(), frames, frames + kMaxFrames);
+      if (long_ms > 0.0) {
+        Pending& p = pending.emplace_back(Pending{&t, ctx.Rip, nframes, {}});
+        std::copy(std::begin(frames), std::end(frames), p.stack);
+      } else {
+        keep(t, ctx.Rip, frames, nframes);
+      }
     }
-    ++ticks;
+    ++(long_ms > 0.0 ? pending_ticks : ticks);
     Sleep(1);
   }
   timeEndPeriod(1);
@@ -308,6 +347,7 @@ void Run(double delay_s, double seconds) {
     REXLOG_ERROR("[cpu-sample] cannot write cpu_samples.txt");
     return;
   }
+  if (long_ms > 0.0) std::fprintf(f, "# Only game frames of %.0f ms or more.\n", long_ms);
   std::fprintf(f, "# %llu ticks over %.0f s (~%.0f Hz). Per thread: share of ticks spent running\n"
                "# (not in a kernel wait), then the leaf functions it was executing.\n\n",
                (unsigned long long)ticks, seconds, ticks / seconds);
