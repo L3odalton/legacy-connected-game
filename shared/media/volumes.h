@@ -3,10 +3,11 @@
 #include <string>
 
 // The volumes of nhl_enhancements.ini: the seven of the game's own Volume Settings screen, and
-// three the game has none for. The file is the one place they are kept: what the launcher or the
-// F1 menu saves there is written into the game's settings whenever the game applies them, and a
-// change in the game's own screen is saved to the file. A key that is not in the file leaves the
-// game's setting as it is.
+// three the game has none for. The file is the one place they are kept, one set for every profile on
+// the PC: its values are written into the settings of whichever profile is loaded, and a change in
+// the game's own screen or the F1 menu is saved to the file. It is read once, at the first use: the
+// launcher, which is out of the way while the game runs, sets what counts from the next start. A key
+// that is not in the file leaves the game's setting as it is.
 
 namespace nhl::volumes {
 

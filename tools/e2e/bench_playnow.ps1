@@ -74,7 +74,6 @@ param(
     [uint32]$Seed = 1
 )
 if (-not $env:NHL_MUTE) { $env:NHL_MUTE = "1" }   # test copies stay silent (NHL_MUTE=0 to hear them)
-if (-not $env:NHL_NO_DISPLAY_AWAKE) { $env:NHL_NO_DISPLAY_AWAKE = "1" }   # a run must not turn sleeping monitors on
 $ErrorActionPreference = "Stop"
 $repo = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
 $exePath = if ([IO.Path]::IsPathRooted($Exe)) { $Exe } else { Join-Path $repo $Exe }
@@ -184,7 +183,12 @@ $gameArgs = @(
     "--log_file", "`"$log`""
 )
 $gameArgs += @($ExtraArgs -split " " | Where-Object { $_ })
-$p = Start-Process -FilePath $exePath -WorkingDirectory $run -PassThru -ArgumentList $gameArgs
+# A run must not turn sleeping monitors on. For this copy only: a game started by hand from the
+# same window later keeps the screen awake.
+$awake = $env:NHL_NO_DISPLAY_AWAKE
+if (-not $awake) { $env:NHL_NO_DISPLAY_AWAKE = "1" }
+try { $p = Start-Process -FilePath $exePath -WorkingDirectory $run -PassThru -ArgumentList $gameArgs }
+finally { $env:NHL_NO_DISPLAY_AWAKE = $awake }
 Write-Host "[bench] running $Tag (pid $($p.Id))"
 $clock = [Diagnostics.Stopwatch]::StartNew()
 function Seen([string]$text) { [bool](LogMatch $log ([regex]::Escape($text))) }

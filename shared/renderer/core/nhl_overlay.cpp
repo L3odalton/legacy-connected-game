@@ -1720,10 +1720,7 @@ void NhlEnhancementsDialog::DrawGraphicsTab() {
     static const char* const kAa[] = {"Off", "SMAA"};
     static int aa = nhl::LoadSceneAa(/*fallback=*/true) ? 1 : 0;
     if (reload) aa = nhl::LoadSceneAa(/*fallback=*/true) ? 1 : 0;
-    RowBegin("Anti-aliasing",
-             "Smooths jagged, stair-step edges on players, sticks and rink lines. SMAA keeps the "
-             "picture sharper than the game's own filter. HUD and menu text are never filtered.",
-             combo_w);
+    RowBegin("Anti-aliasing", nullptr, combo_w);
     if (rinkside::Combo("##aa", &aa, kAa, IM_ARRAYSIZE(kAa))) {
       REXCVAR_SET(skip_guest_fxaa, aa == 0);
       nhl::SaveSceneAa(aa == 1);

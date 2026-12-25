@@ -10,13 +10,17 @@
 #pragma once
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <mutex>
+#include <random>
 #include <string>
 #include <system_error>
+#include <thread>
 
 #ifndef __APPLE__
 #include <rex/filesystem.h>  // rex::filesystem::GetExecutableFolder
@@ -55,12 +59,30 @@ class SettingsBatch {
   SettingsBatch* outer_;
 };
 
-// Read the whole ini into an ordered key->value map (last value wins on dupes).
-inline std::map<std::string, std::string> LoadSettings() {
-  if (const SettingsBatch* batch = SettingsBatch::Current()) return batch->values;
-  std::map<std::string, std::string> kv;
-  std::ifstream f(SettingsPath());
-  if (!f) return kv;
+// One at a time in this process: the F1 menu saves on the UI thread, the volumes on the game's.
+inline std::mutex& SettingsFileMutex() {
+  static std::mutex mutex;
+  return mutex;
+}
+
+// Tries again for a moment: the launcher, or a virus scanner, holds the file.
+template <typename F>
+bool RetrySettingsFile(F&& once) {
+  for (int left = 10; !once(); std::this_thread::sleep_for(std::chrono::milliseconds(5))) {
+    if (--left == 0) return false;
+  }
+  return true;
+}
+
+// The whole ini as key->value (last value wins on dupes), true without a file. False: it is
+// there and can't be read. The caller holds SettingsFileMutex().
+inline bool ReadSettingsFile(const std::filesystem::path& path, std::map<std::string, std::string>& kv) {
+  kv.clear();
+  std::ifstream f(path);
+  if (!f) {
+    std::error_code ec;
+    return std::filesystem::status(path, ec).type() == std::filesystem::file_type::not_found;
+  }
   std::string line;
   while (std::getline(f, line)) {
     if (!line.empty() && line.back() == '\r') line.pop_back();  // a file saved with Windows line ends
@@ -68,38 +90,51 @@ inline std::map<std::string, std::string> LoadSettings() {
     if (eq == std::string::npos) continue;
     kv[line.substr(0, eq)] = line.substr(eq + 1);
   }
+  return !f.bad();
+}
+
+inline std::map<std::string, std::string> LoadSettings() {
+  if (const SettingsBatch* batch = SettingsBatch::Current()) return batch->values;
+  std::map<std::string, std::string> kv;
+  std::lock_guard lock(SettingsFileMutex());
+  RetrySettingsFile([&] { return ReadSettingsFile(SettingsPath(), kv); });
   return kv;
 }
 
 // Upsert keys, preserving every other key already in the file. Written to a
 // temporary file and renamed over the ini, so a crash never leaves it empty.
-inline void SaveSettings(const std::map<std::string, std::string>& changes) {
+// False: not saved, the file is as it was.
+inline bool SaveSettings(const std::map<std::string, std::string>& changes) {
   const std::filesystem::path path = SettingsPath();
-  std::error_code ec;
-  // A file that is there but can't be opened now (the launcher writing it) would read
-  // as empty and the save would drop every other key: skip this save instead.
-  if (std::filesystem::exists(path, ec) && !std::ifstream(path)) return;
-  auto kv = LoadSettings();
+  std::lock_guard lock(SettingsFileMutex());
+  // A file that can't be read would look empty and the save would drop every other key.
+  std::map<std::string, std::string> kv;
+  if (!RetrySettingsFile([&] { return ReadSettingsFile(path, kv); })) return false;
   // A line break in a value (a player's name in the mute list) would start a new key.
   const auto one_line = [](std::string s) {
     s.erase(std::remove_if(s.begin(), s.end(), [](char c) { return c == '\r' || c == '\n'; }), s.end());
     return s;
   };
   for (const auto& [key, value] : changes) kv[one_line(key)] = one_line(value);
+  // A name of its own for each running copy of the game: they can share the folder.
+  static const std::string suffix = "." + std::to_string(std::random_device{}()) + ".tmp";
   std::filesystem::path tmp = path;
-  tmp += ".tmp";
+  tmp += suffix;
+  std::error_code ec;
   {
     std::ofstream f(tmp, std::ios::trunc);
-    if (!f) return;
+    if (!f) return false;
     for (const auto& [k, v] : kv) f << k << "=" << v << "\n";
     f.close();
     if (!f) {
       std::filesystem::remove(tmp, ec);
-      return;
+      return false;
     }
   }
-  std::filesystem::rename(tmp, path, ec);
-  if (ec) std::filesystem::remove(tmp, ec);
+  // Fails while someone else has the ini open.
+  if (RetrySettingsFile([&] { std::filesystem::rename(tmp, path, ec); return !ec; })) return true;
+  std::filesystem::remove(tmp, ec);
+  return false;
 }
 
 inline void SaveSetting(const std::string& key, const std::string& value) {
