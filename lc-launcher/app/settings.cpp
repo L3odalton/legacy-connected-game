@@ -107,7 +107,7 @@ void App::enter_settings()
 {
     Ini ini;
     ini.load((dir / "nhl_settings.ini").wstring());
-    intro = ini.get("game", "skip_intro", "0") != "1";
+    intro = ini.get("game", "skip_intro", xbox::installed(dir) ? "1" : "0") != "1";    // as start_game
     overtime = ini.get("game", "ot_realtime", "0") == "1";
     european = save_title_id(dir.wstring()) == kTitleIdEu;
     last_server = last_game_server(dir.wstring());
@@ -283,12 +283,12 @@ void App::draw_settings(ImVec2 o, ImVec2 size)
 
     if (xbox_game) {
         read_game_set();
-        // The game keeps its language in a file of its own, and asks at the start while there is none.
+        // The game keeps its language in a file of its own; without one it is English.
         const path file = xbox::user(dir) / "language.txt";
-        int now = -1;
+        int now = 0;
         std::ifstream(file) >> now;
-        if (now < 0 || now >= (int)kLanguages.size()) now = -1;
-        if (const int n = dropdown("language", c.next("Language") - ImVec2(box.x, bh / 2), box, now < 0 ? "Not set" : kLanguages[now], kLanguages, now); n >= 0) {
+        if (now < 0 || now >= (int)kLanguages.size()) now = 0;
+        if (const int n = dropdown("language", c.next("Language") - ImVec2(box.x, bh / 2), box, kLanguages[now], kLanguages, now); n >= 0) {
             std::error_code ec;
             fs::create_directories(file.parent_path(), ec);
             std::ofstream(file, std::ios::trunc) << n << "\n";

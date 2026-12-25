@@ -555,7 +555,7 @@ void App::start_game()
         ini.load((dir / "nhl_settings.ini").wstring());
         // Custom Audio: the playlists are the folders in music\, as loud as the page Sound says.
         s.env.insert(s.env.end(), { { "NHL_MUSIC_DIR", plat::utf8(dir / "music") }, { "NHL_USERMUSIC_GAIN", xbox::music_gain(dir) } });
-        if (ini.get("game", "skip_intro", "0") != "1") s.env.insert(s.env.end(), { { "NHL_LC_INTRO", "1" }, { "NHL_MENU_SPEED", "0" } });
+        if (ini.get("game", "skip_intro", "1") != "1") s.env.insert(s.env.end(), { { "NHL_LC_INTRO", "1" }, { "NHL_MENU_SPEED", "0" } });
         if (online) {
             s.env.insert(s.env.end(), { { "NHL_ONLINE", "1" }, { "NHL_ONLINE_SERVER", kBind }, { "NHL_ONLINE_IP", kBind },
                                         { "NHL_ONLINE_TUNNEL", kXboxTunnel }, { "NHL_PROFILE_NAME", name }, { "NHL_OT_REALTIME", "1" } });
