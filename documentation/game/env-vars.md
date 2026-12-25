@@ -123,6 +123,7 @@ set it before launching. Context for the probes is in [probes-and-diagnostics.md
 | `NHL_PLAYER_MODELS` | `0` the game's choice, `1` simple player models everywhere, `2` detailed ones everywhere; overrides `player_models` at launch | `shared/performance/player_models.cpp` |
 | `NHL_PLAYER_SSAO`, `NHL_PLAYER_SELF_SHADOWS` | `0` the game's choice (close-ups only), `1` off, `2` on in play too; override `player_ssao` and `player_self_shadows` at launch | `shared/performance/player_models.cpp` |
 | `NHL_PLAYER_MODELS_LOG` | `1`: `[player-models]` lines with the original settings too | `shared/performance/player_models.cpp` |
+| `NHL_DB_CHECKSUM` | `0` the game's own checksum code for database files, `2` both, compared, with `[db-checksum]` lines; default our faster one | `shared/performance/db_checksum.cpp` |
 | `NHL_VK_BACKEND` | Selects the Vulkan graphics system (`NhlVkGraphicsSystem`); default on; also gates the enhancements overlay | `app.h` |
 | `NHL_VK_BACKEND_OFF` | `1` forces the legacy D3D12 path (GPUs without fragment shader interlock) | `app.h` |
 | `NHL_VK_RT_PATH` | `fbo` (default, host render targets) or `fsi` (EDRAM emulation via fragment shader interlock); `fsi` skips `execute_unclipped_draw_vs_on_cpu` | `app.h` |

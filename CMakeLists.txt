@@ -42,6 +42,7 @@ set(NHLLEGACY_SOURCES
     shared/app/language.cpp
     shared/performance/perf_mode.cpp
     shared/performance/player_models.cpp
+    shared/performance/db_checksum.cpp
     shared/diagnostics/cp_prof.cpp
     online/client/profile/account.cpp
     online/client/network/http_session.cpp

@@ -184,6 +184,7 @@ Companion files: [function-index-subsystems.md](function-index-subsystems.md) (s
 | `8277CC98` | Plane publish (sub_8277CC98, after the guest copy): overwrite the ring slot's planes with the next host-decoded frame. | hooked | shared/media/vp6_hooks.cpp, vp6_bridge.cpp, vp6_bridge.h | render/video path |
 | `8278AFD8` | Decode one movie picture (r3 decoder, r8 input chunk, r9 movie player; the player's +752 is 3 while it closes). Waits in `sub_827BE518` for a free picture buffer. | hooked | shared/media/movie_shutdown.cpp | movie decode |
 | `827992A8` | A list's last element (list vtable +56): first node at list +4, next at node +4, answers the last node's +12 or 0. A link into unmapped memory ends the walk with 0 and logs the list (0.30.0 offline 32-team league crash, link 01000000, from the container iterator sub_8279ECD8's bctrl 0x8279F0B4, which handles 0). | hooked | offline/franchise/list_guard.cpp | front end |
+| `8279E690` | CRC-32 of a database block (r3 data, r4 length, r5 checksum so far), 0x04C11DB7, highest bit first. | hooked | db_checksum.cpp | any |
 | `827AE8F8` | (owner, data, size): import roster tables | hooked | online/client/match/roster_sync.cpp | net + session setup (UI thread and net pump |
 | `827B5D48` | (database, id) -> roster file | called / referenced in code | shared/rosters/guest_roster.cpp | net + session setup (UI thread and net pump |
 | `827B5DB0` | (database, id) -> roster file | called / referenced in code | shared/rosters/guest_roster.cpp | net + session setup (UI thread and net pump |
