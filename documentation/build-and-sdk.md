@@ -20,7 +20,7 @@ The build has three stages, in this order:
 | Older developer guide (partly stale paths) | `documentation/archive/dev-readme.md` |
 | Fetch, pin and patch the SDK | `tools/build/setup_sdk.ps1` (`$Pin`, `$patches`) |
 | The SDK pin | `bd9b51918faa71f962fa38af6d5f744af9aba2ce` (v0.8.1.31-dev, nightly-20260603), `setup_sdk.ps1` parameter `-Pin` |
-| Add a new SDK change | add `tools/sdk/rexglue-<name>.patch` and append it to `$patches` in `setup_sdk.ps1` (order matters; patches stack on the same files) |
+| Add a new SDK change | make it in `third_party/rexglue-sdk`, then `tools/sdk/lc_series.sh save <NN>` puts it into its topic ("Our own patches" below) |
 | Change the SDK's precompiled Vulkan shaders | only the 1.5x ones live as source: edit `tools/sdk/shaders-1_5x/src`, run `tools/sdk/shaders-1_5x/build.ps1` (needs the Vulkan SDK; writes `generated/`), re-run `setup_sdk.ps1` (step 2b copies them). See renderer.md 3.1 |
 | Shared build environment (paths, vcvars, ccache, mirrors) | `tools/build/_env.bat` |
 | Configure the SDK | `tools/build/_ffx_sdk_configure.bat` |
@@ -345,8 +345,8 @@ weakly-defined generated functions (see [re/hooking-guide.md](re/hooking-guide.m
 
 ## `tools/sdk/` patches
 
-The ReXGlue SDK is pinned at `bd9b5191` and patched by 38 files in `tools/sdk/`. `setup_sdk.ps1` applies
-37 of them in the order below (the title patch first). The patches stack on the same files, so they
+The ReXGlue SDK is pinned at `bd9b5191`. `setup_sdk.ps1` applies 51 patches from `tools/sdk/`, the title patch
+first: 39 of the port (table below), then our 12 (`rexglue-lc-*`, "Our own patches"). They stack on the same files, so they
 are checked against a scratch git index, not one by one against a partly patched tree; only files
 that differ from the patched index are rewritten (a top-up keeps the SDK rebuild incremental), and
 files with edits that are not from the patches abort the run (discard with `git checkout -- <file>`
@@ -402,6 +402,58 @@ variables read inside the SDK.
 `documentation/archive/rexglue-vulkan-nhl-legacy.patch` is the original historical title patch (against the dev's own
 tree); the canonical one for the public pin is `tools/sdk/rexglue-vulkan-nhl-legacy-bd9b519.patch`
 (regenerated with one include-list hunk fixed).
+
+### Our own patches: `rexglue-lc-NN-<topic>`
+
+One patch per topic, applied last and in this order. The header of each says what it does, which files it touches
+and what it depends on.
+
+| NN | Topic | Uses | Can be left out alone |
+|---|---|---|---|
+| 01 | `vp6-movies`: VP6 decoder in libavcodec | - | yes, but the port's movie player needs it |
+| 02 | `unsupported-pc`: message why the game cannot start | - | conflict in `device.h` |
+| 03 | `diagnostics`: complete traces, frame log, GPU time per pass | - | no: 07, 09, 11 |
+| 04 | `present-pacing`: V-Sync, one paint per frame, display timing | - | conflict in `command_processor.h`; the port's pacing needs it |
+| 05 | `pipeline-cache`: driver cache, boot replay, seed | - | no: 10 |
+| 06 | `render-scale`: 3x | - | yes |
+| 07 | `temporal`: temporal pass, and the helpers the scene passes share | 03 | no: 08, 10, 11, 12 |
+| 08 | `fsr4`: FSR 4 for 07 | 07 | remove the `CreateFsr4Backend` call in 07 |
+| 09 | `integrated-gpu`: cheaper passes | 03 | no: 10 |
+| 10 | `reduced-scene`: scene resolution, one sample | 05, 07, 09 | no: 11 |
+| 11 | `scene-aa`: SMAA on the scene, no game FXAA | 03, 07, 10 | yes |
+| 12 | `cpu-time`: less CPU time per draw | 07 | yes |
+
+"Yes" is about the text of the patches; no state but the last has been compiled. 07 without 08 is known not to link.
+
+`tools/sdk/lc_series.sh` (Git Bash) keeps them. It never changes the SDK checkout; `SDK=<dir>` names another one.
+
+- After a change in `third_party/rexglue-sdk`: `lc_series.sh save <NN>`. New files are taken along and named. It refuses
+  when a later topic owns the lines. It must end with `IDENTICAL`.
+- Only a check: `lc_series.sh check`.
+- A new topic, or moving lines between topics: `open <dir>`, work on the commits of branch `lc-series`, `export <dir>`.
+  The last line of a commit message is `Patch: rexglue-lc-NN-<topic>.patch`. New names go into `setup_sdk.ps1`.
+
+The SDK's files have mixed line endings, so git stores these patches byte for byte (`-text` in `.gitattributes`). The
+port's patches are not stored that way: a fresh clone gets the same SDK except for line endings.
+
+### Taking a new upstream SDK version
+
+1. Before anything else: `lc_series.sh open C:\tmp\sdk`. Its base is today's pin with the port's patches.
+2. Set the new `$Pin` in `setup_sdk.ps1` and fetch it: `git -C third_party/rexglue-sdk fetch origin <pin>`. Get the
+   patches before ours to apply to it (take the port author's when he has moved, and drop what upstream now has).
+3. `lc_series.sh base C:\tmp\sdk` applies those to the new pin, or names the first one that does not apply.
+4. In `C:\tmp\sdk`: `git rebase --onto refs/lc/newbase refs/lc/base lc-series`. Conflicts come topic by topic; the header
+   says what the topic wants. A topic upstream has solved itself: `git rebase --skip`, and take its line out of
+   `setup_sdk.ps1`.
+5. `lc_series.sh export C:\tmp\sdk refs/lc/newbase`, then `setup_sdk.ps1`, `lc_series.sh check`, build the SDK, rerun
+   codegen, build the game.
+6. A clean rebase is not a proof: two changes can meet without a text conflict. Look closely at `IssueDraw`,
+   `UpdateBindings`, `WriteRegister` (`vulkan/command_processor.cpp`), `Update`, `Resolve` and the transfers
+   (`render_target_cache.cpp`), `pipeline_cache.cpp`, `texture_cache.cpp`. If upstream adds an input to
+   `SamplerParameters`, it belongs into `settings` in `GetSamplerParameters` (12). If the layout of a pipeline or
+   transfer key changes, raise the storage versions (05).
+7. Equal pictures only prove "off". Every feature has a log line that must be SEEN with it on: `[present-pace]`,
+   `[vk-pipeline] boot replay`, `[scale]`, `[taa] mode`, `[scene-aa] active`, and no `[scene] ... not used`.
 
 ### `tools/build/setup_sdk.ps1` steps
 

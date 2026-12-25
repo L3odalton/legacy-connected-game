@@ -70,7 +70,7 @@ working_tree() {
   g write-tree
 }
 check() {
-  local last want; last=$(series_commits "$(base_commit)" | tail -n 1); want=$(working_tree "$last")
+  local base last want; base=$(base_commit); last=$(series_commits "$base" | tail -n 1); want=$(working_tree "$last")
   echo "working tree $want, all patches $(g rev-parse "$last^{tree}")"
   g diff --quiet "$last" "$want" || { g diff --stat "$last" "$want"; die "DIFFERENT"; }
   echo IDENTICAL
@@ -80,7 +80,7 @@ case ${1:-} in
 check) check ;;
 save)
   topic=${2:?topic number, for example 05}; base=$(base_commit)
-  mapfile -t commits < <(series_commits "$base")
+  series_commits "$base" > "$T/commits"; mapfile -t commits < "$T/commits"
   last=${commits[-1]}; want=$(working_tree "$last")
   [ "$want" != "$(g rev-parse "$last^{tree}")" ] || { echo "nothing to save"; exit; }
   extra=$(commit "$want" -p "$last" -m extra)
