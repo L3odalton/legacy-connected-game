@@ -1,12 +1,13 @@
 // The volumes (see volumes.h).
 //
-// Game side: the profile's settings are bytes, the volumes 19..25 of them (0..10, 7 unless changed).
+// Game side: the profile's settings are bytes, the volumes 19..25 of them (0..10; a new profile has 8, the two
+// music volumes 5).
 // sub_82D8B4F0 reads the seven through their getters and applies them; it runs after a profile was
 // loaded (sub_829F9780), after a change in the settings screen (sub_829FC5E8) and at changes of the
 // game state. It is made to find the file's values: they are written with the game's own setter
 // first, so the settings screen shows them and the profile keeps them.
 //
-// The period horn (sound variable 121) follows none of the seven: it is scaled here.
+// The period horn (sound variable 121) has no setting of its own, only the SFX volume over it: it is scaled here.
 
 #include "shared/media/volumes.h"
 
@@ -34,10 +35,10 @@ struct Entry {
   int setting;  // index in the game's settings, -1: not one of them
 };
 constexpr Entry kEntries[kCount] = {
-    {"volume_commentary", "Commentary", 7, 23},   {"volume_menu_music", "Menu Music", 7, 20},
-    {"volume_arena_music", "Arena Music", 7, 19}, {"volume_sfx", "SFX", 7, 21},
-    {"volume_crowd", "Crowd", 7, 22},             {"volume_announcer", "Arena Announcer", 7, 24},
-    {"volume_goal_horn", "Goal Horn", 7, 25},     {"volume_period_horn", "Period Horn", kMax, -1},
+    {"volume_commentary", "Commentary", 8, 23},   {"volume_menu_music", "Menu Music", 5, 20},
+    {"volume_arena_music", "Arena Music", 5, 19}, {"volume_sfx", "SFX", 8, 21},
+    {"volume_crowd", "Crowd", 8, 22},             {"volume_announcer", "Arena Announcer", 8, 24},
+    {"volume_goal_horn", "Goal Horn", 8, 25},     {"volume_period_horn", "Period Horn", kMax, -1},
     {"volume_goal_songs", "Goal Songs", 7, -1},   {"usermusic_gain", "Custom Music", 7, -1},
 };
 
@@ -96,6 +97,15 @@ void Set(Volume v, int level, bool save) {
   if (save) nhl::SaveSetting(kEntries[v].key, std::to_string(v == kCustomMusic ? SongDb(level) : level));
 }
 
+bool SetByKey(const std::string& key, int level) {
+  for (int v = 0; v < kCount; ++v) {
+    if (key != kEntries[v].key) continue;
+    Set(Volume(v), level, /*save=*/true);
+    return true;
+  }
+  return false;
+}
+
 float GoalSongGain() { return SongGain(Get(kGoalSongs)); }
 float CustomMusicGain() { return SongGain(Get(kCustomMusic)); }
 
@@ -127,7 +137,6 @@ float LoadFloat(uint8_t* base, uint32_t address) {
 }  // namespace
 
 REX_EXTERN(__imp__sub_829FE078);
-REX_EXTERN(__imp__sub_829F9780);
 REX_EXTERN(__imp__sub_82D8B4F0);
 REX_EXTERN(__imp__sub_82D8B290);
 REX_EXTERN(__imp__sub_82D81EB0);
@@ -135,6 +144,22 @@ REX_EXTERN(__imp__sub_82D81440);
 REX_EXTERN(__imp__sub_82D8C9C0);
 
 namespace {
+
+// What the player had changed in the game before the file knew these keys goes to the file, so the
+// launcher shows it. A value nobody changed does not.
+void AdoptSettings(uint8_t* base) {
+  const uint32_t settings = REX_LOAD_U32(kSettingsPointer);
+  if (!settings) return;
+  Load();
+  for (int v = 0; v < kCount; ++v) {
+    if (kEntries[v].setting < 0 || g_level[v] != kUnset) continue;
+    const int value = REX_LOAD_U8(settings + kSettingBytes + kEntries[v].setting);
+    if (value > kMax || value == kEntries[v].fallback) continue;
+    g_level[v] = value;
+    nhl::SaveSetting(kEntries[v].key, std::to_string(value));
+    REXLOG_INFO("[volumes] {} is {} in the profile", kEntries[v].key, value);
+  }
+}
 
 // The file's values into the game's settings: sub_829FE078(settings, index, value, keep).
 void WriteSettings(PPCContext& ctx, uint8_t* base) {
@@ -186,24 +211,11 @@ extern "C" REX_FUNC(sub_829FE078) {
   REXLOG_INFO("[volumes] {} set to {} in the game", kEntries[volume].key, value);
 }
 
-// A profile was loaded; the volumes are applied at the end. What the player had changed in the game
-// before the file knew these keys goes to the file. The game's default does not: this may be the
-// settings without a profile.
-extern "C" REX_FUNC(sub_829F9780) {
-  Load();
-  const uint32_t settings = ctx.r3.u32;
-  for (int v = 0; v < kCount; ++v) {
-    if (kEntries[v].setting < 0 || g_level[v] != kUnset) continue;
-    const int value = REX_LOAD_U8(settings + kSettingBytes + kEntries[v].setting);
-    if (value <= kMax && value != kEntries[v].fallback) Set(Volume(v), value, /*save=*/true);
-  }
-  __imp__sub_829F9780(ctx, base);
-}
-
 // Applies the seven (r3 = the volume object).
 extern "C" REX_FUNC(sub_82D8B4F0) {
   const uint32_t mixer = ctx.r3.u32;
   g_apply = false;
+  AdoptSettings(base);
   WriteSettings(ctx, base);
   const PPCContext entry = ctx;
   __imp__sub_82D8B4F0(ctx, base);

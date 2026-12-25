@@ -26,6 +26,9 @@
 //                       NHL_VK_SS=1: the EDRAM contents cannot be saved at a higher scale.
 //   mark <text>         log "[dev-pad] mark <text>" (for timing a run)
 //   say <text>          post a text-chat line as if typed (online/client/social/chat.h)
+//   volume <key> <0..10>
+//                       set a volume as the F1 menu does: live, and in the settings file
+//                       (keys: shared/media/volumes.cpp)
 //   accept | decline    answer the waiting game invite (the overlay's buttons)
 //   real on | off       merge the real controller in from now on (or stop), as
 //                       NHL_DEV_PAD_REAL=1 does from the start: a rig hands a person the
@@ -38,6 +41,7 @@
 #include "shared/diagnostics/dev_pad.h"
 #include "online/client/social/chat.h"
 #include "shared/diagnostics/menu_probe.h"
+#include "shared/media/volumes.h"
 #include "shared/renderer/core/sync_shaders.h"
 #include "online/client/network/online.h"
 #include "online/client/diagnostics/probe.h"
@@ -392,6 +396,11 @@ void Run(const std::string& line) {
     std::string rest;
     std::getline(in, rest);
     nhl::chat::Post(rest);
+  } else if (cmd == "volume") {
+    std::string key;
+    int level = 0;
+    in >> key >> level;
+    REXLOG_INFO("[dev-pad] volume {} {}{}", key, level, nhl::volumes::SetByKey(key, level) ? "" : ": unknown key");
   } else if (cmd == "real") {
     std::string state;
     in >> state;

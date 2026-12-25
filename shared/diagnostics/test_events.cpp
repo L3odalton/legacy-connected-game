@@ -25,6 +25,7 @@ namespace {
 
 constexpr uint32_t kPuck = 0x83C1D274;     // u32: the puck object
 constexpr uint32_t kObjects = 0x83C1D318;  // u32[40]: players by object index; 18, 38 the starting goalies
+constexpr uint32_t kClubs = 0x83C1D26C;    // u32[2]: home, away; +424 the on-ice list, the goalie first
 constexpr uint32_t kBodyOffset = 0x20;     // object: u32 trajectory body
 // The game state (sub_8335EC80 writes it from the game time): +426 i16 the seconds left in the period.
 constexpr uint32_t kGameState = 0x83C87508;
@@ -105,7 +106,9 @@ void LogPositions(uint8_t* base, uint32_t tick) {
 bool PlaceShot(uint8_t* base, int team, bool reentry = false) {
   const uint32_t puck_body = Body(base, REX_LOAD_U32(kPuck));
   float g[3];
-  if (!puck_body || !Pos(base, REX_LOAD_U32(kObjects + 4 * (team == 0 ? 38 : 18)), g)) return false;
+  // The other team's goalie on the ice: the first of its on-ice list (not always object 18 or 38, who can sit on the bench).
+  const uint32_t club = REX_LOAD_U32(kClubs + 4 * (team == 0 ? 1 : 0));
+  if (!puck_body || !club || !Pos(base, REX_LOAD_U32(club + 424), g)) return false;
   const float sign = g[2] < 0 ? -1.0f : 1.0f;
   const uint32_t pos = puck_body + nhl::trajectory::kPosition, prev = puck_body + 0x40,
                  vel = puck_body + nhl::trajectory::kVelocity;
@@ -133,7 +136,7 @@ namespace {
 void CallMinor(PPCContext& ctx, uint8_t* base, unsigned from) {
   const uint32_t owner = REX_LOAD_U32(REX_LOAD_U32(kPuck) + 180);
   const uint32_t team = owner < 20 ? 1 : 0;
-  const uint32_t club = REX_LOAD_U32(0x83C1D26C + 4 * team);
+  const uint32_t club = REX_LOAD_U32(kClubs + 4 * team);
   if (!club || REX_LOAD_U8(skaters::kPenaltyBox + 2168)) return;
   for (unsigned i = from; i < 7; ++i) {
     const uint32_t player = REX_LOAD_U32(club + 424 + 4 * i);
