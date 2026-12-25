@@ -1,11 +1,14 @@
 """Builds the one file the players of a server get: "NHL Legacy PS3.exe" for those who have the
 PS3 game, "NHL Legacy 360.exe" for those who have the Xbox 360 game. Each holds one build.
 
-    python tools/build_launcher.py [--ps3] [--xbox <folder>] [--server <folder>] [--update <file.pkg>] [--game <folder>] [--out <folder>]
+    python tools/build_launcher.py [--ps3] [--xbox <folder>] [--dev] [--server <folder>] [--update <file.pkg>] [--game <folder>] [--out <folder>]
 
 --ps3     build the PS3 launcher (also what happens when neither --ps3 nor --xbox is given)
 --xbox    build the Xbox 360 launcher; the folder is the one that build was built in and holds
-          nhllegacy.exe, rexruntime.dll and amd_fidelityfx_vk.dll
+          nhllegacy.exe, rexruntime.dll and amd_fidelityfx_vk.dll. For players that is its release
+          build (rinkside: tools/build/_build_vk_opt.bat release, in out/build/win-amd64-vk-opt/release)
+--dev     take a dev build of the Xbox 360 game, for a test server: with it a player can switch on
+          what is only for tests
 --server  the source of Legacy Connected, which the connection helper is built from
 --update  PS3: your copy of the official 1.01 update; without it it is loaded from Sony
 --game    PS3: a game folder whose compiled shaders go into the file, besides the installed game's
@@ -238,6 +241,16 @@ def version():
     return number
 
 
+def check_kind(exe, dev):
+    """Lets only a release build of the Xbox 360 game through, by the text the build has in it."""
+    with open(exe, "rb") as f:
+        found = re.search(rb"NHL_BUILD_KIND=(\w+) ([\w+]+)", f.read())
+    kind, commit = (x.decode() for x in found.groups()) if found else ("dev", "without a mark")
+    say(f"Xbox 360 game: {kind} build {commit}")
+    if kind != "release" and not dev:
+        sys.exit(f"{exe} is not a release build. Players get the one from the folder release; --dev takes this one for a test server.")
+
+
 def main():
     beside = [p for p in (os.path.join(ROOT, "..", "..", "server"), os.path.join(ROOT, "..", "legacy-connected")) if os.path.isdir(p)]
     a = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -246,9 +259,12 @@ def main():
     a.add_argument("--game", action="append", default=[])
     a.add_argument("--ps3", action="store_true")
     a.add_argument("--xbox")
+    a.add_argument("--dev", action="store_true")
     a.add_argument("--out", default=os.path.join(ROOT, "dist"))
     a = a.parse_args()
     ps3 = a.ps3 or not a.xbox
+    if a.xbox:
+        check_kind(os.path.join(a.xbox, "nhllegacy.exe"), a.dev)
     check_tools(a.server)
 
     say("Building the launcher")

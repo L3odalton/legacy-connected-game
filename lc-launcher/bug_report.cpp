@@ -158,6 +158,17 @@ std::string windows_version()
     return name + " (build " + build + ")";
 }
 
+// "release 93be8cdd" of the Xbox 360 build, by the text it has in it (rinkside, shared/app/build_kind.cpp).
+std::string build_kind(const fs::path& p)
+{
+    std::ifstream f(p, std::ios::binary);
+    const std::string all(std::istreambuf_iterator<char>(f), {}), mark = "NHL_BUILD_KIND=";
+    const size_t at = all.find(mark);
+    if (at == std::string::npos) return "dev, without a mark";
+    const size_t from = at + mark.size();
+    return all.substr(from, std::min<size_t>(all.find('\0', from) - from, 40));
+}
+
 std::string exe_info(const fs::path& p)
 {
     std::error_code ec;
@@ -282,7 +293,7 @@ std::string make_bug_report(const std::wstring& install_dir, const std::string& 
         r += "Windows: " + windows_version() + "\n";
         MEMORYSTATUSEX ms = { sizeof ms };
         if (GlobalMemoryStatusEx(&ms)) { snprintf(b, sizeof b, "RAM: %llu MB\n", (unsigned long long)(ms.ullTotalPhys >> 20)); r += b; }
-        if (xbox) r += "Build: Xbox 360\nnhllegacy.exe: " + exe_info(xdir / "nhllegacy.exe") + "\n";
+        if (xbox) r += "Build: Xbox 360\nnhllegacy.exe: " + exe_info(xdir / "nhllegacy.exe") + ", " + build_kind(xdir / "nhllegacy.exe") + "\n";
         else r += "NHLLegacy.exe: " + exe_info(install / "NHLLegacy.exe") + "\n";
         r += "Mods:";
         int nm = 0;
