@@ -200,7 +200,7 @@ void Report(double stalled_s, uint64_t swaps, int number) {
   std::string text;
   char line[512];
   std::snprintf(line, sizeof line,
-                "RinkSide freeze report\nversion: %s\nbuild: %s\nonline: %s\ntime (UTC): %04u-%02u-%02u %02u:%02u:%02u\n"
+                "NHL Legacy freeze report\nversion: %s\nbuild: %s\nonline: %s\ntime (UTC): %04u-%02u-%02u %02u:%02u:%02u\n"
                 "no new game frame for %.1f s (guest swaps stuck at %llu), report %d this session\nthreads: %zu\n",
                 nhl::crash::Version(), nhl::build_kind::Line(), nhl::crash::Online() ? "yes" : "no", t.wYear, t.wMonth, t.wDay, t.wHour,
                 t.wMinute, t.wSecond, stalled_s, (unsigned long long)swaps, number, threads.size());

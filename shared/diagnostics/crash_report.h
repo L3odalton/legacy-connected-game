@@ -14,7 +14,7 @@ void Install(uint8_t* guest_base);
 // where a host code address is ("exe+0x1234 sub_82450000+0x40", "vulkan-1.dll+0x5678").
 void FormatWhere(uintptr_t pc, char* out, size_t size);
 const wchar_t* ReportDir();  // <exe dir>\logs
-const char* Version();       // NHL_RINKSIDE_VERSION, "?" without
+const char* Version();       // NHL_LC_VERSION, "?" without
 bool Online();
 
 }  // namespace nhl::crash

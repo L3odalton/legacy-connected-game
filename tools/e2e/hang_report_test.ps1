@@ -1,6 +1,6 @@
 # Freeze report rig (shared/diagnostics/hang_watchdog.cpp): an offline Play Now game (bench_playnow.ps1 -Classic)
 # whose render thread sleeps 20 s (NHL_HANG_TEST) once play has run -After seconds. Passes when:
-#   - a new logs\crash_<time>_hang.txt (next to the exe) is a "RinkSide freeze report";
+#   - a new logs\crash_<time>_hang.txt (next to the exe) is a "NHL Legacy freeze report";
 #   - one of its thread stacks names sub_83665BC0 (the indicator update the test sleeps in);
 #   - the game log has the "[hang] wrote" line and "[hang] game frames again" once the sleep ends.
 # The report is copied to out\bench\hang-test\ (the repeatable artifact).
@@ -31,7 +31,7 @@ if (-not $new) {
     $report = $new[-1]
     Copy-Item $report.FullName $run
     $text = Get-Content $report.FullName -Raw
-    if ($text -notmatch "^RinkSide freeze report") { $fails += "$($report.Name) is not a freeze report" }
+    if ($text -notmatch "^NHL Legacy freeze report") { $fails += "$($report.Name) is not a freeze report" }
     if ($text -notmatch "sub_83665BC0") { $fails += "no thread stack names sub_83665BC0 (the stalled render thread)" }
     Write-Host "[hang-test] report: $(Join-Path $run $report.Name)"
 }

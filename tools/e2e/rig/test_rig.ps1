@@ -130,7 +130,7 @@ Case "new crash file is reported, old one ignored" {
     try { Until "nothing yet" 2 { $false } } catch { $msg = $_.Exception.Message }
     if ($msg -match "crash") { return "old crash file reported: $msg" }
     Set-Content (Join-Path $crash "crash_20260101-000100.txt") @(
-        "RinkSide crash report", "version: test",
+        "NHL Legacy crash report", "version: test",
         "exception: 0xC0000005 access violation at nhllegacy.exe+0x1234 (near sub_828C20F8+0x1A4?)",
         "  read of 0000000000000004", "stack:", "  #00 nhllegacy.exe+0x1234 sub_828C20F8+0x1A4", "  #01 nhllegacy.exe+0x99 sub_82000000+0x8")
     $msg = ""

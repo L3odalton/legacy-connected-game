@@ -92,8 +92,8 @@ The complete table of every `NHL_*` environment variable the game reads is in [e
 - Handles: `SetUnhandledExceptionFilter(OnUnhandled)` (runs after the runtime's own vectored handlers for
   guest/graphics memory traps) and `std::signal(SIGABRT, OnAbort)` (covers `REX_FATAL`, `std::terminate`, pure virtual).
   The process still dies; the filter only writes.
-- Output: `logs/crash_YYYYMMDD-HHMMSS.txt` (UTC) in `<exe dir>\logs`. Contents: `RinkSide crash report`,
-  `version:` (from `NHL_RINKSIDE_VERSION`, else `?`), `online:` yes/no (`NHL_ONLINE` set), UTC time, thread id and
+- Output: `logs/crash_YYYYMMDD-HHMMSS.txt` (UTC) in `<exe dir>\logs`. Contents: `NHL Legacy crash report`,
+  `version:` (from `NHL_LC_VERSION`, else `?`), `online:` yes/no (`NHL_ONLINE` set and not 0), UTC time, thread id and
   name, exception code and name (`CodeName`), where it happened (`exe+0x...` plus `sub_XXXXXXXX+0xOFFSET` from the
   generated `PPCFuncMappings` table; `(near sub_...?)` when the host function does not start exactly at a guest
   entry), access-violation read/write address and its guest address, host registers, then up to 64 stack frames
@@ -134,7 +134,7 @@ The complete table of every `NHL_*` environment variable the game reads is in [e
   128 KiB of its stack (bounds from its TEB); it is unwound from the copy after it resumes (`RtlVirtualUnwind`
   inside `__try`, stack and frame pointers moved into the copy), so a paused thread holding the heap, loader or log
   lock cannot hang the watchdog. Frames are named by `nhl::crash::FormatWhere` (`exe+0x... sub_XXXXXXXX+0x...`).
-- Output: `logs/crash_<UTC>_hang.txt` ("RinkSide freeze report", version, online, the stall, then the threads) and
+- Output: `logs/crash_<UTC>_hang.txt` ("NHL Legacy freeze report", version, online, the stall, then the threads) and
   `[hang]` warnings in the log (one line per thread, top 6 frames). The `crash_` prefix makes the launcher upload
   it with the end of the session's log; it shows "The game froze - a report was sent to the developers" for `_hang`
   files.

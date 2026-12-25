@@ -314,8 +314,8 @@ void Install(uint8_t* guest_base) {
   if (const char* v = std::getenv("NHL_CRASH_REPORT"); v && *v == '0') return;
   g_guest_base = guest_base;
   g_exe = uintptr_t(GetModuleHandleW(nullptr));
-  if (const char* v = std::getenv("NHL_RINKSIDE_VERSION"); v && *v) std::snprintf(g_version, sizeof g_version, "%s", v);
-  g_online = std::getenv("NHL_ONLINE") != nullptr;
+  if (const char* v = std::getenv("NHL_LC_VERSION"); v && *v) std::snprintf(g_version, sizeof g_version, "%s", v);
+  if (const char* v = std::getenv("NHL_ONLINE")) g_online = *v && *v != '0';
 
   wchar_t exe[MAX_PATH];
   DWORD n = GetModuleFileNameW(nullptr, exe, MAX_PATH);

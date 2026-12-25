@@ -39,7 +39,8 @@ set it before launching. Context for the probes is in [probes-and-diagnostics.md
 | `NHL_MATCH_SERVER` | Match server base URL (launcher passes its configured server); fallback `https://<NHL_ONLINE_SERVER>` for name tags | `online/client/profile/account.cpp`, `online/client/profile/name_tags.cpp`, `online/client/spectating/spectate_remote.cpp` |
 | `NHL_ACCOUNT_TOKEN` | Launcher session token; with `NHL_MATCH_SERVER` makes `account::Available()` true | `online/client/profile/account.cpp`, `online/client/spectating/spectate_remote.cpp` |
 | `NHL_ONLINE_TICKET` | Launcher game ticket; sent in the tunnel HELLO and as header `X-RinkSide-Ticket` | `online/client/network/online.cpp` |
-| `NHL_RINKSIDE_VERSION` | Release version string from the launcher; used by the update check and crash reports (not set = not started by a release launcher) | `online/client/social/chat.cpp`, `shared/diagnostics/crash_report.cpp` |
+| `NHL_RINKSIDE_VERSION` | Release version string; starts the update check against the match server. Our launcher does not set it | `online/client/social/chat.cpp` |
+| `NHL_LC_VERSION` | Version of the installed package from our launcher; written into crash and freeze reports | `shared/diagnostics/crash_report.cpp` |
 | `NHL_RINKSIDE_PLATFORM` | Platform tag sent with the update check | `online/client/social/chat.cpp` |
 | `NHL_UPDATE_POLL_S` | Dev/test rigs: seconds between update asks instead of 60 | `online/client/social/chat.cpp` |
 | `NHL_CHAT` | `0` turns in-game chat off (default on) | `online/client/social/chat.cpp` |

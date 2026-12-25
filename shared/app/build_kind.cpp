@@ -47,6 +47,7 @@ constexpr std::string_view kVariables[] = {
     "NHL_MUSIC_DIR",
     "NHL_USERMUSIC_GAIN",
     "NHL_LC_INTRO",
+    "NHL_LC_VERSION",
     "NHL_MENU_SPEED",
     "NHL_ONLINE",
     "NHL_ONLINE_SERVER",
