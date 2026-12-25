@@ -368,3 +368,33 @@
  };
  
  std::unique_ptr<Event> Event::CreateManualResetEvent(bool initial_state) {
+--- a/src/core/threading_posix.cpp
++++ b/src/core/threading_posix.cpp
+@@ -373,8 +373,9 @@
+       if (timeout == std::chrono::milliseconds::max()) {
+         std::this_thread::sleep_for(std::chrono::milliseconds(1));
+       } else {
+-        auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(end_time - now);
+-        auto sleep_time = std::min(remaining, std::chrono::milliseconds(1));
++        // Not in whole milliseconds: the last one would round to no sleep at all.
++        auto remaining = std::chrono::duration_cast<std::chrono::microseconds>(end_time - now);
++        auto sleep_time = std::min(remaining, std::chrono::microseconds(1000));
+         std::this_thread::sleep_for(sleep_time);
+       }
+     }
+@@ -1368,13 +1369,14 @@
+   current_thread_condition_ = &thread->handle_;
+   {
+     std::unique_lock<std::mutex> lock(thread->handle_.state_mutex_);
++    // With the state, not after it: a Resume in between would find nothing to resume and be lost.
++    if (create_suspended) thread->handle_.suspend_count_ = 1;
+     thread->handle_.state_ = create_suspended ? State::kSuspended : State::kRunning;
+     thread->handle_.state_signal_.notify_all();
+   }
+ 
+   if (create_suspended) {
+     std::unique_lock<std::mutex> lock(thread->handle_.state_mutex_);
+-    thread->handle_.suspend_count_ = 1;
+     thread->handle_.state_signal_.wait(lock,
+                                        [thread] { return thread->handle_.suspend_count_ == 0; });
+   }
