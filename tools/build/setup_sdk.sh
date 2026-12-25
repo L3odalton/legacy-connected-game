@@ -98,6 +98,10 @@ for p in "${patches[@]}"; do
         die "$p does not apply to $pin plus the patches listed before it."
     trees+=("$(git -C "$sdk" write-tree)")
 done
+# What the last run left there is known too: a patch may have changed since.
+last=$sdk/.git/lc-patched-tree
+[[ -f $last ]] && trees+=("$(< "$last")")
+patched=$(git -C "$sdk" write-tree)
 git -C "$sdk" update-index -q --refresh > /dev/null 2>&1 || true
 mapfile -t stale < <(git -C "$sdk" diff-files --name-only --ignore-submodules)
 if [[ ${#stale[@]} -eq 0 ]]; then
@@ -118,6 +122,7 @@ else
     echo "[sdk] ${#patches[@]} patches applied, ${#stale[@]} files written"
 fi
 unset GIT_INDEX_FILE
+echo "$patched" > "$last"
 
 # 2b. Precompiled shaders, untracked in the SDK tree.
 for h in "$repo"/tools/sdk/shaders-1_5x/generated/*.h; do
