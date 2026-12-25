@@ -95,6 +95,7 @@ void set_active_roster(const std::wstring& install_dir, const std::string& mod);
 constexpr const char* kServerRoster = ":server";    // no mod's folder can have that name
 bool has_server_roster(const std::wstring& install_dir);
 int season_year(const std::wstring& mod_dir);       // the "year = 2026" of its USRDIR\season\season.txt, 0: none
+int season_file_year(const std::filesystem::path& season_txt);
 // The game knows the seasons 2021 to 2026 with 32 teams; a later one needs a season.txt.
 constexpr int kFirst32 = 2021, kLast32 = 2026;
 int own_roster_season(const std::wstring& install_dir);     // of the roster the player saved last, else the game's 2015; Xbox 360: 0, not known

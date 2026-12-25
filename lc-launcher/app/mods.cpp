@@ -2,6 +2,8 @@
 // roster or both (../installer.cpp, ../mod_import.cpp); here they are two lists that do not
 // depend on each other: one roster is played, of the mods those that are on, the upper one
 // first. The season belongs to the roster. A row's id is "r/" or "m/" and the folder's name.
+// The Xbox 360 build has the page Mods instead: the first list is the season, with the server's and the
+// original last, and above the player's mods stand the server's ("p/" and the part's name).
 #include <SDL3/SDL.h>
 
 #include <algorithm>
@@ -14,6 +16,7 @@
 #include "look.h"
 #include "pages.h"
 #include "plat.h"
+#include "xbox.h"
 
 using namespace look;
 namespace fs = std::filesystem;
@@ -91,10 +94,13 @@ void App::read_mods()
 {
     mods_read = true;
     const std::wstring at = dir.wstring();
+    if (xbox_build(at)) xbox::settle(dir);
     mods = list_mods(at);
     server_there = has_server_roster(at);
     server_year = server_there && !xbox_build(at) ? season_year((dir / "data" / "season").wstring()) : 0;
     own_year = own_roster_season(at);
+    server_title = xbox_build(at) ? xbox::season_title(dir) : "";
+    server_mods = xbox_build(at) ? xbox::part_mods(dir) : std::vector<xbox::Part>();
     Ini ini;
     ini.load((dir / "nhl_settings.ini").wstring());
     roster = ini.get("launcher", "roster");
@@ -231,6 +237,7 @@ void App::draw_mods(ImVec2 o, ImVec2 size)
     if (ImGui::IsMouseClicked(0) || pressed_way() != ImGuiDir_None) fresh.clear();
     auto line = [&](ImVec2 a) { dl->AddLine(a + ImVec2(pad, 0), a + ImVec2(w - pad, 0), C.line, S); };
     auto two_lines = [&](ImVec2 a, const std::string& name, const std::string& more, float width) {
+        if (more.empty()) { text(a + ImVec2(0, (rh - measure(name, 14).y) / 2), cut(name, 14, width), 14, C.text); return; }
         text(a + ImVec2(0, 6 * S), cut(name, 14, width), 14, C.text);
         text(a + ImVec2(0, 27 * S), cut(more, 12, width), 12, C.dim);
     };
@@ -290,7 +297,8 @@ void App::draw_mods(ImVec2 o, ImVec2 size)
     };
     std::string remove;
 
-    text(at, "Rosters & mods", 26, C.text, Font::Bold);
+    const bool xbox = xbox_build(dir.wstring());
+    text(at, xbox ? "Mods" : "Rosters & mods", 26, C.text, Font::Bold);
     columns_begin();
     const float aw = button_width("Add");
     if (button("add", at + ImVec2(w - aw, 0), ImVec2(aw, bh), "Add", Kind::Primary, free)) choose(Pick::Mod);
@@ -303,13 +311,14 @@ void App::draw_mods(ImVec2 o, ImVec2 size)
     ImGui::BeginDisabled(!free);
 
     // ---- the roster
-    text(p, "Roster", 14, C.text, Font::Bold);
+    text(p, xbox ? "Season" : "Roster", 14, C.text, Font::Bold);
     struct Choice { std::string id, name, more; bool added; };
     std::vector<Choice> all;
-    if (server_there) all.push_back({ kServerRoster, server_year ? "NHL " + season_name(server_year) : "Server roster", "From " + season_from, false });
+    if (server_there && xbox) all.push_back({ kServerRoster, server_title, "", false });
+    else if (server_there) all.push_back({ kServerRoster, server_year ? "NHL " + season_name(server_year) : "Server roster", "From " + season_from, false });
     for (const ModInfo& m : mods) if (m.roster) all.push_back({ m.name, m.name, m.season ? season_name(m.season) : "", true });
     if (own_year) all.push_back({ "", "NHL " + season_name(own_year), own_year == 2015 ? "Original game" : "Saved in the game", false });
-    else all.push_back({ "", "Original game", "", false });      // Xbox 360: its season is not known
+    else all.push_back({ "", "Original", "", false });      // Xbox 360
     ImVec2 a = p + ImVec2(0, 28 * S);
     panel(a, a + ImVec2(w, all.size() * rh));
     std::string take = roster;
@@ -338,10 +347,9 @@ void App::draw_mods(ImVec2 o, ImVec2 size)
     text(p, "Mods", 14, C.text, Font::Bold);
     a = p + ImVec2(0, 28 * S);
     std::vector<int> shown;
-    const bool xbox = xbox_build(dir.wstring());
     for (int i = 0; i < (int)mods.size(); i++) if (is_mod(mods[i], xbox)) shown.push_back(i);
     int from = -1, to = -1;
-    if (shown.empty()) {
+    if (shown.empty() && server_mods.empty()) {
         const ImVec2 b(w, 112 * S);
         ImGui::PushItemFlag(ImGuiItemFlags_NoNav, true);
         ImGui::SetCursorScreenPos(a);
@@ -355,11 +363,19 @@ void App::draw_mods(ImVec2 o, ImVec2 size)
             for (float x : { 0.f, b.x }) dl->AddLine(a + ImVec2(x, y), a + ImVec2(x, std::min(y + dash, b.y - r)), c, S);
         text(a + (b - measure("Drop files here", 14)) / 2, "Drop files here", 14, c);
         a.y += b.y;
-    } else panel(a, a + ImVec2(w, shown.size() * rh));
+    } else panel(a, a + ImVec2(w, (server_mods.size() + shown.size()) * rh));
+    for (size_t k = 0; k < server_mods.size(); k++, a.y += rh) {
+        xbox::Part& m = server_mods[k];
+        const std::string id = "p/" + m.id;
+        if (k) line(a);
+        two_lines(a + ImVec2(pad, 0), m.title, "", w - 2 * pad - 100 * S);
+        if (toggle(id.c_str(), a + ImVec2(pad, 4 * S), ImVec2(w - 2 * pad - 44 * S, rh - 8 * S), &m.on)) xbox::set_part(dir, m.id, m.on);
+        place(id.c_str(), 0);
+    }
     for (size_t k = 0; k < shown.size(); k++, a.y += rh) {
         ModInfo& m = mods[shown[k]];
         const std::string id = "m/" + m.name;
-        if (k) line(a);
+        if (k || !server_mods.empty()) line(a);
         lit(a, id);
         two_lines(a + ImVec2(pad, 0), m.name, files_text(m.game_files), w - 2 * pad - 100 * S);
         if (toggle(id.c_str(), a + ImVec2(pad, 4 * S), ImVec2(w - 2 * pad - 44 * S, rh - 8 * S), &m.enabled)) set_mod_enabled(dir.wstring(), m.name, m.enabled);

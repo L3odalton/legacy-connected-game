@@ -18,6 +18,7 @@
 #include "child.h"
 #include "imgui.h"
 #include "package.h"
+#include "xbox.h"
 
 // The two launchers: each holds one build of the game, and both can be installed side by side.
 inline const char* build_name(bool xbox) { return xbox ? "NHL Legacy 360" : "NHL Legacy PS3"; }
@@ -231,6 +232,8 @@ private:
     std::string doomed, mods_error;                 // doomed: the id of a row, see mods.cpp
     std::vector<std::string> fresh, added;          // the ids of what was just added; added: names, while it works
     bool server_there = false, fewer_teams = false;
+    std::vector<xbox::Part> server_mods;            // the server's mods, of the Xbox 360 build
+    std::string server_title;                       // the server's season, of the Xbox 360 build
     int server_year = 0, own_year = 0;              // own_year: of the player's own roster
     void read_mods();
     int roster_year() const;

@@ -61,3 +61,8 @@ target_link_libraries(eboot PRIVATE launcher_parts)
 add_executable(launcher_test WIN32 main.cpp app.rc)
 target_compile_definitions(launcher_test PRIVATE LAUNCHER_TEST)
 target_link_libraries(launcher_test PRIVATE launcher_parts)
+
+# What is laid over the Xbox 360 build's game. Not part of a normal build: --target test_parts.
+add_executable(test_parts EXCLUDE_FROM_ALL ${UP}/test_parts.cpp)
+target_include_directories(test_parts PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(test_parts PRIVATE launcher_parts)

@@ -404,13 +404,13 @@ void App::take_content(const std::string& line)
     if (content.empty()) content = "season";
 }
 
-// What is loaded, as the page names it: "season 2026-27", "goal horns, scoreboard".
+// What is loaded, as the page names it: "season 2026-27", "goal songs, scorebug".
 std::string App::content_name() const
 {
     std::string out;
     std::istringstream in(content);
     for (std::string p; std::getline(in, p, ',');)
-        out += (out.empty() ? "" : ", ") + (p == "season" ? "season " + season_name(year) : p == "goal_horns" ? "goal horns" : p);
+        out += (out.empty() ? "" : ", ") + (p == "season" ? "season " + season_name(year) : p == "goal_horns" ? "goal songs" : p == "scoreboard" ? "scorebug" : p);
     return out;
 }
 
@@ -420,11 +420,7 @@ void App::look_season()
     if (season.on()) return;
     problem.clear();
     season_reply.clear();
-    // Before there were parts the whole content was one folder; what is in it need not be loaded again.
-    if (std::error_code ec; fs::exists(dir / "xbox" / "season", ec) && !fs::exists(xbox::parts(dir), ec)) {
-        fs::create_directories(xbox::parts(dir), ec);
-        fs::rename(dir / "xbox" / "season", xbox::parts(dir) / "season", ec);
-    }
+    if (xbox::installed(dir)) xbox::settle(dir);
     if (!helper(season, season_args(false), "season.log")) season_done();
 }
 
@@ -452,6 +448,7 @@ void App::season_done()
         season_size = atof(field_of(season_reply, "size").c_str());
         if (season_there) return;
         save("launcher", "season_from", server);
+        if (xbox::installed(dir)) { xbox::settle(dir); xbox::keep_titles(dir); }
         mods_read = false;
         if (start && online) prepare();
         return;
@@ -852,7 +849,7 @@ void App::draw_home(ImVec2 o, ImVec2 size)
     zone(Area::Menu);
     for (const Item& i : kItems) {
         if (hidden(i)) { if (tab == i.tab) tab = Tab::Play; continue; }
-        if (menu_item(i.id, ImVec2(o.x, y), ImVec2(side, 40 * S), i.icon, i.label, tab == i.tab)) {
+        if (menu_item(i.id, ImVec2(o.x, y), ImVec2(side, 40 * S), i.icon, i.tab == Tab::Mods && xbox_game ? "Mods" : i.label, tab == i.tab)) {
             tab = i.tab;
             view = View::Main;
             music_error.clear();
