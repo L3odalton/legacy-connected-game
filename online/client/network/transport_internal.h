@@ -40,6 +40,8 @@ void OnTunnelLive(const char* p, int n);
 void OnSessionRequest(uint8_t* base, uint32_t msg, uint32_t buffer);
 void ResolvePeer(uint32_t ip);
 void ResetPeer(bool end_game);
+// Another console's packets arrived in the last three seconds: the opponent is there.
+bool PeerHeard();
 void FillXnAddr(uint8_t* x);
 bool IsLoopbackOrAny(uint32_t net);
 }  // namespace nhl::online::detail

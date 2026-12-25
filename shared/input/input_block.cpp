@@ -163,11 +163,11 @@ void NoteInviteButton(uint32_t user_index, u32 result, rex::input::X_INPUT_STATE
   if (result != kXErrorSuccess) return;
   const uint16_t buttons = uint16_t(state->gamepad.buttons);
   if (buttons & rex::input::X_INPUT_GAMEPAD_RIGHT_THUMB) nhl::online::NoteInviteButton();
-  const uint16_t stick = uint16_t(nhl::account::Available() ? rex::input::X_INPUT_GAMEPAD_LEFT_THUMB
-                                                            : rex::input::X_INPUT_GAMEPAD_RIGHT_THUMB);
+  const bool left = nhl::account::Available();
+  const uint16_t stick = uint16_t(left ? rex::input::X_INPUT_GAMEPAD_LEFT_THUMB : rex::input::X_INPUT_GAMEPAD_RIGHT_THUMB);
   bool& was_down = t_invite_stick_down[user_index & 3];
   const bool down = (buttons & stick) != 0;
-  if (down && nhl::online::LeftStickInvites()) {
+  if (down && (left ? nhl::online::LeftStickInvites() : nhl::online::RightStickInvites())) {
     if (!was_down) nhl::online::OpenInvites();
     state->gamepad.buttons = uint16_t(buttons & ~stick);
   }

@@ -766,6 +766,8 @@ bool LeftStickInvites() {
 #endif
 }
 
+bool RightStickInvites() { return LeftStickInvites() && !detail::PeerHeard(); }
+
 bool HasInviteSession() {
   if (std::getenv("NHL_ONLINE_FRIENDS")) return true;  // rigs: the picker as in a game's setup
   std::lock_guard lock(g_live_mutex);

@@ -52,6 +52,9 @@ void NoteInviteButton();
 // instead of the game's own friends screen, whose rows draw empty
 // (shared/input/input_block.cpp keeps the press from the game).
 bool LeftStickInvites();
+// The same for the right stick, without a RinkSide account. A game of our server has two
+// places: with the opponent there the stick is the game's ("View Gamer Card").
+bool RightStickInvites();
 void OpenInvites();
 // Whether there is a game session to invite friends to (the list says to create one first).
 bool HasInviteSession();

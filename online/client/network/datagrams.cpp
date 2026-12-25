@@ -84,8 +84,16 @@ std::atomic<uint32_t> g_last_peer{0};
 // game is left (SetInGame) and when this console creates a session to host (OnSessionRequest).
 std::atomic<uint32_t> g_resolved_peer{0};
 
+// When the last datagram of another console arrived (steady_clock, ms), or long ago.
+std::atomic<int64_t> g_peer_heard_ms{INT64_MIN / 2};
+int64_t PeerClockMs() {
+  return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch())
+      .count();
+}
+
 // An arriving datagram's sender (see g_resolved_peer).
 void LearnLastPeer(uint32_t ip) {
+  g_peer_heard_ms.store(PeerClockMs(), std::memory_order_relaxed);
   if (!g_resolved_peer.load()) g_last_peer.store(ip);
 }
 
@@ -142,6 +150,8 @@ void ResolvePeer(uint32_t ip) {
   g_last_peer.store(ip);
   g_resolved_peer.store(ip);
 }
+
+bool PeerHeard() { return PeerClockMs() - g_peer_heard_ms.load(std::memory_order_relaxed) < 3000; }
 
 void ResetPeer(bool end_game) {
   g_resolved_peer.store(0);
