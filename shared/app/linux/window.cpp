@@ -98,6 +98,9 @@ void RequestQuit() {
   g_idle_add(Ask, nullptr);
 }
 
+// SDL would turn SIGTERM and Ctrl+C into a quit event that nobody reads here.
+__attribute__((constructor)) static void KeepSignals() { setenv("SDL_NO_SIGNAL_HANDLERS", "1", 0); }
+
 // The window asks for attention in the task bar until it has the focus.
 void attention::Request(const char* why) {
   static const bool disabled = [] {
