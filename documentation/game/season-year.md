@@ -54,9 +54,10 @@ The draft age tells them apart (`nhl_season_draft_year`), so nothing stored chan
 ## Payroll against the real limits
 
 A club whose check (`sub_82B5F9B0`) finds a problem cannot play a GM Connected game ("Your team has problems with its
-roster"), and each advance lets the CPU redo its roster and lines. With the 2026-27 numbers that was 28 of 32 clubs: 20
-for a player under the $850,000 minimum (contracts of $775,000 from earlier seasons, which stay valid), 7 for a payroll
-under the $76.9M floor, 1 over the cap. In a season with a season file the club check leaves out the minimum and the
+roster"), and each advance lets the CPU redo its roster and lines. With the season file of 2026-27
+(sums of its contracts, not seen in the game) no club is under the $76.9M floor, 7 are over the $104.0M cap and 15 have a
+contract under the $850,000 minimum. The 28 of 32 clubs that failed in the test league of 2026-12-25 came from an older
+roster template (2026-12-11). In a season with a season file the club check leaves out the minimum and the
 floor; the cap still counts. Signing a player still asks for the season's minimum, and the CPU's planning
 (`sub_82B62F70`) still sees the floor. The check starts when a league is loaded, not in the session that made it.
 

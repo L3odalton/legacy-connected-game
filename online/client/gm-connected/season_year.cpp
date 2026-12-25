@@ -139,7 +139,7 @@ extern "C" REX_FUNC(sub_82BBCAE8) {
 // sub_82B5F0E0(r3 = &the salary cap's settings, r4 = a club's money, r5 = the club's players, r6 = &today): what is
 // wrong with it, 0 = nothing: 1 over the cap, 2 under the floor, 4 a player below the lowest salary... A club with a
 // problem cannot play a GM Connected game, and each advance lets the CPU redo its roster and lines. With a season's real
-// numbers that hit 28 of 32 clubs: contracts signed under an earlier season's lowest salary stay valid, and the rosters
+// numbers that hits many clubs: contracts signed under an earlier season's lowest salary stay valid, and the rosters
 // hold less money than the real clubs owe. So the club check (sub_82B5F9B0) leaves these two out in such a season; the
 // CPU's own planning still sees the floor.
 REX_EXTERN(__imp__sub_82B5F0E0);
