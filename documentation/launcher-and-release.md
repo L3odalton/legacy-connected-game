@@ -511,7 +511,7 @@ Behaviours by feature:
   Rosters box has no art switch or "In use" line; runs beside an open RinkSide via its own
   `WEBVIEW2_USER_DATA_FOLDER`). Voice: `voice`, `voice_input_device`.
   Controller: `pad_ls_sens`/`pad_rs_sens` (x100), `pad_ls_antidz`/`pad_rs_antidz`,
-  `pad_ls_outer`/`pad_rs_outer`, `pad_ls_curve`/`pad_rs_curve`, `pad_remap`,
+  `pad_ls_outer`/`pad_rs_outer`, `pad_ls_curve`/`pad_rs_curve`, `pad_ls_deadzone`/`pad_rs_deadzone`, `pad_remap`,
   `pad_rumble`, `pad_mute_p2` (meanings: shared/input/pad_tuning.h). Settings > Controller >
   Advanced controller settings (Open expands the panel in place) saves each change at once
   through `set_controller {values: {key: value, ...}}` (a preset is one save; out-of-range

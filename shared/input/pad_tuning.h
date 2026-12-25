@@ -10,6 +10,8 @@
 //   pad_ls_antidz / pad_rs_antidz  anti-deadzone %, 0..35 (default 0)
 //   pad_ls_outer / pad_rs_outer    outer deadzone %, 70..100 (default 100)
 //   pad_ls_curve / pad_rs_curve    0 linear, 1 snappy, 2 exponential, 3 s-curve (default 0)
+//   pad_ls_deadzone / pad_rs_deadzone  the stick's dead zone %, 0..50, instead of the game's own
+//               (left 24, right 27; empty or missing = the game's)
 //   pad_remap   16 output names for A,B,X,Y,LB,RB,LT,RT,L3,R3,BACK,START,DPAD_UP,
 //               DPAD_DOWN,DPAD_LEFT,DPAD_RIGHT (empty = each input is itself)
 //   pad_rumble  % of the game's vibration passed on, 0..100 (default 100)
