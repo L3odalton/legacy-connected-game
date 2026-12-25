@@ -68,7 +68,8 @@ export NHL_VK_BACKEND=1 NHL_FPS_CAP=$cap NHL_DEV_PAD=$pad
 if [[ -n $audio ]]; then
     export NHL_MUTE=0 SDL_AUDIO_DRIVER=disk SDL_AUDIO_DISK_OUTPUT_FILE=$run/audio.raw
 else
-    export NHL_MUTE=${NHL_MUTE:-1}
+    # Not the computer's sound output, so that a run neither plays there nor depends on it.
+    export NHL_MUTE=1 SDL_AUDIO_DRIVER=disk SDL_AUDIO_DISK_OUTPUT_FILE=/dev/null
 fi
 if [[ -z $menu ]]; then
     export NHL_PROBE=1 NHL_DET_TICKCLOCK=1 NHL_DET_RNGSEED=$seed NHL_DEV_BENCHSEED=$seed NHL_DET_CAMGATE=1
@@ -109,10 +110,12 @@ until_ "title" 120 "" 0 drawn 55
 if [[ -n $menu ]]; then
     # Gamer type, gameplay style, controller settings, favorite team, tutorial. The marks say when
     # the pad is through; the pictures say where it got to.
-    pads "wait 45000" "START" "wait 6000" "shot first_1"
+    # The number of draws does not tell the title from these menus: START until the game has surely loaded.
+    for ((i = 0; i < 20; i++)); do pads "wait 4000" "START"; done
+    pads "wait 8000" "shot first_1"
     for i in 2 3 4 5 6; do pads "wait $((8000 * slow))" "A" "wait 2000" "shot first_$i"; done
     pads "wait 8000" "shot main_menu" "mark menu"
-    until_ "the first-run menus" $((45 + 6 + 5 * 12 + 60)) "" 0 seen "mark menu"
+    until_ "the first-run menus" $((80 + 8 + 5 * 12 + 60)) "" 0 seen "mark menu"
     drawn 85 || echo "[bench] only $(draws) draws a frame: check main_menu.png, the main menu has 85 and more"
 else
     until_ "main menu" 120 START 3 drawn 85
