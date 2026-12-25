@@ -74,7 +74,13 @@ Found by reading the code (2026-12-21; compiled, not yet run in the game):
   is up to 5,136) and `stats/player` (0x82B317D0: 350 to 512 bytes a player; a record is about 360). A reply longer
   than its buffer is an error after three tries. Both are heap blocks for the one request, and the same helper
   (0x82B08B40) takes far larger ones for other lists. `retirement/list` asks for 100 records a page (about 17 KB of
-  30 KB) and `awards/player/list` holds about 550 records (102,400 bytes); both are as they were.
+  30 KB) and `awards/player/list` holds about 550 records (102,400 bytes); both are as they were. Since 2026-12-25 also:
+  `rookies/list` (0x82A32440: 204,800 to 524,288 bytes; a new 32-team league's 1,377 prospects came to 233,227 bytes and
+  the first advance failed with "This EA server is currently not available"), at most 1,500 records (the game copies them
+  into 33,000 bytes at 0x82B60848 without a check; more are left out and logged), `player/draftable/<year>` (0x82B2F0B0:
+  8,000 to 16,384), pages of players (`team/<id>/players`, `fa/list`, `fa/resign/list`: 4,096 to 6,144 bytes a player, a
+  goalie is over 5,000), and the buffers the same records are sent from (`player/<id>/update` 0x82B2C410: 5,120 to
+  16,384; `player/update/<skaters|goalies>` 0x82B2F578: 5,120 to 8,192 a player; a longer record was cut).
 - Stage LINES (#448): the clean-up kept a club's lines only when nothing in its roster changed and the lines state
   (0x82B7D9E8) was 6; else the CPU made new ones, for a GM's club too. A GM's club with no roster problem now keeps
   them in state 5 or 6, the states the check before a game (0x831A3360) accepts: every slot holds a dressed, healthy

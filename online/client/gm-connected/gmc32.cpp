@@ -126,6 +126,13 @@ extern "C" uint32_t nhl_gmc32_room(uint32_t table, uint32_t rows) {
   return g_roster32 && (table == kFutureSchedule || table == kSchedule) ? kRoom32 : rows;
 }
 
+extern "C" void nhl_gmc32_limit_records(uint8_t* base, uint32_t vector, uint32_t size, uint32_t most) {
+  const uint32_t begin = REX_LOAD_U32(vector), end = REX_LOAD_U32(vector + 4), count = (end - begin) / size;
+  if (count <= most) return;
+  REXLOG_WARN("[gmc] a reply of {} records, the game has room for {}: the rest is left out", count, most);
+  REX_STORE_U32(vector + 4, begin + most * size);
+}
+
 // sub_82B1B9D8(r3 = a League): a saved league is loaded. Its teams are rebuilt from its own states (20: how
 // many, 21: the first key) into the team list at +16 (a count, then the keys). The NHL's (first key 0) says
 // how many NHL teams the league was made with: one saved before the 32-team roster has 30, and the 32-team

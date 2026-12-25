@@ -361,7 +361,7 @@ descriptor and also the stored `coll`. Identity fields decide which record an up
 collections with their own identity in `doc_key`: `arenas`(arenaid), `teams`/`strategies`(teamId), `players`
 (bio.playerId), `teamstats`, `playerstats`, `gamestats`, `draftOrder`(year); `schedule` is keyed by gameId.
 `COMPACT` = {`rookies`, `scoutvisit`, `draftPick`, `freeagent`}: zero-valued fields are dropped in lists (the game's
-records start at 0; its reply buffer is 200 KB).
+records start at 0; its reply buffer was 200 KB, now 512 KB, see [gmc-32-teams.md](gmc-32-teams.md), stage `replies`).
 
 `FILTERS` (`filter_keys` in Rust) names the query keys a list is filtered by; **a key it does not name is ignored**, so a
 new one must be added there. Two matter to the advance:

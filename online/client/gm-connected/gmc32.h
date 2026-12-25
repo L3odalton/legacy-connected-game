@@ -43,6 +43,10 @@ extern "C" uint32_t nhl_bagm32_calendar(uint8_t* base, uint32_t games, uint32_t 
 // 32-team roster the calendars get 1,345).
 extern "C" uint32_t nhl_gmc32_room(uint32_t table, uint32_t rows);
 
+// A reply's records (a guest vector: begin, end) before the game copies them into room for `most` records of
+// `size` bytes without looking at their number: the ones past it are left out.
+extern "C" void nhl_gmc32_limit_records(uint8_t* base, uint32_t vector, uint32_t size, uint32_t most);
+
 // A 32-team career's Top Prospects teams (gmc32_sites stage Z): the NHL / AHL group's set-up marks them due, and
 // they are added once the league set-up (sub_82B4A540) has set up every group, the CHL's last: keys 124 / 125
 // (left out, logged, if they would not stay below 126).

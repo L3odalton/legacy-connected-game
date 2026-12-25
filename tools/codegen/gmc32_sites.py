@@ -674,6 +674,23 @@ STAGES["TRACK"] = STAGE_TRACK
 STAGES["replies"] = [
     imm(0x82B2EA80, "li r10,5120", 5120, 16384, "player info: room for a goalie's reply"),
     imm(0x82B319A8, "mulli r11,r31,350", 350, 512, "player stats: room for each player's record"),
+    # The draft prospects are about 170 bytes each and came to 233,189 bytes (1,369 of them) in a new 32-team league on
+    # another server: 204,800 is too little for the 1,500 the game has room for (33,000 bytes at 0x82B60848, 22 each).
+    # Nothing in the game stops at 1,500, so the rest is left out before it is copied there.
+    replace(0x82A324BC, "ori r10,r10,8192", "ctx.r10.u64 = 0x80000;", "draft prospects: room for about 3,000"),
+    before(0x82A324F0, "bl 0x82a31c88", "nhl_gmc32_limit_records(base, ctx.r4.u32, 22, 1500);",
+           "draft prospects: no more than the game's 1,500 records"),
+    # The class to draft from: up to 2,000 ids of five digits and a comma.
+    imm(0x82B2F19C, "li r10,8000", 8000, 16384, "draft class: room for 2,000 ids"),
+    # Pages of players have 4,096 bytes a player, a goalie is over 5,000: a page with many of them did not fit.
+    replace(0x82B2E938, "lwz r10,124(r1)", "ctx.r10.u64 = uint64_t(REX_LOAD_U32(ctx.r1.u32 + 124)) * 3 / 2;",
+            "a team's players: 6,144 bytes a player"),
+    replace(0x82B381E4, "lwz r10,148(r1)", "ctx.r10.u64 = uint64_t(REX_LOAD_U32(ctx.r1.u32 + 148)) * 3 / 2;",
+            "free agents: 6,144 bytes a player"),
+    replace(0x82B36E18, "ori r10,r10,40960", "ctx.r10.u64 = 90 * 6144;", "players to re-sign: 6,144 bytes a player"),
+    # The same records on their way to the service: a goalie over 5,119 bytes was cut and the update lost.
+    imm(0x82B2C490, "li r10,5120", 5120, 16384, "one player's update: room for a goalie"),
+    imm(0x82B2F688, "mulli r27,r11,5120", 5120, 8192, "players' updates: room for goalies"),
 ]
 
 # Dev: GMC32_PROBES=<file of function addresses> logs which of them run (NHL_GMC32_PROBE=1).
