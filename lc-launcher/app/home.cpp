@@ -17,6 +17,14 @@
 #include "pages.h"
 #include "plat.h"
 #include "xbox.h"
+#define STB_IMAGE_IMPLEMENTATION
+#define STB_IMAGE_STATIC
+#define STBI_ONLY_JPEG
+#define STBI_NO_STDIO
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wunused-function"
+#include "../../../ps3recomp/ps3recomp-master/libs/codec/stb_image.h"
+#pragma clang diagnostic pop
 
 using namespace look;
 namespace fs = std::filesystem;
@@ -135,6 +143,37 @@ void App::installed()
     first_run = !server.empty() && online;
 }
 
+// The Xbox 360 disc has the same picture for the console's dashboard, as a JPEG in a package
+// whose files start at whole blocks. Unlike the PS3 disc's it has the game's logo beside the
+// cup: the ice left of it, mirrored, goes over that.
+static SDL_Surface* xbox_photo(const fs::path& package)
+{
+    std::ifstream in(package, std::ios::binary);
+    const std::vector<uint8_t> d((std::istreambuf_iterator<char>(in)), {});
+    constexpr int W = 1920, H = 1080;
+    for (size_t at = 0; at + 0x1000 <= d.size(); at += 0x1000) {
+        int w = 0, h = 0, n = 0;
+        const int left = (int)std::min<size_t>(d.size() - at, 1 << 30);
+        if (d[at] != 0xFF || d[at + 1] != 0xD8 || !stbi_info_from_memory(&d[at], left, &w, &h, &n) || w != W || h != H) continue;
+        uint8_t* p = stbi_load_from_memory(&d[at], left, &w, &h, &n, 4);
+        if (!p) continue;
+        constexpr int x0 = 870, x1 = 1240, y0 = 300, y1 = 790, soft = 24;
+        for (int y = y0; y < y1; y++)
+            for (int x = x0; x < x1; x++) {
+                const int a = std::min({ soft, y - y0, y1 - 1 - y, (x1 - 1 - x) * 2 });
+                uint8_t* to = p + (y * W + x) * 4;
+                const uint8_t* from = p + (y * W + 2 * x0 - 1 - x) * 4;
+                for (int c = 0; c < 3; c++) to[c] = (uint8_t)((from[c] * a + to[c] * (soft - a)) / soft);
+            }
+        SDL_Surface* over = SDL_CreateSurfaceFrom(W, H, SDL_PIXELFORMAT_RGBA32, p, W * 4);
+        SDL_Surface* s = over ? SDL_DuplicateSurface(over) : nullptr;
+        SDL_DestroySurface(over);
+        stbi_image_free(p);
+        return s;
+    }
+    return nullptr;
+}
+
 void App::enter_home()
 {
     plat::first(dir / "Launcher.exe");      // right after setup we are the download, not the installed file
@@ -149,14 +188,14 @@ void App::enter_home()
     std::error_code ec;
     fs::create_directories(dir / "logs", ec);
     go(Page::Home, "play");
-    if (!photo)
-        for (const fs::path& f : { dir / "data" / "update" / "PIC1.PNG", dir / "game" / "PS3_GAME" / "PIC1.PNG" }) {
-            SDL_Surface* s = fs::exists(f, ec) ? SDL_LoadPNG(plat::utf8(f).c_str()) : nullptr;
-            if (!s) continue;
-            photo = SDL_CreateTextureFromSurface(renderer, s);
-            SDL_DestroySurface(s);
-            if (photo) break;
-        }
+    if (!photo) {
+        SDL_Surface* s = nullptr;
+        for (const fs::path& f : { dir / "data" / "update" / "PIC1.PNG", dir / "game" / "PS3_GAME" / "PIC1.PNG" })
+            if (!s && fs::exists(f, ec)) s = SDL_LoadPNG(plat::utf8(f).c_str());
+        if (!s) s = xbox_photo(dir / "xbox" / "game" / "nxeart");
+        if (s) photo = SDL_CreateTextureFromSurface(renderer, s);
+        SDL_DestroySurface(s);
+    }
     look_up();
 }
 
