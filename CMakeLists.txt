@@ -142,7 +142,7 @@ set(NHLLEGACY_SOURCES
 )
 
 if(WIN32)
-    add_executable(nhllegacy WIN32 ${NHLLEGACY_SOURCES} shared/assets/windows/rinkside.rc)
+    add_executable(nhllegacy WIN32 ${NHLLEGACY_SOURCES} shared/assets/windows/nhllegacy.rc)
     # Test copies run unseen with NHL_HEADLESS=1 (cloaked by DWM, no taskbar button, no focus).
     target_sources(nhllegacy PRIVATE shared/diagnostics/headless.cpp)
     target_link_libraries(nhllegacy PRIVATE dwmapi)
