@@ -525,6 +525,8 @@ void App::start_game()
         // Without NHL_MATCH_SERVER the build asks no server of another project for accounts and scores; NHL_SCHEDULE_OFFLINE
         // keeps it from the NHL's schedule service.
         s.env = { { "NHL_SCHEDULE_OFFLINE", "1" }, { "DISABLE_CH_LAYER", "1" } };
+        // For the game's crash and freeze reports. Not NHL_RINKSIDE_VERSION: that starts Rinkside's update check.
+        if (const std::string v = package::installed(dir).version; !v.empty()) s.env.push_back({ "NHL_LC_VERSION", v });
         // The page Settings: the intro as the game comes (the build skips it by itself), and the overtime
         // clock. Online the server decides: overtime in real time for everybody, as in the PS3 build.
         Ini ini;
