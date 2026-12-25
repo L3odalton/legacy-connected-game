@@ -346,7 +346,8 @@ void Run() {
 bool Enabled() {
   static const bool enabled = [] {
     if (const char* v = std::getenv("NHL_DISCORD"); v && *v) return *v != '0';
-    return nhl::LoadDiscordPresence();
+    // Its pictures and join links are RinkSide's: only with their account.
+    return account::Available() && nhl::LoadDiscordPresence();
   }();
   return enabled;
 }
