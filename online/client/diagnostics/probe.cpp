@@ -48,6 +48,7 @@
 #include "generated/default/nhllegacy_init.h"
 #include "online/client/profile/account.h"
 #include "online/client/diagnostics/probe.h"
+#include "shared/gameplay/icon_passing.h"
 #include "online/client/netplay/netplay.h"
 #include "online/client/netplay/sim_pass.h"
 #include "online/client/spectating/midjoin.h"
@@ -298,6 +299,8 @@ void OnPresent() {
 extern "C" REX_FUNC(sub_8360E5B0) {
   if (nhl::netplay::Active() && ctx.lr == 0x8360E928)
     nhl::netplay::ApplySimulationPad(ctx.r31.u32, base + ctx.r4.u32);
+  // The record's pads only (sub_8360E7D8: r31 the place in the lineup, r30 its controller's code).
+  if (ctx.lr == 0x8360E928) nhl::icon_passing::OnPad(base, ctx.r3.u32, ctx.r4.u32, ctx.r31.u32, ctx.r30.u32);
   if (g_on && g_stage.load() == 2) {
     const uint16_t now_pad = REX_LOAD_U16(ctx.r4.u32), old_pad = REX_LOAD_U16(ctx.r3.u32 + 0x14);
     if (now_pad & ~old_pad & 0x0FFF) Advance(2, Now());
@@ -313,7 +316,10 @@ extern "C" REX_FUNC(sub_83371880) {
 
 // Module::Update(module): pre-update, message drain, update, post-update.
 extern "C" REX_FUNC(sub_83438728) {
-  if (REX_LOAD_U32(ctx.r3.u32) == kAiModule0) nhl::det::SimRngBeforeATick();
+  if (REX_LOAD_U32(ctx.r3.u32) == kAiModule0) {
+    nhl::det::SimRngBeforeATick();
+    nhl::icon_passing::BeforeATick();
+  }
   const uint32_t vtable = REX_LOAD_U32(ctx.r3.u32);
   if (vtable == kAiModule0 && (g_on || nhl::netplay::Active()))
     nhl::dev::BenchSeedBeforeATick(base);

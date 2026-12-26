@@ -316,7 +316,7 @@ void LogLineup(uint8_t* base) {
 
 // The scorer's head on screen through the camera the indicators use this frame: works in every
 // shot, celebration cut-ins included, and for players with no indicator (CPUs).
-std::optional<ScreenPoint> ProjectHead(uint8_t* base, uint32_t view, uint32_t player_object) {
+std::optional<ScreenPoint> ProjectHead(uint8_t* base, uint32_t view, uint32_t player_object, bool quiet = false) {
   const auto f = [base](uint32_t at) {
     const uint32_t bits = REX_LOAD_U32(at);
     float v;
@@ -326,7 +326,7 @@ std::optional<ScreenPoint> ProjectHead(uint8_t* base, uint32_t view, uint32_t pl
   const auto guest = [](uint32_t p) { return p >= 0x40000000u && p < 0xC0000000u; };
   // Once per scorer: what the projection read (the goal test's log shows why a card was not placed).
   static uint32_t logged_for = 0;
-  const bool log = player_object && player_object != logged_for;
+  const bool log = !quiet && player_object && player_object != logged_for;
   if (log) logged_for = player_object;
   if (!guest(view) || !guest(player_object)) {
     if (log) REXLOG_INFO("[scorer-banner] head: view {:08X} player {:08X} not guest pointers", view, player_object);
@@ -350,6 +350,14 @@ std::optional<ScreenPoint> ProjectHead(uint8_t* base, uint32_t view, uint32_t pl
   const ScreenPoint s{clip[0] / clip[3], clip[1] / clip[3]};
   if (!(std::abs(s.x) < 4.0f && std::abs(s.y) < 4.0f)) return std::nullopt;
   return s;
+}
+
+std::optional<ScreenPoint> HeadOnScreen(PPCContext& ctx, uint8_t* base, uint32_t view, int player) {
+  const uint32_t players = REX_LOAD_U32(kPlayers);
+  const uint32_t vt = players ? REX_LOAD_U32(players) : 0;
+  const uint32_t fn = vt >= 0x82000000u && vt < 0x84000000u ? REX_LOAD_U32(vt + kBodyOfPlayerSlot) : 0;
+  if (player < 0 || player >= 40 || fn < 0x82000000u || fn >= 0x84000000u) return std::nullopt;
+  return ProjectHead(base, view, GuestCall(ctx, base, fn, players, uint32_t(player)), true);
 }
 
 void NoteIndicators(PPCContext& ctx, uint8_t* base, uint32_t renderer, uint32_t view) {

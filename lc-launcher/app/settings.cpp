@@ -303,11 +303,12 @@ void App::draw_settings(ImVec2 o, ImVec2 size)
     if (put("open", "Folder", plat::utf8(dir), "Open")) plat::open(dir);
     if (put("repair", "Game files", xbox_game ? "Xbox 360 disc" : european ? "European disc, update 1.01" : "US disc, update 1.01", "Repair", !locked() && !getting)) repair();
     if (xbox_game) {
-        c.open(ImVec2(c.p.x, c.p.y + 24 * S), "Controller", 6 * Cards::kRow * S);
+        c.open(ImVec2(c.p.x, c.p.y + 24 * S), "Controller", 7 * Cards::kRow * S);
         game_choice(c, kDeadLeft, column);
         game_choice(c, kDeadRight, column);
         game_choice(c, kVibration, column);
         game_choice(c, kIcons, column);
+        game_switch(c, "gp7", "Icon passing", "icon_passing", false, column);
         game_switch(c, "gp2", "Ignore extra controllers", "pad_mute_p2", false, column);
         game_switch(c, "gp3", "Keyboard and mouse in menus", "menu_kbm", true, column);
     }

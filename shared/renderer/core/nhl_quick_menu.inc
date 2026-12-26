@@ -423,6 +423,7 @@ std::vector<QuickSetting> QuickSettings(int page, const QuickContext& ctx) {
     };
     saved_value("Left stick dead zone", dead_names("Default (24%)"), dead, saved.dead_left, "pad_ls_deadzone", {});
     saved_value("Right stick dead zone", dead_names("Default (27%)"), dead, saved.dead_right, "pad_rs_deadzone", {});
+    toggle("Icon passing", nhl::icon_passing::Enabled(), nhl::icon_passing::SetEnabled);
     choice("Button icons", {"Automatic", "Xbox", "PlayStation"}, ps_buttons::Setting(), ps_buttons::SetSetting);
     toggle("Ignore extra controllers", saved.mute_extra, [](bool v) {
       nhl::SaveSetting("pad_mute_p2", v ? "1" : "0");

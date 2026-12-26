@@ -71,6 +71,9 @@ void LogLineup(uint8_t* base);
 
 // The indicator renderer updated its table (online/client/profile/name_tag_hooks.cpp, after sub_83665BC0).
 void NoteIndicators(PPCContext& ctx, uint8_t* base, uint32_t renderer, uint32_t view);
+// The head of any player on the ice (team * 20 + roster index) through the camera `view` draws; inside the
+// indicator update only.
+std::optional<ScreenPoint> HeadOnScreen(PPCContext& ctx, uint8_t* base, uint32_t view, int player);
 // `player`'s point on screen, when the game placed his indicator in the last quarter second.
 std::optional<ScreenPoint> PlayerScreen(int player);
 
