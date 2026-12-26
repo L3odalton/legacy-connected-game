@@ -16,6 +16,8 @@
 #include "generated/default/nhllegacy_init.h"
 #include "shared/gameplay/icon_passing.h"
 
+REX_EXTERN(__imp__sub_8342E8B0);
+
 namespace nhl::icon_pass_driver {
 namespace {
 using namespace nhl::icon_passing;
@@ -34,7 +36,13 @@ Place At(uint8_t* base, uint32_t object) {
 }  // namespace
 
 bool On() {
-  static const bool on = [] { const char* v = std::getenv("NHL_ICON_PASSING_TEST"); return v && *v == '1'; }();
+  static const bool on = [] { const char* v = std::getenv("NHL_ICON_PASSING_TEST"); return v && (*v == '1' || *v == '2'); }();
+  return on;
+}
+
+// 2: ordinary passes instead: RT + LB, RB + LB and RT, then RB + LB, RT + LB and RB. After a cancel the puck is still his.
+static bool Cancels() {
+  static const bool on = [] { const char* v = std::getenv("NHL_ICON_PASSING_TEST"); return v && *v == '2'; }();
   return on;
 }
 
@@ -86,6 +94,23 @@ void Play(uint8_t* base, uint32_t pad) {
     passing = true, start = now;
     return;
   }
+  if (Cancels()) {
+    const bool cancel = turn % 3 < 2, saucer = turn % 6 == 1 || turn % 6 == 3 || turn % 6 == 5;
+    buttons &= ~(kFaces | kTrigger | kLB | 0x2);
+    if (ms >= 100 && ms < 600) buttons |= saucer ? 0x2 : kTrigger;
+    if (cancel && ms >= 300 && ms < 400) buttons |= kLB;
+    static int begun = -1;
+    if (ms >= 100 && begun != turn) {
+      begun = turn;
+      REXLOG_INFO("[cancel-test] begins");
+    }
+    if (ms >= 950) {
+      REXLOG_INFO("[cancel-test] turn {}: {}{}, puck {}", turn, saucer ? "RB" : "RT", cancel ? " + LB" : "", g_puck.load() ? "kept" : "gone");
+      passing = false, ++turn;
+    }
+    REX_STORE_U16(pad, buttons);
+    return;
+  }
   constexpr uint16_t kOrder[] = {kA, kB, kX, kY};
   buttons &= ~(kFaces | kTrigger | kLB);
   const int kind = turn % 9;
@@ -125,3 +150,11 @@ void Tape(uint8_t* base, uint32_t tick, uint32_t position, uint32_t pad) {
 }
 
 }  // namespace nhl::icon_pass_driver
+
+// Every pass that leaves a stick (r3 the passer).
+extern "C" REX_FUNC(sub_8342E8B0) {
+  const uint32_t passer = ctx.r3.u32;
+  __imp__sub_8342E8B0(ctx, base);
+  if (nhl::icon_pass_driver::On() && REX_LOAD_U8(passer + 556) < 128 && (ctx.r3.u32 & 0xFF))
+    REXLOG_INFO("[cancel-test] a pass left the stick");
+}
