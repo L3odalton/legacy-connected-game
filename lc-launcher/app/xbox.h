@@ -58,6 +58,9 @@ void keep_titles(const fs::path& dir);                  // when all of that is h
 // anything looks at the parts.
 void settle(const fs::path& dir);
 
+// Online the server allows icon passing or not; whether the player uses it is his own setting.
+bool icon_passing_allowed(const fs::path& dir);
+
 // The server's parts that are played, in the order they are laid over the game.
 std::vector<std::string> parts_on(const fs::path& dir, bool online);
 // What is played is laid over the game, in xbox\game\_mods: the server's parts, then the

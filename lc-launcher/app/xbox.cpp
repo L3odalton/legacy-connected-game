@@ -336,6 +336,8 @@ void settle(const fs::path& dir)
     change_ini(dir, v);
 }
 
+bool icon_passing_allowed(const fs::path& dir) { return server_titles(dir).count("icon_passing") != 0; }
+
 std::vector<std::string> parts_on(const fs::path& dir, bool online)
 {
     std::vector<std::string> out;
