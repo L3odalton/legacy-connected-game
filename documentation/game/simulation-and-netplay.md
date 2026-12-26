@@ -408,6 +408,9 @@ on by default. On the server it is a mod (page Game): while that is off the laun
   until the player has chosen or lets go, so an ordinary pass leaves with the release.
 - `sub_8342FD70` passes. For a chosen teammate the receiver that `sub_8342D238` answers is replaced; a saucer pass goes
   to `sub_8342F500` with type 2, which aims with the receiver's lead as for the CPU.
+- Pinned at the boards (`sub_8332DD68`) nothing is launched: `sub_8342E8B0` starts the move that kicks the puck away, for a
+  human by the angle at out+4 of `sub_8342D238`. That is set to the chosen teammate's direction (`sub_8337F178`), so the puck goes his
+  way, but the game knows only a few directions there and names no receiver. A saucer pass is a kick there, too.
 - State is reset at the netcode's StartMatch. LB cancels, as it does an ordinary pass
   in the game itself: a fresh LB (action 33) at the top of `sub_83521B18` drops the strength and the pass of RT and RB
   (`tools/e2e/pass_cancel_test.ps1`). A goalie's pass is the game's own.
