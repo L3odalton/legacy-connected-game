@@ -721,6 +721,7 @@ Companion files: [function-index-subsystems.md](function-index-subsystems.md) (s
 | `83467988` | vf+0x34: per-tick cut-in kill. | hooked | camera_director_lock.cpp, sim_camera_gate.cpp | mixed render/sim threads |
 | `83468230` | Two threads work on it at once: - the render thread's director update (sub_83468230) refreshes the camera state every frame through sub_834665C0, and sets +461 while it updates the cut-in camera; - the sim thread ... | hooked | camera_director_lock.cpp | mixed render/sim threads |
 | `83468D50` | Cut-in setup sub_83468D50: r4 non-zero = keep, r5 = camera, r6 non-zero = flip +458 into +459. | hooked | camera_director_lock.cpp, camera_probe.cpp | mixed render/sim threads; diagnostic, env-gated |
+| `83475248` | A puck released: starts a potential icing (phase 1 at 83C85F1D) behind the red line. | hooked | shared/gameplay/hybrid_icing.cpp | sim (lockstep-sensitive) |
 | `83475E08` | ...e short in the sync value), +0x1B0 period (4 B), +0x1B4 (4 B), all read as integers by the clock getters (sub_83475E08); then GameStats, both teams (*0x83C1D120, 2 x 0x754 B: the per-team game stats, read and ... | named in comments only | online/probe_digest.cpp | diagnostic or checkpoint capture, env-gated |
 | `83477BA8` | sub_83477BA8 | named in comments only | online/fight_rules.cpp | sim (lockstep-sensitive) |
 | `83478358` | sub_83478358 | named in comments only | online/fight_rules.cpp | sim (lockstep-sensitive) |
@@ -730,6 +731,7 @@ Companion files: [function-index-subsystems.md](function-index-subsystems.md) (s
 | `83484E60` | Signal pending icing or a wave-off. | called / referenced in code | shared/gameplay/hybrid_icing.cpp | sim (lockstep-sensitive) |
 | `83485BD0` | Its caller (sub_83485BD0) ORs that into the penalty's flags, and the misconduct ejects the player: in EASHL a human who sat out a 5-minute major never came back and an AI took his place. | hooked: rig switch only (`NHL_TEST_GI_HUMAN`, shared/gameplay/goalie_interference.cpp) | online/match_rules.cpp | session setup |
 | `83487298` | Compare hybrid icing pickup ticks after goal-line crossing. | hooked | shared/gameplay/hybrid_icing.cpp | sim (lockstep-sensitive) |
+| `834874C0` | The rules' icing step, once per rules tick: cancels, goalie wave-off, goal line, then the race. | hooked | shared/gameplay/hybrid_icing.cpp | sim (lockstep-sensitive) |
 | `83488448` | sub_83488448(_, offender, victim, flags, type, info): sub_83485BD0 with nothing held; one caller, sub_83310E68, calls a held penalty after a goal. | hooked (log only) | shared/gameplay/goalie_interference.cpp | goal |
 | `834C57E0` | ContainerLib::Stack resize (r3 {count, capacity, records}, r4 capacity; 0x50-byte records): the collision engine's 256 contacts. | hooked | shared/runtime/contact_stack_guard.cpp | sim (lockstep-sensitive) |
 | `834C6388` | ScriptsManager presentation step; reads stopwatch delta and advances the script timeline. Direct caller in generated code: `sub_834D50D8`. The clock hook uses stream time only with the online input queue and rebases +0x580 when switching clock domains. | hooked | det_clock.cpp | presentation (lockstep-sensitive) |

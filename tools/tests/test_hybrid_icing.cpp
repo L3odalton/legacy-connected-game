@@ -11,6 +11,7 @@
 
 namespace {
 using nhl::icing::Decision;
+using nhl::icing::Goalie;
 constexpr uint32_t kRules = 0x83C85EE0, kAI = 0xA0000000, kMoves = 0xA0100000;
 constexpr uint32_t kManager = 0xAAA10000;
 int checks = 0;
@@ -67,6 +68,36 @@ struct Fixture {
     }
     Float(skate + 1440, speed);
     return entry;
+  }
+
+  // The goalie of the team being iced, z towards his goal, speeds in metres per second.
+  void Net(float end, float x, float z, float vx, float vz) {
+    const uint32_t attack = Byte(kRules + 60), us = 0xA0300000, them = 0xA0301000, goalie = 0xA0302000;
+    Put(0x83C1D26C + 4 * attack, us);
+    Put(0x83C1D26C + 4 - 4 * attack, them);
+    Float(us + 196, end);
+    Put(them + 424 + 8, goalie);
+    Put(goalie + 40, 1);
+    Put(goalie + 32, goalie + 0xA00);
+    Float(goalie + 0xA00 + 48, x);
+    Float(goalie + 0xA00 + 56, z * end);
+    Float(goalie + 0xA00 + 80, vx / 30);  // the game keeps it per tick
+    Float(goalie + 0xA00 + 88, vz * end / 30);
+    Float(0x83C97F88 + 40, 6);
+    Float(0x83C97164 + 40, 10);
+    Float(0x83C982B4 + 40, 0);
+  }
+  // A puck from (x, z) at a speed, z towards the goal.
+  void Slide(float end, float x, float z, float vx, float vz) {
+    for (int t = 0; t < 150; ++t) Puck(t, x + vx * t / 30, 0, (z + vz * t / 30) * end);
+  }
+  void Goes(const char* label, Goalie expected) const {
+    auto actual = nhl::icing::GoalieGoes(*this);
+    if (actual != expected) {
+      std::fprintf(stderr, "FAIL goalie: %s (case %d, expected %d, got %d)\n", label, checks + 1, int(expected), int(actual));
+      std::exit(1);
+    }
+    ++checks;
   }
 
   void Check(const char* label, Decision expected) const {
@@ -174,5 +205,68 @@ int main() {
   chase.bytes[kRules + 60] = 0;
   chase.Put(kManager + 32, 3);
   chase.Check("invalid forecast address", Stock);
+
+  // The goalie's waiver: every way it could go wrong, for both teams, ends, wings and before and after the goal line.
+  for (uint8_t team = 0; team < 2; ++team)
+    for (float end : {-1.f, 1.f})
+      for (float wing : {-1.f, 1.f})
+        for (uint8_t phase : {1, 2}) {
+          using enum Goalie;
+          Fixture g(team);
+          g.bytes[kRules + 61] = phase;
+          g.Slide(end, wing * 8, 20, 0, 12);
+          g.Net(end, 0, 26, 0, 0);
+          g.Goes("in his crease", Stays);
+          g.Net(end, wing * 2, 26, wing * 3, 0);
+          g.Goes("moving inside his area", Stays);
+          g.Net(end, wing * 4, 27, wing * 4, .5f);
+          g.Goes("out to the wing for the puck", Plays);
+          g.Net(end, -wing * 4, 27, -wing * 4, .5f);
+          g.Goes("to the other wing", Stays);
+          g.Net(end, wing * 4, 27, 0, 0);
+          g.Goes("standing outside", Stays);
+          g.Slide(end, wing * 6, 28.5f, -wing * 8, 0);
+          g.Net(end, 0, 28.5f, wing * 3, 0);
+          g.Goes("behind his net to stop a rim", Plays);
+          g.bytes[0xA0302000 + 2337] = 1;
+          g.Goes("deep inside his net's frame", Stays);
+          g.bytes[0xA0302000 + 2337] = 0;
+          g.Slide(end, wing * 8, 22, 0, 12);
+          g.Net(end, wing * 6, 8, wing * 1, -7);
+          g.Goes("to the bench", Stays);
+          g.Slide(end, wing * 1.26f, -15, -wing * 1, 29);
+          g.Net(end, 4, 18.15f, 2, -6);
+          g.Goes("to the bench, his way crosses a far puck's", Stays);
+          g.Slide(end, wing * 1, 12, 0, 3);
+          g.Net(end, 0, 20, 0, -6);
+          g.Goes("out of his net to a loose puck", Plays);
+          g.Slide(end, 0, 22, 0, 6);
+          g.Net(end, 0, 16, 0, 6);
+          g.Goes("back to his net, the puck beyond it", Stays);
+          g.Slide(end, 0, 19, 0, 1);
+          g.Goes("a puck before his net", Plays);
+          g.Slide(end, wing * 8, -20, 0, 12);
+          g.Net(end, wing * 4, 27, wing * 4, .5f);
+          g.Goes("a puck still far away", Stays);
+          g.Put(0xA0302000 + 32, 0);
+          g.Goes("pulled", Stays);
+          g.bytes[kAI + 4] = 1;
+          g.Goes("no forecast", Stock);
+          g.bytes[kAI + 4] = 0;
+          g.bytes[kRules + 61] = 0;
+          g.Goes("no icing to wave off", Stock);
+        }
+
+  // Only the hybrid setting changes the rule.
+  for (uint32_t setting = 0; setting < 4; ++setting)
+    for (uint8_t force : {0, 1}) {
+      Fixture s;
+      s.Put(0x83C1D218, 0xAAB00000);
+      s.Put(0xAAB00010, setting);
+      s.bytes[0x83C95BF0 + 29] = force;
+      const bool expected = setting == 3 || (force && setting);
+      if (nhl::icing::Hybrid(s) != expected) return std::fprintf(stderr, "FAIL setting %u force %u\n", setting, force), 1;
+      ++checks;
+    }
   std::printf("PASS %d hybrid icing checks\n", checks);
 }

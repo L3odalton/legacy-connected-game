@@ -1,3 +1,6 @@
+1.1.1 | 26 December 2026
+- NHL Legacy 360: hybrid icing by the NHL rule. The puck has to touch the red line, and icing is waved off when the goalie goes to play the puck, also behind his net.
+
 1.1.0 | 26 December 2026
 - NHL Legacy 360 is out for every player.
 - New leagues: no CPU or sim games against a GM's team unless the GM allows them.

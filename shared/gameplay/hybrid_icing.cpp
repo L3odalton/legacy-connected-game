@@ -2,6 +2,7 @@
 #include <rex/types.h>
 
 #include "generated/default/nhllegacy_init.h"
+#include "shared/diagnostics/icing_probe.h"
 #include "shared/gameplay/hybrid_icing.h"
 
 namespace {
@@ -11,6 +12,37 @@ struct Guest {
   uint32_t Word(uint32_t address) const { return REX_LOAD_U32(address); }
 };
 }  // namespace
+
+// A released puck starts an icing when it is behind the red line. The game lets it go 4 ft early; without them the
+// puck has to touch the line (its radius and half the line's width stay in the comparison).
+REX_EXTERN(__imp__sub_83475248);
+REX_HOOK_RAW(sub_83475248) {
+  using namespace nhl::icing;
+  const uint32_t buffer = REX_LOAD_U32(kLineBuffer);
+  if (Hybrid(Guest{base})) REX_STORE_U32(kLineBuffer, 0);
+  const uint32_t place = nhl::icing_probe::Place(base);
+  __imp__sub_83475248(ctx, base);
+  REX_STORE_U32(kLineBuffer, buffer);
+  nhl::icing_probe::Release(base, place);
+}
+
+// The rules' icing step, once per rules tick: our goalie test in place of the game's, which looks at his place alone
+// and only until the puck crosses the goal line.
+REX_EXTERN(__imp__sub_834874C0);
+REX_HOOK_RAW(sub_834874C0) {
+  using namespace nhl::icing;
+  const uint8_t before = REX_LOAD_U8(kPhase), waives = REX_LOAD_U8(kGoalieWaives);
+  uint32_t was[7];
+  const bool posed = nhl::icing_probe::Pose(base, was);
+  const Goalie goalie = waives && Hybrid(Guest{base}) ? GoalieGoes(Guest{base}) : Goalie::Stock;
+  nhl::icing_probe::Step(base, goalie);
+  if (posed) nhl::icing_probe::Back(base, was);
+  if (goalie == Goalie::Plays) REX_STORE_U8(kPhase, 0);
+  if (goalie != Goalie::Stock) REX_STORE_U8(kGoalieWaives, 0);
+  __imp__sub_834874C0(ctx, base);
+  REX_STORE_U8(kGoalieWaives, waives);
+  nhl::icing_probe::Stepped(base, before);
+}
 
 // The call at 834877B0 is already gated on Hybrid, icing eligibility and
 // goal-line crossing. Keep the guest's signals, whistle and faceoff handling.

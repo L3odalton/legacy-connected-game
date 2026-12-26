@@ -96,6 +96,7 @@ A guest function can have only one `REX_FUNC` / `REX_HOOK_RAW` definition, so se
 | `sub_834C6C90` | pre-faceoff cut-in creation | `online/client/netplay/sim_camera_gate.cpp` | Sim |
 | `sub_83462FE0` | NHLCameras vfn 0x1E8: requested (profile) camera id | `online/client/netplay/sim_camera_gate.cpp` | Sim |
 | `sub_83487298` | hybrid icing race after the goal-line crossing | `shared/gameplay/hybrid_icing.cpp` | Sim |
+| `sub_83475248`, `sub_834874C0` | hybrid icing: the red line at a release, the goalie's wave-off in the rules' icing step | `shared/gameplay/hybrid_icing.cpp` | Sim |
 | `sub_834665C0`, `sub_83468230`, `sub_83468D50`, `sub_834677A0`, `sub_83467988`, `sub_83454C70`, `sub_83454748` | camera director functions | `shared/gameplay/camera_director_lock.cpp` | Sim and render |
 | `sub_834469B0`, `sub_83447300`, `sub_83447C50` | shootout camera updates 1/2/3 | `shared/gameplay/shootout_camera.cpp` | Camera update, not sim state (thread inferred: render) |
 | `sub_8331B508`, `sub_83311140`, `sub_8330BEA0`, `sub_83384D08`, `sub_83322870`, `sub_833CCE18`, `sub_833CC3E0`, `sub_833FAE30`, `sub_829B3BB8`, `sub_83311BA8`, `sub_8331E470`, `sub_833C25B8`, `sub_8331A180`, `sub_83324440` | overtime, penalty box, lines | `shared/gameplay/overtime.cpp` | Sim (except `sub_829B3BB8`: HUD text, UI) |
@@ -338,7 +339,21 @@ All open from the start; UI-side (frontend), but values are saved with the pro.
 
 `shared/gameplay/hybrid_icing.cpp` replaces the race decision in `sub_83487298`. The caller
 at 834877B0 checks the Hybrid setting, icing eligibility and goal-line crossing first.
-Other modes, shorthanded exemptions, touches and goalie waivers stay with the game.
+Other modes, shorthanded exemptions and touches stay with the game.
+
+Two more places follow the NHL rule while the setting is Hybrid (`nhl::icing::Hybrid`):
+
+- **The red line** (`sub_83475248`, at a release): the game lets a puck go 4 ft before the line
+  (`gAIRulesIcingCenterlineBufferDist`). That buffer is 0 for the comparison, so the puck has to touch the line: what
+  stays is half the line's width and the puck's radius, 0.24 m before the centre in all.
+- **The goalie** (`GoalieGoes`, before the icing step `sub_834874C0`): the game waves icing off when he is 10 ft from a
+  point 6 ft before the goal line, or behind that line, whatever he does there, and only until the puck crosses the goal
+  line. Now he also has to skate towards a place on the puck's forecast path that he can reach within two seconds (one
+  second when he goes up the ice, where the bench is), and it counts after the crossing too. Standing, going to the bench or back to his net does not wave it off. Not in his
+  net: byte +2337 of the goalie (`sub_833FDEE0`), as in the game's own test. Without a forecast the game's test decides.
+
+A skater's speed at body +0x50 is in metres per tick, 30 ticks a second. The two values are changed in the guest's
+memory only during the game's own call. The faceoff stays on the side of the puck; the NHL lets the other team choose.
 
 The original comparison subtracted `gAIRules_Hybrid_DefenceTolerance` from the defender's
 pickup tick. With the default six ticks, an attacker arriving at tick 20 lost to a defender
@@ -373,6 +388,9 @@ cl /nologo /std:c++20 /EHsc /W4 /WX /O2 /fp:strict /I. /Foout\hybrid-icing\test.
 out\hybrid-icing\test.exe > out\hybrid-icing\checks.txt
 type out\hybrid-icing\checks.txt
 ```
+
+In matches, CPU against CPU: `tools\e2e\icing_rule_test.ps1 -GameRoot <game> -Case line|play|goalie|bench`
+(probe `shared/diagnostics/icing_probe.cpp`, `NHL_ICING_LOG=1`). One at a time: two games starting together hang.
 
 The controlled forecasts exercise 91 cases. Check these failure modes when changing the rule.
 
