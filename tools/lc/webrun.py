@@ -15,9 +15,9 @@ by menudrive.py, and the league before and after is compared (docs/web_write_pla
 Its own server (127.0.0.1:18090), schema (webrun), device key and loopback address (127.0.0.6): the league it is
 copied from is only read; other servers, helpers and games on this PC stay as they are.
 
-WEBRUN_REPO: checkout the server is built from (default repos/legacy-connected-web)
+WEBRUN_REPO: checkout the server is built from (default repos/server)
 WEBRUN_LEAGUE: id of the league to copy (default 9)
-WEBRUN_GAME: ps3 (default) or xbox: the game that plays; the league to copy must be one of that game
+WEBRUN_GAME: xbox (default); ps3 needs the tools of the PS3 port beside this file; the league to copy must be one of that game
 WEBRUN_XBOX_EXE, WEBRUN_XBOX_DATA: the Xbox 360 build and its game folder (xboxdrive.py)
 WEBRUN_SEASON: a season file (zip) to upload to the server as the operator does; without it the server uses
 data\templates. A league keeps the roster it was made with.
@@ -33,17 +33,16 @@ import sys
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-ROOT = os.path.dirname(os.path.dirname(HERE))
-REPO = os.environ.get('WEBRUN_REPO') or os.path.join(ROOT, 'repos', 'legacy-connected-web')
+ROOT = os.path.abspath(os.path.join(HERE, '..', '..', '..', '..'))      # the folder with repos, data and builds
+REPO = os.environ.get('WEBRUN_REPO') or os.path.join(ROOT, 'repos', 'server')
 WORK = os.path.join(os.environ['TEMP'], 'webrun')
 SCHEMA = 'webrun'
 NAME = 'webrun'
 SOURCE = int(os.environ.get('WEBRUN_LEAGUE') or 9)
 ONLY = set((os.environ.get('WEBRUN_ONLY') or 'trades,offers,lines,live').split(','))
-GAME = os.environ.get('WEBRUN_GAME') or 'ps3'
-XBOX = r'C:\Code\XBOXrecomp'
-XBOX_EXE = os.environ.get('WEBRUN_XBOX_EXE') or os.path.join(XBOX, r'repos\rinkside\out\build\win-amd64-vk-opt\nhllegacy.exe')
-XBOX_DATA = os.environ.get('WEBRUN_XBOX_DATA') or os.path.join(XBOX, r'work\install\NHL Legacy\xbox\game')
+GAME = os.environ.get('WEBRUN_GAME') or 'xbox'
+XBOX_EXE = os.environ.get('WEBRUN_XBOX_EXE') or os.path.join(ROOT, r'repos\game\out\build\win-amd64-vk-opt\nhllegacy.exe')
+XBOX_DATA = os.environ.get('WEBRUN_XBOX_DATA') or os.path.join(ROOT, 'data', 'game-360')
 SEASON = os.environ.get('WEBRUN_SEASON') or ''
 CONTAINER = 'legacyconnected-dev-postgres-1'
 DATABASE = 'postgres://legacyconnected:legacyconnected@127.0.0.1:5432/legacyconnected?search_path=' + SCHEMA
@@ -51,7 +50,7 @@ PORT, RELAY, BIND = 18090, 17690, '127.0.0.6'
 SERVER_EXE, HELPER_EXE = os.path.join(WORK, 'webrun_server.exe'), os.path.join(WORK, 'webrun_helper.exe')
 LOG = os.path.join(WORK, 'server.log')
 PLAN, STATE = os.path.join(WORK, 'plan.json'), os.path.join(WORK, 'pids.json')
-GAME_DIR = os.path.join(ROOT, 'game', 'dev')
+GAME_DIR = os.path.join(ROOT, 'archive', 'ps3', 'game', 'dev')
 
 os.environ.setdefault('GAMEDRIVE_WORK', WORK)
 sys.path.insert(0, HERE)

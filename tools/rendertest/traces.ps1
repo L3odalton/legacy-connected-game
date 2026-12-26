@@ -16,7 +16,7 @@ param(
     [string]$Tag = "",
     [ValidateSet("1", "1.5", "2", "3")][string]$Scale = "1",
     [string]$Exe = "out\build\win-amd64-vk-opt\nhllegacy.exe",
-    [string]$GameRoot = "C:\Code\XBOXrecomp\work\install\NHL Legacy\xbox\game",
+    [string]$GameRoot = "$PSScriptRoot\..\..\..\..\data\game-360",
     [string]$Ffmpeg = "",
     [string]$Env = "",
     [int]$TimeoutSec = 180      # one replay

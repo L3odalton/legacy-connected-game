@@ -16,7 +16,7 @@ param(
     # With -Perf: leave V-Sync on, as a default install has it.
     [switch]$VSync,
     [string]$Exe = "",
-    [string]$GameRoot = "C:\Code\XBOXrecomp\work\install\NHL Legacy\xbox\game",
+    [string]$GameRoot = "$PSScriptRoot\..\..\..\..\data\game-360",
     [string]$Ffmpeg = "",
     [string]$Pad = "",
     [string]$Env = ""

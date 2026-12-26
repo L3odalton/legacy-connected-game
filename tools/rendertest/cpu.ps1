@@ -13,7 +13,7 @@ param(
     [string]$Scale = "1",
     [string]$Env = "",
     [string]$ExtraArgs = "",    # game flags, e.g. "--vulkan_device=1" for another GPU
-    [string]$GameRoot = "C:\Code\XBOXrecomp\work\install\NHL Legacy\xbox\game",
+    [string]$GameRoot = "$PSScriptRoot\..\..\..\..\data\game-360",
     [switch]$Keep               # keeps the logs and pictures in out\rendertest\cpu
 )
 $ErrorActionPreference = "Stop"
