@@ -49,6 +49,7 @@ void prepare_settings(const fs::path& dir);
 // server sent stays here for that, also when it is off there later.
 struct Part { std::string id, title; bool on; };
 std::string season_title(const fs::path& dir);          // of the server's season that is here, else ""
+std::string season_holds(const fs::path& dir);          // what is in it: "Teams, Pictures, ...", as on the server's page Game
 std::vector<Part> part_mods(const fs::path& dir);       // the server's mods that are here
 void set_part(const fs::path& dir, const std::string& id, bool on);
 std::map<std::string, std::string> server_titles(const fs::path& dir);     // of what is on at the server

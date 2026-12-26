@@ -2,6 +2,7 @@
 #include <rex/types.h>
 
 #include "generated/default/nhllegacy_init.h"
+#include "online/client/gm-connected/season_year.h"
 #include "shared/diagnostics/icing_probe.h"
 #include "shared/gameplay/hybrid_icing.h"
 
@@ -11,6 +12,8 @@ struct Guest {
   uint8_t Byte(uint32_t address) const { return REX_LOAD_U8(address); }
   uint32_t Word(uint32_t address) const { return REX_LOAD_U32(address); }
 };
+// The season brings the NHL's rule and the icing setting is Hybrid.
+bool Ours(uint8_t* base) { return nhl_season_rule().hybrid_icing && nhl::icing::Hybrid(Guest{base}); }
 }  // namespace
 
 // A released puck starts an icing when it is behind the red line. The game lets it go 4 ft early; without them the
@@ -19,7 +22,7 @@ REX_EXTERN(__imp__sub_83475248);
 REX_HOOK_RAW(sub_83475248) {
   using namespace nhl::icing;
   const uint32_t buffer = REX_LOAD_U32(kLineBuffer);
-  if (Hybrid(Guest{base})) REX_STORE_U32(kLineBuffer, 0);
+  if (Ours(base)) REX_STORE_U32(kLineBuffer, 0);
   const uint32_t place = nhl::icing_probe::Place(base);
   __imp__sub_83475248(ctx, base);
   REX_STORE_U32(kLineBuffer, buffer);
@@ -34,7 +37,7 @@ REX_HOOK_RAW(sub_834874C0) {
   const uint8_t before = REX_LOAD_U8(kPhase), waives = REX_LOAD_U8(kGoalieWaives);
   uint32_t was[7];
   const bool posed = nhl::icing_probe::Pose(base, was);
-  const Goalie goalie = waives && Hybrid(Guest{base}) ? GoalieGoes(Guest{base}) : Goalie::Stock;
+  const Goalie goalie = waives && Ours(base) ? GoalieGoes(Guest{base}) : Goalie::Stock;
   nhl::icing_probe::Step(base, goalie);
   if (posed) nhl::icing_probe::Back(base, was);
   if (goalie == Goalie::Plays) REX_STORE_U8(kPhase, 0);
@@ -49,6 +52,7 @@ REX_HOOK_RAW(sub_834874C0) {
 REX_EXTERN(__imp__sub_83487298);
 REX_HOOK_RAW(sub_83487298) {
   using nhl::icing::Decision;
+  if (!nhl_season_rule().hybrid_icing) return __imp__sub_83487298(ctx, base);
   const auto decision = nhl::icing::Decide(Guest{base});
   if (decision == Decision::Stock) return __imp__sub_83487298(ctx, base);
 

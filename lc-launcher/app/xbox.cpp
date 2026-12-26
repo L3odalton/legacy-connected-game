@@ -278,6 +278,26 @@ std::string season_title(const fs::path& dir)
     return year ? season_name(year) : "Season";
 }
 
+std::string season_holds(const fs::path& dir)
+{
+    std::error_code ec;
+    const fs::path at = parts(dir) / "season";
+    bool cap = false, icing = false;
+    std::istringstream in(text_of(at / "season" / "season.txt"));
+    for (std::string l; std::getline(in, l);) {
+        std::istringstream words(l);
+        std::string name, is, value;
+        if (!(words >> name >> is >> value) || is != "=") continue;
+        cap |= name == "cap";
+        icing |= name == "rule" && value == "hybrid_icing";
+    }
+    std::string out;
+    const std::pair<bool, const char*> all[] = { { fs::exists(at / "db", ec), "Teams" }, { fs::exists(at / "fe" / "ion", ec), "Pictures" },
+                                                 { fs::exists(at / "goal_horns", ec), "Goal songs" }, { cap, "Salary cap" }, { icing, "Hybrid icing" } };
+    for (const auto& [there, name] : all) if (there) out += (out.empty() ? "" : ", ") + std::string(name);
+    return out;
+}
+
 std::vector<Part> part_mods(const fs::path& dir)
 {
     const Ini ini = read_ini(dir);

@@ -100,6 +100,7 @@ void App::read_mods()
     server_year = server_there && !xbox_build(at) ? season_year((dir / "data" / "season").wstring()) : 0;
     own_year = own_roster_season(at);
     server_title = xbox_build(at) ? xbox::season_title(dir) : "";
+    server_holds = xbox_build(at) && server_there ? xbox::season_holds(dir) : "";
     server_mods = xbox_build(at) ? xbox::part_mods(dir) : std::vector<xbox::Part>();
     Ini ini;
     ini.load((dir / "nhl_settings.ini").wstring());
@@ -314,7 +315,7 @@ void App::draw_mods(ImVec2 o, ImVec2 size)
     text(p, xbox ? "Season" : "Roster", 14, C.text, Font::Bold);
     struct Choice { std::string id, name, more; bool added; };
     std::vector<Choice> all;
-    if (server_there && xbox) all.push_back({ kServerRoster, server_title, "", false });
+    if (server_there && xbox) all.push_back({ kServerRoster, server_title, server_holds, false });
     else if (server_there) all.push_back({ kServerRoster, server_year ? "NHL " + season_name(server_year) : "Server roster", "From " + season_from, false });
     for (const ModInfo& m : mods) if (m.roster) all.push_back({ m.name, m.name, m.season ? season_name(m.season) : "", true });
     if (own_year) all.push_back({ "", "NHL " + season_name(own_year), own_year == 2015 ? "Original game" : "Saved in the game", false });

@@ -233,6 +233,7 @@ private:
     std::vector<std::string> fresh, added;          // the ids of what was just added; added: names, while it works
     bool server_there = false, fewer_teams = false;
     std::vector<xbox::Part> server_mods;            // the server's mods, of the Xbox 360 build
+    std::string server_holds;                       // and what is in it
     std::string server_title;                       // the server's season, of the Xbox 360 build
     int server_year = 0, own_year = 0;              // own_year: of the player's own roster
     void read_mods();
