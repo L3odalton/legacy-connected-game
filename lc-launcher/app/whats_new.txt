@@ -1,0 +1,45 @@
+1.0.9 | 25 December 2026
+- NHL Legacy 360: the game prepares its graphics at the first start, for fewer stutters in the first matches.
+- NHL Legacy 360: sharp button icons for Xbox and PlayStation controllers. They follow the controller you use, or choose one under Controller.
+- NHL Legacy 360: play a friend by invitation, from Play Now and from GM Connected.
+- NHL Legacy 360: GM Connected follows the NHL's salary rules, and a 32-team league no longer stops at the all-star break.
+- NHL Legacy 360: the page Mods. For offline games you choose the season, 2026-27 or the original, and turn Goal songs and Scorebug on or off.
+- NHL Legacy 360: the F1 menu has six tabs: Friends, Display, Graphics, Overlay, Sound and Controller.
+- NHL Legacy 360: a newer launcher updates the installed game from its first page.
+- Fixed in NHL Legacy 360: a new career could start with the salary cap of the career played before.
+
+1.0.8 | 25 December 2026
+- NHL Legacy 360: graphics presets High, Default, Low and Very Low.
+- NHL Legacy 360: new settings for 3D scene resolution, 2x MSAA, SMAA anti-aliasing, scaling filter and sharpness, window size, monitor, 2160p, and player models, ambient occlusion and self shadows.
+- NHL Legacy 360: new page Sound with ten volumes, from commentary to goal songs.
+- NHL Legacy 360: more frame rates to choose from, with the one of your monitor.
+- NHL Legacy 360: the on-screen counter can show a frame time graph and the 1% low. It is off until you turn it on.
+- NHL Legacy 360: language, stick dead zones, vibration and the size of the game's own menu can now be set in the launcher.
+- NHL Legacy 360: sharper text at higher resolutions.
+- NHL Legacy 360: V-Sync follows the display's refresh rate.
+- NHL Legacy 360: videos no longer show green frames.
+
+1.0.7 | 24 December 2026
+- Fixed: no goal horn when the song you chose for it is no longer in the music folder.
+- When the graphics card stops for a few seconds, the game now waits for it.
+
+1.0.6 | 23 December 2026
+- Fixed: the roster update for online games failed again and again. It is now loaded without a question.
+
+1.0.5 | 23 December 2026
+- A season can bring each team's own goal horn and song. Your choice under Custom Music comes first.
+
+1.0.4 | 23 December 2026
+- Fixed: a player's season statistics and the award winners showed the season as 2015/2016.
+
+1.0.3 | 22 December 2026
+- Fixed: advancing a period in an online league did not start.
+
+1.0.2 | 22 December 2026
+- Advancing a period in an online league takes much less time.
+
+1.0.1 | 22 December 2026
+- Checking for a new season takes less time and data.
+
+1.0.0 | 22 December 2026
+- The first version.
