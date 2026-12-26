@@ -1,10 +1,10 @@
-"""Merges the shader lists of test runs into the shader seed (work\\shader_seed): py merge_seed.py <cache folder>...
+"""Merges the shader lists of test runs into the shader seed (data/shader_seed): py merge_seed.py <cache folder>...
 Each folder holds 454109EC.xsh and 454109EC.fbo.vk.xpso (<cache>\\shaders\\shareable). A pipeline is only taken when both
 its shaders are there. Holds shader code of the game: never into git."""
 import struct, sys
 from pathlib import Path
 
-SEED = Path(r"C:\Code\XBOXrecomp\work\shader_seed")
+SEED = Path(__file__).resolve().parents[4] / "data" / "shader_seed"
 XSH, XPSO, REC = "454109EC.xsh", "454109EC.fbo.vk.xpso", 68
 
 

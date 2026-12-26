@@ -184,7 +184,7 @@ All run with the game; results in "Phase C".
 
 ### Windows run needed
 
-A longer match for the comparison: Linux has 9758 ticks, 4984 live, in `C:\Code\XBOXrecomp\work\linux\det_linux_long.csv`.
+A longer match for the comparison: Linux has 9758 ticks, 4984 live, in `det_linux_long.csv`.
 
 1. Own worktree of rinkside at db34ed88 (not the checkout in use), SDK set up as usual there. Then
    `tools\build\_build_vk_opt.bat configure`, in the same build environment
@@ -194,7 +194,7 @@ A longer match for the comparison: Linux has 9758 ticks, 4984 live, in `C:\Code\
    `tools\e2e\bench_playnow.ps1 -GameRoot "<the unpacked game>" -CpuVsCpu -Seed 1 -Seconds 420 -FpsCap 60 -Tag detlog2 -Env "NHL_DET_STORYPIN=120,NHL_VK_WINDOW=640x360,NHL_VK_FULLSCREEN=0,NHL_VK_SS=1,NHL_MUTE=1"`
    The script sets NHL_PROBE, NHL_DET_TICKCLOCK, NHL_DET_RNGSEED, NHL_DEV_BENCHSEED and NHL_DET_CAMGATE itself. No NHL_TEST_EVENTS.
 3. `bench.log` must say "[det] NHLLEGACY_DET_LOG2 on". File needed: `out\bench\detlog2\probe_digest_<pid>.csv`.
-4. `python tools\analysis\digest_compare.py <that file> C:\Code\XBOXrecomp\work\linux\det_linux_long.csv`
+4. `python tools\analysis\digest_compare.py <that file> det_linux_long.csv`
    Wanted: "full hash: identical on every common tick"; otherwise the first differing tick and its columns.
 
 The same run with the present Windows build (switch off) needs no build and already says whether the long match agrees.
