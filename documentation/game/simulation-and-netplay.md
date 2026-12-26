@@ -392,7 +392,8 @@ The controlled forecasts exercise 91 cases. Check these failure modes when chang
 
 Hold RT with the puck: the teammates show A, B, X and Y, and the button passes to that one, held down
 (`kSaucerTicks`) as a saucer pass. RT alone passes as ever. Setting `icon_passing` (F1 > Controller, launcher),
-off by default. Only the Skill Stick scheme has it, since the others pass with these buttons; opponents may play any scheme.
+on by default. On the server it is a mod (page Game): while that is off the launcher starts an online game with
+`NHL_ICON_PASSING_ALLOWED=0`, which wins over the setting and takes the switch out of F1. Only the Skill Stick scheme has it, since the others pass with these buttons; opponents may play any scheme.
 
 - Buttons: LD is A, LW X, C Y, RW B; RD takes the passer's own button. With an extra attacker one teammate has none.
 - **Sim.** `sub_8360E5B0` stores a merged pad with its controller, and the action tests read it there. `OnPad`
@@ -415,7 +416,7 @@ off by default. Only the Skill Stick scheme has it, since the others pass with t
 - Tests: `tools/tests/test_icon_passing.cpp` (the button logic); on the dev build `tools/e2e/icon_passing_test.ps1` (a match
   that passes by icon on its own, with pictures; `-Off` the setting off) and `tools/e2e/icon_passing_copies.ps1` (a second copy
   with the setting off plays by the first one's pads and must reach the same state on every tick). Their variables:
-  `NHL_ICON_PASSING=0|1`, `NHL_ICON_PASSING_TEST=1`, `NHL_ICON_PASSING_RECORD`, `NHL_ICON_PASSING_REPLAY`.
+  `NHL_ICON_PASSING=0|1` (instead of the setting), `NHL_ICON_PASSING_TEST=1`, `NHL_ICON_PASSING_RECORD`, `NHL_ICON_PASSING_REPLAY`.
 
 ---
 

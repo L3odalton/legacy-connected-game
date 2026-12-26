@@ -109,11 +109,20 @@ void Show(uint8_t* base, const Pad& pad, uint32_t position) {
 }
 }  // namespace
 
+bool Allowed() {
+  static const bool allowed = [] {
+    const char* v = std::getenv("NHL_ICON_PASSING_ALLOWED");
+    return !v || *v != '0';
+  }();
+  return allowed;
+}
+
 bool Enabled() {
+  if (!Allowed()) return false;
   int s = g_setting.load(std::memory_order_relaxed);
   if (s < 0) {
     const char* v = std::getenv("NHL_ICON_PASSING");  // tests: 0 or 1 instead of the setting
-    s = v && *v ? *v == '1' : nhl::LoadBool("icon_passing", false);
+    s = v && *v ? *v == '1' : nhl::LoadBool("icon_passing", true);
     g_setting.store(s);
   }
   return s == 1;

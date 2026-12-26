@@ -135,6 +135,10 @@ int wmain(int argc, wchar_t** argv)
     xbox::set_part(dir, "goal_horns", true);
     check(play(false) == Files{ { "goal_horns/1.mp3", "newer" } }, "the newer version is played once it is on");
 
+    check(!xbox::icon_passing_allowed(dir), "icon passing only when the server names it");
+    server(std::string(kAll) + "icon_passing\tIcon passing\n");
+    check(xbox::icon_passing_allowed(dir) && xbox::part_mods(dir).size() == 2 && play(true) == sum({ kSeason, kSongs, kBug, { { "goal_horns/1.mp3", "newer" }, { "db/nhlng.db", "newer" } } }), "named, it is allowed and changes no file");
+
     server("season\t2026-27\n");
     check(play(true) == sum({ kSeason, kSeasonSongs, { { "db/nhlng.db", "newer" } } }), "online without the mods: the season with its songs");
     check(play(false) == Files{ { "goal_horns/1.mp3", "newer" } }, "a mod that is off at the server stays for offline");

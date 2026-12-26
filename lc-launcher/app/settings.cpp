@@ -308,7 +308,7 @@ void App::draw_settings(ImVec2 o, ImVec2 size)
         game_choice(c, kDeadRight, column);
         game_choice(c, kVibration, column);
         game_choice(c, kIcons, column);
-        game_switch(c, "gp7", "Icon passing", "icon_passing", false, column);
+        game_switch(c, "gp7", "Skill Stick with icon passing", "icon_passing", true, column);
         game_switch(c, "gp2", "Ignore extra controllers", "pad_mute_p2", false, column);
         game_switch(c, "gp3", "Keyboard and mouse in menus", "menu_kbm", true, column);
     }

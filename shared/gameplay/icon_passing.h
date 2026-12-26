@@ -127,7 +127,8 @@ inline std::array<uint16_t, 6> Icons(const std::array<bool, 6>& on_ice, int pass
 
 // --- the game's side (icon_passing.cpp) ---
 
-bool Enabled();  // the player's setting (icon_passing in the settings file)
+bool Allowed();  // the server has the mod on (the launcher sets NHL_ICON_PASSING_ALLOWED=0 when not)
+bool Enabled();  // allowed, and the player's setting (icon_passing in the settings file; on unless switched off)
 void SetEnabled(bool on);
 
 // A pad of the merged record goes to its controller (sub_8360E5B0; `position` 0-11 in the lineup,
