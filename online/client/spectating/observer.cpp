@@ -67,6 +67,7 @@ REX_EXTERN(__imp__sub_8313EA38);
 
 void CamGateMatchStart();     // online/client/netplay/sim_camera_gate.cpp
 void FightRulesStartMatch();  // online/client/match/fight_rules.cpp
+namespace nhl::icon_passing { void StartMatch(); }  // shared/gameplay/icon_passing.cpp
 void StoryBarrierMatchStart(uint8_t* base);  // online/client/netplay/story_barrier.cpp
 REX_EXTERN(__imp__sub_8330C890);
 REX_EXTERN(__imp__sub_8313D6C0);
@@ -613,6 +614,7 @@ extern "C" REX_FUNC(sub_8313E798) {
   nhl::det::SimRngStartMatch();
   CamGateMatchStart();
   FightRulesStartMatch();
+  nhl::icon_passing::StartMatch();
   StoryBarrierMatchStart(base);
   if (On()) {
     nhl::observer::ResetFeed();

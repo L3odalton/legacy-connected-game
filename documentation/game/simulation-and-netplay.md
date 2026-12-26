@@ -95,7 +95,9 @@ A guest function can have only one `REX_FUNC` / `REX_HOOK_RAW` definition, so se
 | `sub_83462E58` | NHLCameras vfn 0x280: "cut-in camera live" | `online/client/netplay/sim_camera_gate.cpp` | Sim |
 | `sub_834C6C90` | pre-faceoff cut-in creation | `online/client/netplay/sim_camera_gate.cpp` | Sim |
 | `sub_83462FE0` | NHLCameras vfn 0x1E8: requested (profile) camera id | `online/client/netplay/sim_camera_gate.cpp` | Sim |
+| `sub_8342FD70`, `sub_8342D238`, `sub_8360FB10` | icon passing | `shared/gameplay/icon_passing.cpp` | Sim, input |
 | `sub_83487298` | hybrid icing race after the goal-line crossing | `shared/gameplay/hybrid_icing.cpp` | Sim |
+| `sub_83475248`, `sub_834874C0` | hybrid icing: the red line at a release, the goalie's wave-off in the rules' icing step | `shared/gameplay/hybrid_icing.cpp` | Sim |
 | `sub_834665C0`, `sub_83468230`, `sub_83468D50`, `sub_834677A0`, `sub_83467988`, `sub_83454C70`, `sub_83454748` | camera director functions | `shared/gameplay/camera_director_lock.cpp` | Sim and render |
 | `sub_834469B0`, `sub_83447300`, `sub_83447C50` | shootout camera updates 1/2/3 | `shared/gameplay/shootout_camera.cpp` | Camera update, not sim state (thread inferred: render) |
 | `sub_8331B508`, `sub_83311140`, `sub_8330BEA0`, `sub_83384D08`, `sub_83322870`, `sub_833CCE18`, `sub_833CC3E0`, `sub_833FAE30`, `sub_829B3BB8`, `sub_83311BA8`, `sub_8331E470`, `sub_833C25B8`, `sub_8331A180`, `sub_83324440` | overtime, penalty box, lines | `shared/gameplay/overtime.cpp` | Sim (except `sub_829B3BB8`: HUD text, UI) |
@@ -336,9 +338,26 @@ All open from the start; UI-side (frontend), but values are saved with the pro.
 
 ### 6.3 Hybrid icing
 
+Ours is a rule of the season: it plays only when the season file names it (`rule = hybrid_icing`,
+[season-year.md](season-year.md)). With the game's own season, or a file without that line, EA's hybrid icing plays unchanged.
+
 `shared/gameplay/hybrid_icing.cpp` replaces the race decision in `sub_83487298`. The caller
 at 834877B0 checks the Hybrid setting, icing eligibility and goal-line crossing first.
-Other modes, shorthanded exemptions, touches and goalie waivers stay with the game.
+Other modes, shorthanded exemptions and touches stay with the game.
+
+Two more places follow the NHL rule while the setting is Hybrid (`nhl::icing::Hybrid`):
+
+- **The red line** (`sub_83475248`, at a release): the game lets a puck go 4 ft before the line
+  (`gAIRulesIcingCenterlineBufferDist`). That buffer is 0 for the comparison, so the puck has to touch the line: what
+  stays is half the line's width and the puck's radius, 0.24 m before the centre in all.
+- **The goalie** (`GoalieGoes`, before the icing step `sub_834874C0`): the game waves icing off when he is 10 ft from a
+  point 6 ft before the goal line, or behind that line, whatever he does there, and only until the puck crosses the goal
+  line. Now he also has to skate towards a place on the puck's forecast path that he can reach within two seconds (one
+  second when he goes up the ice, where the bench is), and it counts after the crossing too. Standing, going to the bench or back to his net does not wave it off. Not in his
+  net: byte +2337 of the goalie (`sub_833FDEE0`), as in the game's own test. Without a forecast the game's test decides.
+
+A skater's speed at body +0x50 is in metres per tick, 30 ticks a second. The two values are changed in the guest's
+memory only during the game's own call. The faceoff stays on the side of the puck; the NHL lets the other team choose.
 
 The original comparison subtracted `gAIRules_Hybrid_DefenceTolerance` from the defender's
 pickup tick. With the default six ticks, an attacker arriving at tick 20 lost to a defender
@@ -374,6 +393,9 @@ out\hybrid-icing\test.exe > out\hybrid-icing\checks.txt
 type out\hybrid-icing\checks.txt
 ```
 
+In matches, CPU against CPU: `tools\e2e\icing_rule_test.ps1 -GameRoot <game> -Case line|play|goalie|bench|original`
+(probe `shared/diagnostics/icing_probe.cpp`, `NHL_ICING_LOG=1`). One at a time: two games starting together hang.
+
 The controlled forecasts exercise 91 cases. Check these failure modes when changing the rule.
 
 - Teams, ends or wings reversed, a trailing skater with more momentum, a skater moving
@@ -386,6 +408,44 @@ The controlled forecasts exercise 91 cases. Check these failure modes when chang
   a stale phase or an invalid shooting side. Check the fallback for the same tie rule.
 - In game, check the pending signal, wave-off and whistle, and that unrelated modes and
   goalie waivers still work. For lockstep, both peers need the same simulation code.
+
+### Icon passing (`shared/gameplay/icon_passing.*`)
+
+Hold RT with the puck: the teammates show A, B, X, Y and RB, and the button passes to that one when it is let go, as a
+saucer pass once it was held for `kSaucerTicks`. RT alone passes as ever. Setting `icon_passing` (F1 > Controller, launcher),
+on by default. On the server it is a mod (page Game): while that is off the launcher starts an online game with
+`NHL_ICON_PASSING_ALLOWED=0`, which wins over the setting and takes the switch out of F1. Only the Skill Stick scheme has it, since the others pass with these buttons; opponents may play any scheme.
+
+- Buttons, as in NHL 27 (filmed 26.12.2026, five on five and six on five): LD is A, LW X, C Y, RW B, the extra attacker RB; RD
+  takes the button of the passer. When the goalie passes RD has RB (not filmed; it follows from the rule).
+- A goalie passes by icon while the puck is on his stick (the test of `sub_8348CB00`), not while he covers it. His passes stay on the ice.
+- Nothing is aimed in a pause (sub-state 3). What was aimed before is dropped: START ends the aiming, and so does a pause that
+  began since the last step (`PauseBegins`, from the latch `sub_82E268C0`). The game gets its cancel (LB) with it. In the pause it
+  keeps seeing the pad of before: the first tick after a pause runs on a pad staged while it was still on, and RT gone in that one was a pass.
+- **Sim.** `sub_8360E5B0` stores a merged pad with its controller, and the action tests read it there. `OnPad`
+  rewrites the buttons first, so no line change or player switch comes of an icon. All copies decide from
+  the merged pad and the simulation's state, once per A tick (`BeforeATick`). The sender's setting is bit 0x80 of the
+  pad's D-pad byte, set in `sub_8360FB10` while RT is down and taken out again in `OnPad`. Every copy needs a build with icon passing.
+- The pad's 12 bytes: buttons u16 (bits 0-11 buttons, 0x1000, 0xE000 how far RT is down), D-pad (low four bits), four stick
+  bytes, two unused by the wire, camera yaw (byte 9), two unused. The wire carries only buttons, D-pad, sticks and yaw.
+- With manual passing the strength comes from the pressure bits (`sub_8351AAD8`), and `sub_83521B18` passes once RT and the
+  pressure are both gone: the two are always shown or hidden together.
+- The game passes when RT is let go (manual passing) or when it goes down; in the second case RT is held back
+  until the player has chosen or lets go, so an ordinary pass leaves with the release.
+- `sub_8342FD70` passes. For a chosen teammate the receiver that `sub_8342D238` answers is replaced; a saucer pass goes
+  to `sub_8342F500` with type 2, which aims with the receiver's lead as for the CPU.
+- Pinned at the boards (`sub_8332DD68`) nothing is launched: `sub_8342E8B0` starts the move that kicks the puck away, for a
+  human by the angle at out+4 of `sub_8342D238`. That is set to the chosen teammate's direction (`sub_8337F178`), so the puck goes his
+  way, but the game knows only a few directions there and names no receiver. A saucer pass is a kick there, too.
+- State is reset at the netcode's StartMatch. LB cancels, as it does an ordinary pass
+  in the game itself: a fresh LB (action 33) at the top of `sub_83521B18` drops the strength and the pass of RT and RB
+  (`tools/e2e/pass_cancel_test.ps1`).
+- **Render.** `OnIndicators` projects the heads in the indicator update; `online/client/ui/nhl_icon_passing.cpp` draws the menus' button icons there
+  (`branding::LoadMenuImage`: a, b, x, y, rb; Xbox or PlayStation by the pad in use).
+- Tests: `tools/tests/test_icon_passing.cpp` (the button logic); on the dev build `tools/e2e/icon_passing_test.ps1` (a match
+  that passes by icon on its own, with pictures; `-Off` the setting off; `-Case six|goalie|pause`) and `tools/e2e/icon_passing_copies.ps1` (a second copy
+  with the setting off plays by the first one's pads and must reach the same state on every tick). Their variables:
+  `NHL_ICON_PASSING=0|1` (instead of the setting), `NHL_ICON_PASSING_TEST=1` (3: RT let go in a pause, `tools/e2e/icon_pause_test.ps1`), `NHL_ICON_PASSING_FEED=goalie|skater`, `NHL_ICON_PASSING_RECORD`, `NHL_ICON_PASSING_REPLAY`.
 
 ---
 

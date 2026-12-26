@@ -220,6 +220,7 @@ private:
     bool server_there = false;
     std::vector<xbox::Part> server_mods;            // the server's mods
     std::string server_title;                       // the server's season
+    std::string server_holds;                       // and what is in it
     void read_mods();
     void choose_roster(const std::string& r);
     void remove_row();

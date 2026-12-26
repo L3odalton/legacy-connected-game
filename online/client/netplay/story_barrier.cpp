@@ -63,6 +63,7 @@
 #include "online/client/network/online.h"
 #include "online/client/netplay/netplay.h"
 #include "online/client/diagnostics/probe.h"
+#include "shared/gameplay/icon_passing.h"
 #include "online/client/match/waiting_players.h"
 
 REX_EXTERN(__imp__sub_834D52F8);
@@ -311,6 +312,7 @@ extern "C" REX_FUNC(sub_82E268C0) {
                 nhl::probe::StreamIndex(), g_held_from, cur, req);
   }
   __imp__sub_82E268C0(ctx, base);
+  if (cur != 3 && REX_LOAD_U32(game + 0x2C) == 3) nhl::icon_passing::PauseBegins();
 }
 
 // The gated states' exits (table 0x83AA5B20, +8): STORYTELLER sub_83315EB8, PRE_FACEOFF

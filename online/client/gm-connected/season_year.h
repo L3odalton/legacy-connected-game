@@ -26,6 +26,13 @@ struct PPCContext;
 // The front end opened a mode: a league made now plays the season in use, with its salary cap.
 void nhl_season_reset(PPCContext& ctx, uint8_t* base);
 
+// The rules a season file brings (`rule = <name>`, one a line). A rule's code is in the game; without its name, and with
+// the game's own season, the game plays its own. Online everybody has the server's season, so the simulation may ask.
+struct nhl_season_rules {
+  bool hybrid_icing = false;  // shared/gameplay/hybrid_icing.h
+};
+const nhl_season_rules& nhl_season_rule();
+
 // The season in use, read when the game's files are mounted. No file: the game's own season.
 void nhl_season_load(const std::filesystem::path& file);
 

@@ -27,6 +27,7 @@ constexpr uint32_t kStateSeason = 110;       // legacy-connected: the league's f
 struct Cap { int32_t year; uint32_t floor, cap, lowest, rookie; };
 int32_t g_own = 0;  // the season file's
 std::vector<Cap> g_caps;
+nhl_season_rules g_rules;
 std::array<uint32_t, 2> g_table;  // the floor and the cap as last read from the table
 
 bool IsDay(int32_t day) { return day > 40000 && day < 73000; }  // 2009 .. 2099
@@ -34,8 +35,11 @@ bool IsDay(int32_t day) { return day > 40000 && day < 73000; }  // 2009 .. 2099
 
 int32_t nhl_season_day_number(int32_t year, int32_t month0, int32_t day0) { return nhl::season::DayNumber(year, month0, day0); }
 
+const nhl_season_rules& nhl_season_rule() { return g_rules; }
+
 void nhl_season_load(const std::filesystem::path& file) {
   g_own = 0;
+  g_rules = {};
   g_caps.clear();
   std::ifstream in(file);
   for (std::string line; std::getline(in, line);) {
@@ -45,6 +49,10 @@ void nhl_season_load(const std::filesystem::path& file) {
     if (name == "year") {
       int32_t year = 0;
       if (text >> year && year >= kFirst && year < 2100) g_own = year - kFirst;
+    } else if (name == "rule") {
+      std::string rule;
+      if (text >> rule && rule == "hybrid_icing") g_rules.hybrid_icing = true;
+      else REXLOG_INFO("[season] this game does not know the rule {}", rule);
     } else if (name == "cap") {
       Cap c{};
       if (text >> c.year >> c.floor >> c.cap >> c.lowest >> c.rookie && c.cap) g_caps.push_back(c);
@@ -52,7 +60,8 @@ void nhl_season_load(const std::filesystem::path& file) {
   }
   std::sort(g_caps.begin(), g_caps.end(), [](const Cap& a, const Cap& b) { return a.year < b.year; });
   nhl_season_k = g_own;
-  if (g_own) REXLOG_INFO("[season] the season in use is {}-{:02}, {} salary caps", kFirst + g_own, (kFirst + g_own + 1) % 100, g_caps.size());
+  if (g_own) REXLOG_INFO("[season] the season in use is {}-{:02}, {} salary caps, icing by {} rule", kFirst + g_own,
+                         (kFirst + g_own + 1) % 100, g_caps.size(), g_rules.hybrid_icing ? "the NHL's" : "the game's own");
 }
 
 // A new league, and the screens before it, take the cap from the defaults sub_82B5FAD8 reads from the table (0x83A15268

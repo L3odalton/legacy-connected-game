@@ -6,6 +6,14 @@ autumn. The data stays as it is; `nhl_season_k` (real first autumn - 2015) moves
 every year it shows (`online/client/gm-connected/season_year.cpp`, sites: stage `season` of
 `tools/codegen/gmc32_sites.py`). Without a season file k is 0 and nothing changes.
 
+## The rules of a season
+
+The season file names the rules it brings, one a line: `rule = hybrid_icing`. The code of each is in the game
+(`nhl_season_rule()`); one that is not named does not play. They belong to the file in use, not to the league: online
+everybody has the server's season, which the launcher lays over the game before every start. Two players must not have
+different ones in a match, as the simulation asks for them: after a season with other rules is put on the server, a game
+that was already running has the old ones until it is started again. The salary cap is not a `rule`: it is there with the `cap` lines.
+
 ## Where k comes from
 
 | Moment | k |

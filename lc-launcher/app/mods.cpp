@@ -75,6 +75,7 @@ void App::read_mods()
     mods = list_mods(at);
     server_there = has_server_roster(at);
     server_title = xbox::season_title(dir);
+    server_holds = server_there ? xbox::season_holds(dir) : "";
     server_mods = xbox::part_mods(dir);
     Ini ini;
     ini.load((dir / "nhl_settings.ini").wstring());
@@ -270,11 +271,11 @@ void App::draw_mods(ImVec2 o, ImVec2 size)
 
     // ---- the season
     text(p, "Season", 14, C.text, Font::Bold);
-    struct Choice { std::string id, name; bool added; };
+    struct Choice { std::string id, name, more; bool added; };
     std::vector<Choice> all;
-    if (server_there) all.push_back({ kServerRoster, server_title, false });
-    for (const ModInfo& m : mods) if (m.roster) all.push_back({ m.name, m.name, true });
-    all.push_back({ "", "Original", false });
+    if (server_there) all.push_back({ kServerRoster, server_title, server_holds, false });
+    for (const ModInfo& m : mods) if (m.roster) all.push_back({ m.name, m.name, "", true });
+    all.push_back({ "", "Original", "", false });
     ImVec2 a = p + ImVec2(0, 28 * S);
     panel(a, a + ImVec2(w, all.size() * rh));
     std::string take = roster;
@@ -292,7 +293,7 @@ void App::draw_mods(ImVec2 o, ImVec2 size)
         if (over) fill(a, C.hover);
         dl->AddCircle(dot, 8.5f * S, now ? C.accent : C.dim, 0, now ? 1.5f * S : S);
         if (now) dl->AddCircleFilled(dot, 4.5f * S, C.accent);
-        two_lines(a + ImVec2(pad + 30 * S, 0), all[i].name, "", w - 2 * pad - 70 * S);
+        two_lines(a + ImVec2(pad + 30 * S, 0), all[i].name, all[i].more, w - 2 * pad - 70 * S);
         if (all[i].added && dots(a, id, { "Remove" }) == 0) remove = id;
     }
     if (take != roster) choose_roster(take);

@@ -566,7 +566,8 @@ void App::start_game()
     if (ini.get("game", "skip_intro", "1") != "1") s.env.insert(s.env.end(), { { "NHL_LC_INTRO", "1" }, { "NHL_MENU_SPEED", "0" } });
     if (online) {
         s.env.insert(s.env.end(), { { "NHL_ONLINE", "1" }, { "NHL_ONLINE_SERVER", kBind }, { "NHL_ONLINE_IP", kBind },
-                                    { "NHL_ONLINE_TUNNEL", kTunnel }, { "NHL_PROFILE_NAME", name }, { "NHL_OT_REALTIME", "1" } });
+                                    { "NHL_ONLINE_TUNNEL", kTunnel }, { "NHL_PROFILE_NAME", name }, { "NHL_OT_REALTIME", "1" },
+                                    { "NHL_ICON_PASSING_ALLOWED", xbox::icon_passing_allowed(dir) ? "1" : "0" } });
     } else {
         s.env.insert(s.env.end(), { { "NHL_ONLINE", "0" }, { "NHL_OT_REALTIME", ini.get("game", "ot_realtime", "0") == "1" ? "1" : "0" } });
     }

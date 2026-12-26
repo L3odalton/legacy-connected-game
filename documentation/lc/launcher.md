@@ -25,6 +25,10 @@ names the parts that are on. `xbox::parts_on` (`app/xbox.cpp`) is the only place
 `xbox::prepare` links them into the game's `_mods` in the order season, goal songs, scorebug, soundtrack. A player can add the
 same files as mods.
 
+The server's mod Icon passing has no files, as its code is in the game: `server.txt` names it (`icon_passing`) while it is on, and
+`xbox::icon_passing_allowed` reads that before an online game. The player's own switch is Settings > Controller
+(`icon_passing` in `xbox/nhl_enhancements.ini`); offline it alone decides.
+
 ## Logs
 
 Per start: `logs/game_<time>.launcher.log`, `.lcconnect.log`, `.out.log`, `.err.log`.

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <bit>
+#include <cmath>
 #include <cstdint>
 
 namespace nhl::icing {
@@ -10,6 +11,14 @@ namespace nhl::icing {
 enum class Decision { Stock, Pending, Wave, Icing };
 constexpr uint32_t kRules = 0x83C85EE0;
 constexpr uint32_t kPhase = kRules + 0x3D;
+constexpr uint32_t kSettings = 0x83C1D218;            // -> +16: 0 off, 1 touch, 2 no touch, 3 hybrid
+constexpr uint32_t kForceHybrid = 0x83C95BF0 + 29;    // gIcing_ForceHybridSubRule
+constexpr uint32_t kLineBuffer = 0x83C96478 + 40;     // gAIRulesIcingCenterlineBufferDist, feet
+constexpr uint32_t kGoalieWaives = 0x83C96FF0 + 29;   // gWaiveIcingIfGoalieGoesToPlayPuck
+constexpr uint32_t kAreaCentre = 0x83C97F88 + 40;     // gGoalieWaiveIcingCenter, feet before the goal line
+constexpr uint32_t kAreaRadius = 0x83C97164 + 40;     // gGoalieWaiveIcingRadius, feet
+constexpr uint32_t kAreaBehind = 0x83C982B4 + 40;     // gGoalieWaiveIcingZ, feet behind the goal line
+constexpr uint32_t kTeams = 0x83C1D26C;               // the two teams: +196 the way they attack, +424 seven players on the ice
 constexpr uint32_t kWorld = 0x83C1E89C;
 constexpr uint32_t kGoalLine = 0x83C97D40;
 constexpr uint32_t kPlayableHeightFeet = 0x83D095D8;
@@ -134,6 +143,66 @@ Decision Decide(const Memory& mem) {
     if (result != Decision::Stock) return result;
   }
   return Compare(mem, race, attack, ai, 0, height);
+}
+
+template <class Memory>
+bool Hybrid(const Memory& mem) {
+  const uint32_t settings = mem.Word(kSettings);
+  if (!Valid(settings)) return false;
+  const uint32_t icing = mem.Word(settings + 16);
+  return icing == 3 || (icing && mem.Byte(kForceHybrid));
+}
+
+// Rule 81.3: no icing once the goalie of the team being iced leaves his net to play the puck, before or after it
+// crosses the goal line. One on his way to the bench, or back to his net from there, does not count.
+// Stock: no forecast to judge by, the game's own test (his place alone) decides.
+enum class Goalie { Stock, Stays, Plays };
+
+template <class Memory>
+Goalie GoalieGoes(const Memory& mem) {
+  constexpr float kReach = 2, kTouch = 1, kMoving = 1.f / 30;  // metres, metres, metres per tick (30 a second)
+  const uint32_t attack = mem.Byte(kRules + 0x3C), phase = mem.Byte(kPhase);
+  if (attack > 1 || (phase != 1 && phase != 2)) return Goalie::Stock;
+  const uint32_t world = mem.Word(kWorld), manager = Valid(world) ? mem.Word(world + 0x1A8) : 0;
+  const uint32_t ai = Valid(manager) ? mem.Word(manager + 0x20) : 0;
+  const uint32_t us = mem.Word(kTeams + 4 * attack), them = mem.Word(kTeams + 4 - 4 * attack);
+  if (!Valid(ai) || mem.Word(ai) != kForecastVtable || mem.Byte(ai + 4) || !Valid(us) || !Valid(them)) return Goalie::Stock;
+
+  uint32_t goalie = 0;
+  for (uint32_t i = 0; i < 7 && !goalie; ++i) {
+    const uint32_t p = mem.Word(them + 424 + 4 * i);
+    if (Valid(p) && mem.Word(p + 0x28) == 1) goalie = p;
+  }
+  const uint32_t body = goalie ? mem.Word(goalie + 0x20) : 0;
+  if (!Valid(body)) return Goalie::Stays;  // pulled
+  // Along the ice, z towards his goal.
+  const float end = Float(mem, us + 196) < 0 ? -1.f : 1.f, goal = Float(mem, kGoalLine);
+  const float x = Float(mem, body + 0x30), z = Float(mem, body + 0x38) * end;
+  const float vx = Float(mem, body + 0x50), vz = Float(mem, body + 0x58) * end;  // per tick
+
+  if (mem.Byte(goalie + 2337)) return Goalie::Stays;  // in his net
+  const bool behind = z > goal + Float(mem, kAreaBehind) * kFoot;
+  const bool away = Square(x) + Square(z - goal + Float(mem, kAreaCentre) * kFoot) > Square(Float(mem, kAreaRadius) * kFoot);
+  if (!behind && !away) return Goalie::Stays;
+
+  const float speed = std::sqrt(Square(vx) + Square(vz));
+  if (!(speed >= kMoving)) return Goalie::Stays;
+  // On the way back to his net, only a puck on this side of it draws him.
+  const float net = std::sqrt(Square(x) + Square(goal - z));
+  const bool home = -x * vx + (goal - z) * vz > .8f * speed * net;
+  // Up the ice he may be leaving for the bench: there he has to meet the puck, and soon.
+  const bool out = vz < -.5f * speed;
+  const uint32_t ahead = out ? 30 : 60;
+  const float reach = out ? kTouch : kReach;
+  for (uint32_t t = 0; t <= ahead; ++t) {
+    const uint32_t puck = ai + 0x30 + 16 * t;
+    const float dx = Float(mem, puck) - x, dz = Float(mem, puck + 8) * end - z;
+    const float distance = std::sqrt(Square(dx) + Square(dz));
+    if (!t && distance < kTouch) return Goalie::Plays;
+    if (distance > reach + speed * float(t) || (home && distance >= net)) continue;
+    if (dx * vx + dz * vz > .7f * speed * distance) return Goalie::Plays;
+  }
+  return Goalie::Stays;
 }
 
 }  // namespace nhl::icing

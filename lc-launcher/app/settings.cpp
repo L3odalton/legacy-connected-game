@@ -295,11 +295,12 @@ void App::draw_settings(ImVec2 o, ImVec2 size)
     c.open(two ? left + ImVec2(c.w + gap, 0) : ImVec2(left.x, c.p.y + 24 * S), "Installation", 2 * Cards::kRow * S);
     if (put("open", "Folder", plat::utf8(dir), "Open")) plat::open(dir);
     if (put("repair", "Game files", "Xbox 360 disc", "Repair", !locked() && !getting)) repair();
-    c.open(ImVec2(c.p.x, c.p.y + 24 * S), "Controller", 6 * Cards::kRow * S);
+    c.open(ImVec2(c.p.x, c.p.y + 24 * S), "Controller", 7 * Cards::kRow * S);
     game_choice(c, kDeadLeft, column);
     game_choice(c, kDeadRight, column);
     game_choice(c, kVibration, column);
     game_choice(c, kIcons, column);
+    game_switch(c, "gp7", "Skill Stick with icon passing", "icon_passing", true, column);
     game_switch(c, "gp2", "Ignore extra controllers", "pad_mute_p2", false, column);
     game_switch(c, "gp3", "Keyboard and mouse in menus", "menu_kbm", true, column);
     columns_end();
