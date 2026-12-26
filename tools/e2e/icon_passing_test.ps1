@@ -69,10 +69,12 @@ $seen = @(Select-String -Path $log -Pattern '\[icon-pass\] player (-?\d+) to (-?
     ForEach-Object { $g = $_.Matches[0].Groups; [pscustomobject]@{ Saucer = $g[3].Success; Him = $g[4].Value -eq "him"; Line = $_.Line } })
 $wrong = @($seen | Where-Object { -not $_.Him })
 $saucers = @($seen | Where-Object Saucer)
+# In some moves the skater kicks the puck away instead: towards the chosen one, but the game names no receiver.
+$kicks = @(Select-String -Path $log -Pattern '\[icon-pass\] player -?\d+ kicks towards -?\d+')
 $tries = @(Select-String -Path $log -Pattern '\[icon-test\] turn').Count
-$ok = if ($Off) { $tries -gt 0 -and -not $seen.Count }
+$ok = if ($Off) { $tries -gt 0 -and -not $seen.Count -and -not $kicks.Count }
       else { $seen.Count -ge $Passes -and -not $wrong.Count -and $saucers.Count -and $saucers.Count -lt $seen.Count }
-$report = @($seen.Line) + @("setting $(if ($Off) { 'off' } else { 'on' }), $tries tries: $($seen.Count) passes by icon (saucer $($saucers.Count)), to another player $($wrong.Count)",
+$report = @($seen.Line) + @($kicks.Line) + @("setting $(if ($Off) { 'off' } else { 'on' }), $tries tries: $($seen.Count) passes by icon (saucer $($saucers.Count)), to another player $($wrong.Count); ticks asking for a kick $($kicks.Count)",
                            "result: $(if ($ok) { 'PASS' } else { 'FAIL' })")
 Set-Content (Join-Path $run "icon_passing.txt") $report
 $report | Select-Object -Last 30 | ForEach-Object { Write-Host "[icon-test] $_" }

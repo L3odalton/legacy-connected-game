@@ -240,9 +240,17 @@ extern "C" REX_FUNC(sub_8360FB10) {
 }
 
 extern "C" REX_FUNC(sub_8342D238) {
-  const uint32_t out = ctx.r4.u32;
+  const uint32_t passer = ctx.r3.u32, out = ctx.r4.u32, mate = nhl::icon_passing::g_receiver;
   __imp__sub_8342D238(ctx, base);
-  if (nhl::icon_passing::g_receiver) REX_STORE_U32(out, nhl::icon_passing::g_receiver);
+  if (!mate) return;
+  REX_STORE_U32(out, mate);
+  // Pinned at the boards a human kicks the puck by the angle alone, the stick's: the one to the teammate.
+  rex::CallFrame to(ctx);
+  to.ctx.r1.u32 -= 0x70;
+  to.ctx.r3.u64 = out + 4;
+  to.ctx.r4.u64 = passer;
+  to.ctx.r5.u64 = mate;
+  sub_8337F178(to.ctx, base);
 }
 
 extern "C" REX_FUNC(sub_8342FD70) {
@@ -252,15 +260,16 @@ extern "C" REX_FUNC(sub_8342FD70) {
   const uint32_t mate = ctx.r5.u32 == 1 ? Chosen(base, passer, &saucer) : 0;
   if (!mate) return __imp__sub_8342FD70(ctx, base);
 
-  bool lifted = false;
-  if (saucer) {
-    // In some moves the game launches without aiming (sub_8332DD68): then the ordinary way.
+  // In some moves (sub_8332DD68: pinned at the boards) no pass is launched. The game begins a kick, along the ice.
+  bool kick = false;
+  {
     rex::CallFrame ask(ctx);
     ask.ctx.r1.u32 -= 0x70;
     ask.ctx.r3.u64 = REX_LOAD_U32(passer + 80);
     sub_8332DD68(ask.ctx, base);
-    lifted = !(ask.ctx.r3.u32 & 0xFF);
+    kick = ask.ctx.r3.u32 & 0xFF;
   }
+  const bool lifted = saucer && !kick;
   if (lifted) {
     ctx.r4.u64 = mate;
     ctx.r5.u64 = 2;
@@ -270,7 +279,10 @@ extern "C" REX_FUNC(sub_8342FD70) {
     __imp__sub_8342FD70(ctx, base);
     g_receiver = 0;
   }
-  if (ctx.r3.u32 & 0xFF)  // asked again until the puck has left the stick
+  if (!(ctx.r3.u32 & 0xFF)) return;  // asked again until the puck has left the stick
+  if (kick)
+    REXLOG_INFO("[icon-pass] player {} kicks towards {}", int8_t(REX_LOAD_U8(passer + 57)), int8_t(REX_LOAD_U8(mate + 57)));
+  else
     REXLOG_INFO("[icon-pass] player {} to {}{}, launched to {}", int8_t(REX_LOAD_U8(passer + 57)),
                 int8_t(REX_LOAD_U8(mate + 57)), lifted ? " saucer" : "", REX_LOAD_U32(kLaunched) == mate ? "him" : "another");
 }
