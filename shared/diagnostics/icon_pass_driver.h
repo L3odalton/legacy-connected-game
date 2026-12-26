@@ -7,6 +7,8 @@ namespace nhl::icon_pass_driver {
 bool On();
 // Simulation thread, each input tick: where the pad's skater and the puck are.
 void Look(uint8_t* base, uint32_t position, bool has_puck);
+// The game began to kick the puck away for a chosen teammate.
+void Kicked(uint8_t* base, uint32_t passer, uint32_t mate);
 // The captured 12-byte pad: what the driver does with it.
 void Play(uint8_t* base, uint32_t pad);
 // A pad of the record, before anything reads it. NHL_ICON_PASSING_RECORD=<file> writes them down;

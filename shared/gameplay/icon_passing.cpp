@@ -280,6 +280,7 @@ extern "C" REX_FUNC(sub_8342FD70) {
     g_receiver = 0;
   }
   if (!(ctx.r3.u32 & 0xFF)) return;  // asked again until the puck has left the stick
+  if (kick && icon_pass_driver::On()) icon_pass_driver::Kicked(base, passer, mate);
   if (kick)
     REXLOG_INFO("[icon-pass] player {} kicks towards {}", int8_t(REX_LOAD_U8(passer + 57)), int8_t(REX_LOAD_U8(mate + 57)));
   else

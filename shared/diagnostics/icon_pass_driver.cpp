@@ -46,7 +46,28 @@ static bool Cancels() {
   return on;
 }
 
+// Where the puck went within a second of a kick, against the way to the chosen teammate.
+static Place g_kick_from, g_kick_to;
+static int g_kick_ticks = 0;
+
+void Kicked(uint8_t* base, uint32_t passer, uint32_t mate) {
+  if (g_kick_ticks) return;
+  g_kick_from = At(base, passer), g_kick_to = At(base, mate), g_kick_ticks = 1;
+}
+
+static void FollowKick(uint8_t* base) {
+  if (!g_kick_ticks) return;
+  const Place puck = At(base, REX_LOAD_U32(kPuck));
+  const float x = puck.x - g_kick_from.x, z = puck.z - g_kick_from.z, d = std::hypot(x, z);
+  if (d < 4 && ++g_kick_ticks < 60) return;
+  g_kick_ticks = 0;
+  const float tx = g_kick_to.x - g_kick_from.x, tz = g_kick_to.z - g_kick_from.z;
+  const float off = std::abs(std::atan2(tx * z - tz * x, tx * x + tz * z)) * 57.29578f;
+  REXLOG_INFO("[icon-test] the kicked puck is {:.1f} m away, {:.0f} degrees off the chosen one at {:.1f} m", d, off, std::hypot(tx, tz));
+}
+
 void Look(uint8_t* base, uint32_t position, bool has_puck) {
+  FollowKick(base);
   g_puck.store(has_puck);
   uint32_t me = 0;
   for (uint32_t team = 0; team < 2 && !me; ++team)
