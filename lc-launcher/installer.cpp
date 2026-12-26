@@ -22,7 +22,7 @@
 #include "self_decrypt.h"
 #include "sfo.h"
 #include "stock_roster.h"
-#include "../../ps3recomp/ps3recomp-master/libs/system/ps3_psf.h"   // the port's own PARAM.SFO writer (#257)
+#include "third_party/ps3recomp/ps3_psf.h"   // the port's own PARAM.SFO writer (#257)
 
 namespace fs = std::filesystem;
 

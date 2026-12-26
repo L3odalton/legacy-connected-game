@@ -1,9 +1,7 @@
-# Launcher: the new launcher (SDL3 instead of Win32 and Direct3D 11, so it can follow the
-# game to Linux). It replaces ../main.cpp and ../ui.cpp page by page and shares the
-# installer core in the folder above. Everything that belongs to one system is in plat_*.cpp.
-# Build: tools\devenv.cmd cmake -S nhl\launcher\app -B nhl\build_app -G Ninja
+# The launcher of Legacy Connected (SDL3 and Dear ImGui). Everything that belongs to one system is in plat_*.cpp.
+# Build: lc-launcher\tools\devenv.cmd cmake -S lc-launcher\app -B out\launcher -G Ninja
 #          -DCMAKE_C_COMPILER=clang-cl -DCMAKE_CXX_COMPILER=clang-cl -DCMAKE_BUILD_TYPE=Release
-#        tools\devenv.cmd cmake --build nhl\build_app
+#        lc-launcher\tools\devenv.cmd cmake --build out\launcher
 cmake_minimum_required(VERSION 3.24)
 project(Launcher C CXX RC)
 
@@ -12,7 +10,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded")   # static CRT: one exe, no redist
 
 # SDL3 from its release archive: the copy in toolchain\ when there is one, else from GitHub.
-set(SDL_ZIP ${CMAKE_CURRENT_SOURCE_DIR}/../../../toolchain/SDL3-3.4.20.zip)
+set(SDL_ZIP ${CMAKE_CURRENT_SOURCE_DIR}/../../toolchain/SDL3-3.4.20.zip)
 if(NOT EXISTS ${SDL_ZIP})
     set(SDL_ZIP https://github.com/libsdl-org/SDL/releases/download/release-3.4.20/SDL3-3.4.20.zip)
 endif()
@@ -52,10 +50,6 @@ target_link_libraries(launcher_parts PUBLIC SDL3::SDL3-static bcrypt ole32 oleau
 
 add_executable(Launcher WIN32 main.cpp app.rc)
 target_link_libraries(Launcher PRIVATE launcher_parts)
-
-# For tools/build_launcher.py: the decrypted EBOOT out of the update.
-add_executable(eboot eboot.cpp)
-target_link_libraries(eboot PRIVATE launcher_parts)
 
 # The same program driven by a script (keys, pictures of the window), see test_script in main.cpp.
 add_executable(launcher_test WIN32 main.cpp app.rc)

@@ -113,3 +113,6 @@ node-keys.txt
 /tools/blazeserver/
 /tools/matchserver/
 /tools/zamboni/
+
+# The compiler (LLVM) and downloaded parts of the launcher
+/toolchain/

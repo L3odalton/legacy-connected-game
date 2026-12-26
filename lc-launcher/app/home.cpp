@@ -23,7 +23,7 @@
 #define STBI_NO_STDIO
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wunused-function"
-#include "../../../ps3recomp/ps3recomp-master/libs/codec/stb_image.h"
+#include "../third_party/stb/stb_image.h"
 #pragma clang diagnostic pop
 
 using namespace look;
