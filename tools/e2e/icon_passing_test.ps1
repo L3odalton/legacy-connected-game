@@ -12,7 +12,7 @@ param(
     [Parameter(Mandatory = $true)][string]$GameRoot,
     [string]$Exe = "out\build\win-amd64-vk-opt\nhllegacy.exe",
     [string]$Tag = "icon-passing",
-    [int]$Seconds = 60,
+    [int]$Seconds = 60, [int]$Seed = 7,
     [int]$Passes = 5,
     [switch]$Off,
     [switch]$PlayStation,   # the pad says it is one: its icons
@@ -36,7 +36,7 @@ if ($PlayStation) {
 }
 $bench = Start-Process powershell -PassThru -WindowStyle Hidden -RedirectStandardOutput "$run.txt" -ArgumentList (
     "-NoProfile -ExecutionPolicy Bypass -File `"$(Join-Path $PSScriptRoot 'bench_playnow.ps1')`" -GameRoot `"$GameRoot`" " +
-    "-Exe `"$Exe`" -Tag $Tag $walk -FpsCap 60 -Seconds $Seconds -Env `"$($vars -join ',')`"")
+    "-Exe `"$Exe`" -Tag $Tag $walk -FpsCap 60 -Seconds $Seconds -Seed $Seed -Env `"$($vars -join ',')`"")
 
 # The dev pad's "shot" is the game's picture without the icons, so the window itself is taken.
 Add-Type -ReferencedAssemblies System.Drawing @'
