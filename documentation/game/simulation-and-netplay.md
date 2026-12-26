@@ -95,6 +95,7 @@ A guest function can have only one `REX_FUNC` / `REX_HOOK_RAW` definition, so se
 | `sub_83462E58` | NHLCameras vfn 0x280: "cut-in camera live" | `online/client/netplay/sim_camera_gate.cpp` | Sim |
 | `sub_834C6C90` | pre-faceoff cut-in creation | `online/client/netplay/sim_camera_gate.cpp` | Sim |
 | `sub_83462FE0` | NHLCameras vfn 0x1E8: requested (profile) camera id | `online/client/netplay/sim_camera_gate.cpp` | Sim |
+| `sub_8342FD70`, `sub_8342D238`, `sub_8360FB10` | icon passing | `shared/gameplay/icon_passing.cpp` | Sim, input |
 | `sub_83487298` | hybrid icing race after the goal-line crossing | `shared/gameplay/hybrid_icing.cpp` | Sim |
 | `sub_834665C0`, `sub_83468230`, `sub_83468D50`, `sub_834677A0`, `sub_83467988`, `sub_83454C70`, `sub_83454748` | camera director functions | `shared/gameplay/camera_director_lock.cpp` | Sim and render |
 | `sub_834469B0`, `sub_83447300`, `sub_83447C50` | shootout camera updates 1/2/3 | `shared/gameplay/shootout_camera.cpp` | Camera update, not sim state (thread inferred: render) |
@@ -386,6 +387,32 @@ The controlled forecasts exercise 91 cases. Check these failure modes when chang
   a stale phase or an invalid shooting side. Check the fallback for the same tie rule.
 - In game, check the pending signal, wave-off and whistle, and that unrelated modes and
   goalie waivers still work. For lockstep, both peers need the same simulation code.
+
+### Icon passing (`shared/gameplay/icon_passing.*`)
+
+Hold RT with the puck: the teammates show A, B, X and Y, and the button passes to that one, held down
+(`kSaucerTicks`) as a saucer pass. RT alone passes as ever. Setting `icon_passing` (F1 > Controller, launcher),
+off by default. Only the Skill Stick scheme has it, since the others pass with these buttons; opponents may play any scheme.
+
+- Buttons: LD is A, LW X, C Y, RW B; RD takes the passer's own button. With an extra attacker one teammate has none.
+- **Sim.** `sub_8360E5B0` stores a merged pad with its controller, and the action tests read it there. `OnPad`
+  rewrites the buttons first, so no line change or player switch comes of an icon. All copies decide from
+  the merged pad and the simulation's state, once per A tick (`BeforeATick`). The sender's setting is bit 0x80 of the
+  pad's D-pad byte, set in `sub_8360FB10` while RT is down and taken out again in `OnPad`. Every copy needs a build with icon passing.
+- The pad's 12 bytes: buttons u16 (bits 0-11 buttons, 0x1000, 0xE000 how far RT is down), D-pad (low four bits), four stick
+  bytes, two unused by the wire, camera yaw (byte 9), two unused. The wire carries only buttons, D-pad, sticks and yaw.
+- With manual passing the strength comes from the pressure bits (`sub_8351AAD8`), and `sub_83521B18` passes once RT and the
+  pressure are both gone: the two are always shown or hidden together.
+- The game passes when RT is let go (manual passing) or when it goes down; in the second case RT is held back
+  until the player has chosen or lets go, so an ordinary pass leaves with the release.
+- `sub_8342FD70` passes. For a chosen teammate the receiver that `sub_8342D238` answers is replaced; a saucer pass goes
+  to `sub_8342F500` with type 2, which aims with the receiver's lead as for the CPU.
+- State is reset at the netcode's StartMatch. LB cancels. A goalie's pass is the game's own.
+- **Render.** `OnIndicators` projects the heads in the indicator update; `online/client/ui/nhl_icon_passing.cpp` draws.
+- Tests: `tools/tests/test_icon_passing.cpp` (the button logic); on the dev build `tools/e2e/icon_passing_test.ps1` (a match
+  that passes by icon on its own, with pictures; `-Off` the setting off) and `tools/e2e/icon_passing_copies.ps1` (a second copy
+  with the setting off plays by the first one's pads and must reach the same state on every tick). Their variables:
+  `NHL_ICON_PASSING=0|1`, `NHL_ICON_PASSING_TEST=1`, `NHL_ICON_PASSING_RECORD`, `NHL_ICON_PASSING_REPLAY`.
 
 ---
 

@@ -367,6 +367,9 @@ if(NHLLEGACY_VULKAN_BACKEND)
     target_sources(nhllegacy PRIVATE shared/gameplay/hybrid_icing.cpp)
     set_source_files_properties(shared/gameplay/hybrid_icing.cpp PROPERTIES
         COMPILE_OPTIONS "$<$<CXX_COMPILER_ID:Clang,GNU>:-ffp-contract=off>")
+    # Icon passing: RT and a face button pass to the teammate who shows it.
+    target_sources(nhllegacy PRIVATE shared/gameplay/icon_passing.cpp shared/diagnostics/icon_pass_driver.cpp
+                                    online/client/ui/nhl_icon_passing.cpp)
     # Team Play controller handoff when Club Rules are off.
     target_sources(nhllegacy PRIVATE online/client/match/team_play_lines.cpp)
     # PWHL expansion: the changed game functions (tools/codegen/pwhl_gen.py, documentation/game/pwhl.md); its

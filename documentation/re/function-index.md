@@ -1,7 +1,7 @@
 # Guest function index (sub_XXXXXXXX)
 
 Catalog of every guest (Xbox 360 PowerPC) function address that the host-side C++ in `offline/`, `online/client/` and `shared/`, `shared/renderer/` and `shared/gpu/` names, hooks or calls. Generated code (`generated/`, `*.gen.cpp`) is excluded: it is the recompiled game itself (see [build-and-sdk](../build-and-sdk.md)).
-**The table lists 724 unique function addresses.** An asterisk marks addresses that appear only as a macro argument.
+**The table lists 729 unique function addresses.** An asterisk marks addresses that appear only as a macro argument.
 Companion files: [function-index-subsystems.md](function-index-subsystems.md) (same addresses grouped by subsystem) and [function-index-globals.md](function-index-globals.md) (guest data and other 0x8xxxxxxx addresses). Hook mechanics: [hooking-guide.md](hooking-guide.md). Game-side behaviour: [../game/simulation-and-netplay.md](../game/simulation-and-netplay.md), [../online/spectating.md](../online/spectating.md), [../online/gm-connected.md](../online/gm-connected.md).
 
 ## How to read the table
@@ -653,6 +653,7 @@ Companion files: [function-index-subsystems.md](function-index-subsystems.md) (s
 | `83328858` | Loads all forty skaters' ratings at the match's start. | named in comments only | online/client/spectating/midjoin_pro.cpp | sim |
 | `8332AF40` | Copies tuning values into one player's AI object (+64, +68, +72, +96), 41 times at the match load from `sub_83403AE8`. | hooked | shared/runtime/ai_tuning_guard.cpp | match load |
 | `8332D5D0` | Picks a skater's animation object kind into +7360 (writes 8 first; 0 normal, 1 bench, 3 fighter, 4 ragdoll). | named in comments only | anim_object_guard.cpp | sim (lockstep-sensitive) |
+| `8332DD68` | In some moves a skater passes without aiming (asked with his animation) | called / referenced in code | shared/gameplay/icon_passing.cpp | simulation; lockstep-sensitive |
 | `83354070` | Makes a skater's normal (kind 0) animation object. | called / referenced in code | anim_object_guard.cpp | sim (lockstep-sensitive) |
 | `83354100` | Makes the animation object of the kind at the skater's +7360 (kind 8 makes none); guarded when called from sub_83355BE8 (NHL_ANIM_GUARD). | hooked | anim_object_guard.cpp | sim (lockstep-sensitive) |
 | `83355BE8` | Makes a skater's animation object (+3404) when it has none, then calls through it; reached from the faceoff placement sub_833DEAE0. A null object crashed both copies (guest 0x0). | named in comments only | anim_object_guard.cpp | sim (lockstep-sensitive) |
@@ -689,6 +690,9 @@ Companion files: [function-index-subsystems.md](function-index-subsystems.md) (s
 | `8341C8C8` | Capture point: the restore sub_83426430(mgr) calls sub_8341C8C8(mgr, archive) at 0x834264A8, after its archive swap, so r4 there is exactly the archive about to be read. | hooked | online/c1_capture.cpp | diagnostic or checkpoint capture, env-gated |
 | `8341EFE8` | sub_8341EFE8(player): the player leaves his on-ice place (+504), as a changing player who reaches the bench does (sub_833BFAB8 at 0x833C008C, which also clears his change table entry +312). NHL_TEST_LINE_CHANGE calls it. | called | online/client/match/team_play_lines.cpp | sim (lockstep-sensitive), test only |
 | `83426430` | Capture point: the restore sub_83426430(mgr) calls sub_8341C8C8(mgr, archive) at 0x834264A8, after its archive swap, so r4 there is exactly the archive about to be read. | hooked | online/c1_capture.cpp, online/observer_join.cpp | diagnostic or checkpoint capture, env-gated; spectator copy only |
+| `8342D238` | Picks the receiver of a pass: {player, angle} | hooked | shared/gameplay/icon_passing.cpp | simulation; lockstep-sensitive |
+| `8342F500` | Passes to a given receiver, with the lead worked out: r4 receiver, f1 strength, r5 type (1 ice, 2 saucer) | called / referenced in code | shared/gameplay/icon_passing.cpp | simulation; lockstep-sensitive |
+| `8342FD70` | A pass: r3 passer, f1 strength, r5 type; the receiver from 8342D238 | hooked | shared/gameplay/icon_passing.cpp | simulation; lockstep-sensitive |
 | `83431398` | ...b_83447300 / sub_83447C50; the Medium, Classic, Through-the-boards, Ice and Low presets) frame the player sub_83431398() returns (the shooter) and mirror his position along the rink when byte +833 of the camera ... | called / referenced in code | shootout_camera.cpp | mixed render/sim threads |
 | `834325B8` | (unknown exact role) camera-director function probed by NHL_CAM_PROBE (reader of camera state +833 or cut-in code) | hooked | camera_probe.cpp | diagnostic, env-gated (NHL_CAM_PROBE) |
 | `83434428` | sub_834665C0 reads the orientation into +833, then asks vf+84 (sub_83434428) for the orientation of situations 1 and 12, which WRITES each answer into +458, reads it back into +834 / +835 and finally puts +833 back ... | hooked | camera_director_lock.cpp, camera_probe.cpp | mixed render/sim threads; diagnostic, env-gated |
@@ -771,6 +775,7 @@ Companion files: [function-index-subsystems.md](function-index-subsystems.md) (s
 | `8360E4D8` | The own-flag writers (sub_8360D630, sub_8360E4D8) are already off: observer.cpp clears the slot's valid byte after SetLocalSlot. | named in comments only | online/observer_alias.cpp | spectator copy only |
 | `8360E5B0` | sub_8360E5B0(controller, pad): applies one 12-byte pad of the record (u16 buttons first; bits 0-11 are buttons) over the controller's current pad at +0x14. | hooked | online/probe.cpp | diagnostic or checkpoint capture, env-gated |
 | `8360E7D8` | ...he one before: sampled the guest's XamInputGetState poll returns it (its input thread, ~120 Hz); consumed sub_8360E7D8 applies a record whose pad gains a button (sub_8360E5B0: the new pad against the ... | named in comments only | online/probe.cpp | diagnostic or checkpoint capture, env-gated |
+| `8360FB10` | Builds the record's 12-byte pad of a local player | hooked | shared/gameplay/icon_passing.cpp | simulation; lockstep-sensitive |
 | `83610A68` | (unknown) name-tag draw path (name_tag_hooks.cpp) | hooked | name_tag_hooks.cpp | render thread / draw path (UI only, no sim state) |
 | `83611040` | Projects a point: out = (x, y, z, 1) times the 4x4 matrix at r5 (rows of 4 floats), divided by w; the indicator update's screen placement (the scorer card does the same on the host). | named in comments only | scorer_banner.cpp | render |
 | `836110E8` | Outdoors: the rink a game loads is its arena's stadium (sub_836110E8: the game's arena object, game *0x83BFE99C + 44, its stadium id at +96; | hooked | online/three_on_three.cpp | session setup |

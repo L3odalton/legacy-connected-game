@@ -20,6 +20,7 @@
 #include "shared/frontend/branding.h"
 #include "online/client/social/chat.h"
 #include "shared/frontend/modern_teams.h"
+#include "shared/gameplay/icon_passing.h"
 #include "shared/input/pad_tuning.h"
 #include "shared/input/ps_buttons.h"
 #include <map>

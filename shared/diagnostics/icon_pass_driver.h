@@ -1,0 +1,15 @@
+#pragma once
+// NHL_ICON_PASSING_TEST=1 (dev build): plays for the local pad so that icon passes happen unattended
+// (tools/e2e/icon_passing_test.ps1).
+#include <cstdint>
+
+namespace nhl::icon_pass_driver {
+bool On();
+// Simulation thread, each input tick: where the pad's skater and the puck are.
+void Look(uint8_t* base, uint32_t position, bool has_puck);
+// The captured 12-byte pad: what the driver does with it.
+void Play(uint8_t* base, uint32_t pad);
+// A pad of the record, before anything reads it. NHL_ICON_PASSING_RECORD=<file> writes them down;
+// NHL_ICON_PASSING_REPLAY=<file> puts them in place of this copy's own, as another player's copy gets them.
+void Tape(uint8_t* base, uint32_t tick, uint32_t position, uint32_t pad);
+}  // namespace nhl::icon_pass_driver

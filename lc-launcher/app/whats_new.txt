@@ -1,3 +1,6 @@
+1.1.1 | 26 December 2026
+- NHL Legacy 360: icon passing. Hold RT with the puck and press the button over a teammate to pass to him, or hold it for a saucer pass. Turn it on under Controller. For the Skill Stick controls, offline and online.
+
 1.1.0 | 26 December 2026
 - NHL Legacy 360 is out for every player.
 - New leagues: no CPU or sim games against a GM's team unless the GM allows them.

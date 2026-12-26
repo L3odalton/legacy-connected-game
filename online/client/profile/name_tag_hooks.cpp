@@ -17,6 +17,7 @@
 #include "shared/diagnostics/hang_watchdog.h"
 #include "online/client/profile/name_tags.h"
 #include "online/client/match/scorer_banner.h"
+#include "shared/gameplay/icon_passing.h"
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
@@ -312,6 +313,7 @@ extern "C" REX_FUNC(sub_83665BC0) {
   // A mid-match joiner's copy: its teammates' and opponents' arrow colours (online/client/spectating/midjoin.cpp).
   nhl::midjoin::DrawArrows(ctx, base, __imp__sub_83665BC0);
   nhl::scorer_banner::NoteIndicators(ctx, base, self, view);  // where players are on screen, for the scorer card
+  if (self) nhl::icon_passing::OnIndicators(ctx, base, view);
   nhl::hang::TestStall();  // NHL_HANG_TEST only: a frozen render thread for the freeze report rig
   const int hold_ms = HoldMs();
   if (!hold_ms || !self) return;

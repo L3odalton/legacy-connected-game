@@ -78,6 +78,7 @@
 #include "online/client/ui/nhl_chat_overlay.h"
 #include "online/client/ui/nhl_lobby_pictures.h"
 #include "online/client/ui/nhl_rating_card.h"
+#include "online/client/ui/nhl_icon_passing.h"
 #include "online/client/ui/nhl_scorer_banner.h"
 #include "shared/renderer/core/nhl_settings.h"
 #endif
@@ -795,6 +796,7 @@ class NhllegacyApp : public rex::ReXApp {
     chat_overlay_ = std::make_unique<nhl::ui::NhlChatDialog>(drawer);
     rating_card_ = std::make_unique<nhl::ui::NhlRatingCard>(drawer);
     scorer_banner_ = std::make_unique<nhl::ui::NhlScorerBanner>(drawer);
+    icon_passing_ = std::make_unique<nhl::ui::NhlIconPassing>(drawer);
     lobby_pictures_ = std::make_unique<nhl::ui::NhlLobbyPictures>(drawer);
     auto poll_pad = [this]() -> nhl::ui::PadState {
       nhl::ui::PadState pad;
@@ -1258,6 +1260,7 @@ class NhllegacyApp : public rex::ReXApp {
     chat_overlay_.reset();
     rating_card_.reset();
     scorer_banner_.reset();
+    icon_passing_.reset();
     lobby_pictures_.reset();
 #endif
     // Only reached on the normal (non-replay) path; replay mode fast-exits above.
@@ -1437,6 +1440,7 @@ class NhllegacyApp : public rex::ReXApp {
   std::unique_ptr<nhl::ui::NhlChatDialog> chat_overlay_;  // text chat box
   std::unique_ptr<nhl::ui::ShaderProgressDialog> shader_progress_;  // before the game starts
   std::unique_ptr<nhl::ui::NhlRatingCard> rating_card_;   // post-game rating summary
+  std::unique_ptr<nhl::ui::NhlIconPassing> icon_passing_;  // the buttons over the teammates
   std::unique_ptr<nhl::ui::NhlScorerBanner> scorer_banner_;  // EASHL "scored by" banner
   std::unique_ptr<nhl::ui::NhlLobbyPictures> lobby_pictures_;  // pictures beside gamertags
 #endif
