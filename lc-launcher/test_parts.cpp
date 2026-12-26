@@ -1,5 +1,5 @@
 // Test: test_parts <empty folder>
-// What is laid over the Xbox 360 build's game for each choice of season and mods, online and offline,
+// What is laid over the game for each choice of season and mods, online and offline,
 // and what an installation of 1.0.9 becomes. Small made-up files; it works in the folder alone.
 #include <cstdio>
 #include <fstream>

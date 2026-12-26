@@ -1,9 +1,8 @@
-// The page Rosters & mods, only there offline. Each folder of mods_dir holds a mod, a
-// roster or both (../installer.cpp, ../mod_import.cpp); here they are two lists that do not
-// depend on each other: one roster is played, of the mods those that are on, the upper one
-// first. The season belongs to the roster. A row's id is "r/" or "m/" and the folder's name.
-// The Xbox 360 build has the page Mods instead: the first list is the season, with the server's and the
-// original last, and above the player's mods stand the server's ("p/" and the part's name).
+// The page Mods, only there offline. Each folder of mods_dir holds a mod, a roster or both
+// (../mod_list.cpp, ../mod_import.cpp); here they are two lists that do not depend on each other.
+// The first is the season: one is played, a mod with a roster, the server's or the original. Of the
+// mods those that are on are played, the upper one first; above the player's stand the server's.
+// A row's id is "r/" or "m/" and the folder's name, "p/" and the part's name for the server's.
 #include <SDL3/SDL.h>
 
 #include <algorithm>
@@ -33,23 +32,19 @@ std::string files_text(int n)
 std::string import_error(const std::string& e)
 {
     auto has = [&](const char* s) { return e.find(s) != std::string::npos; };
-    if (has("This mod is for the")) return e;
     if (has("unpack") || has("zip") || has("extract")) return "This file could not be unpacked. Unpack it yourself and drop the folder on this window.";
-    if (has("without a season")) return "The season of this roster could not be found.";
-    if (has("unknown season")) return "This roster is of the season " + season_name(atoi(e.c_str() + e.rfind(' '))) + ", which the game does not know yet.";
     if (has("no game files")) return "This is not a roster or mod for NHL Legacy.";
-    if (has("no game file is called") || has("game files. Put it")) return "It is not clear which game file this replaces. Put it in a folder laid out like the game.";
     return "The mod could not be added. Details are in the logs folder.";
 }
 
-// The list of mods: every folder that is more than a roster. An Xbox 360 mod may have no game
-// files (patches only) and is still one.
-bool is_mod(const ModInfo& m, bool xbox) { return m.game_files || (xbox && !m.roster); }
+// The list of mods: every folder that is more than a roster. A mod may have no game files
+// (patches only) and is still one.
+bool is_mod(const ModInfo& m) { return m.game_files || !m.roster; }
 
-// An Xbox 360 mod's roster lies among its game files: one of the two goes, the other stays.
+// A mod's roster lies among its game files: one of the two goes, the other stays.
 bool recycle_part(const fs::path& mod, bool roster)
 {
-    const fs::path content = xbox_mod_content(mod);
+    const fs::path content = mod_content(mod);
     if (roster) return plat::recycle(content / "db" / "nhlng.db");
     std::vector<fs::path> gone;
     std::error_code ec;
@@ -70,61 +65,28 @@ bool recycle_part(const fs::path& mod, bool roster)
     return true;
 }
 
-// Is there a save of a mode with its own copy of the league (Be a GM and the like)? The kinds
-// left out are the profile, rosters, the online roster, hockey cards and AI data.
-bool league_saves(const fs::path& dir)
-{
-    Ini ini;
-    ini.load((dir / "nhl_settings.ini").wstring());
-    fs::path user = plat::from_utf8(ini.get("paths", "user", "user"));
-    if (user.is_relative()) user = dir / user;
-    const std::string title = save_title_id(dir.wstring());
-    std::error_code ec;
-    for (fs::directory_iterator it(user / "gamedata" / "dev_hdd0" / "home" / "00000001" / "savedata", ec), end; !ec && it != end; it.increment(ec)) {
-        const std::string n = plat::utf8(it->path().filename());
-        if (n.size() < title.size() + 4 || n.rfind(title, 0) != 0) continue;
-        const std::string kind = n.substr(title.size(), 2);
-        if (kind != "00" && kind != "02" && kind != "03" && kind != "08" && kind != "13") return true;
-    }
-    return false;
-}
 }  // namespace
 
 void App::read_mods()
 {
     mods_read = true;
     const std::wstring at = dir.wstring();
-    if (xbox_build(at)) xbox::settle(dir);
+    xbox::settle(dir);
     mods = list_mods(at);
     server_there = has_server_roster(at);
-    server_year = server_there && !xbox_build(at) ? season_year((dir / "data" / "season").wstring()) : 0;
-    own_year = own_roster_season(at);
-    server_title = xbox_build(at) ? xbox::season_title(dir) : "";
-    server_mods = xbox_build(at) ? xbox::part_mods(dir) : std::vector<xbox::Part>();
+    server_title = xbox::season_title(dir);
+    server_mods = xbox::part_mods(dir);
     Ini ini;
     ini.load((dir / "nhl_settings.ini").wstring());
     roster = ini.get("launcher", "roster");
-    season_from = ini.get("launcher", "season_from", server.c_str());
-    // One that is gone: the game takes the player's own (apply_roster).
+    // One that is gone: the original is played.
     const bool there = roster == kServerRoster ? server_there : std::any_of(mods.begin(), mods.end(), [&](const ModInfo& m) { return m.roster && m.name == roster; });
     if (!there) roster.clear();
 }
 
-// The season of the roster that is played.
-int App::roster_year() const
-{
-    if (roster == kServerRoster) return server_year;
-    for (const ModInfo& m : mods) if (m.roster && m.name == roster) return m.season;
-    return own_year;
-}
-
 void App::choose_roster(const std::string& r)
 {
-    if (r == roster) return;
-    const bool had = roster_year() >= kFirst32;
-    set_active_roster(dir.wstring(), roster = r);
-    if (roster_year() >= kFirst32) fewer_teams = false;
-    else if (had) fewer_teams = league_saves(dir);
+    if (r != roster) set_active_roster(dir.wstring(), roster = r);
 }
 
 void App::save_order()
@@ -143,13 +105,13 @@ void App::add_mods(const std::vector<path>& what)
     job = Job::Mods;
     work_error.clear();
     program_frac = 0;
-    progress.cancel = false;
+    cancel = false;
     worker = std::thread([this, what] {
         std::ofstream log(dir / "logs" / "mods.log", std::ios::app);
         for (const path& p : what) {
             std::string note;
             program_frac = 0;
-            const std::string e = import_mod(dir.wstring(), p.wstring(), &program_frac, &progress.cancel, &note, &added);
+            const std::string e = import_mod(dir.wstring(), p.wstring(), &program_frac, &cancel, &note, &added);
             log << plat::utf8(p.filename()) << ": " << (e.empty() ? note : "ERROR: " + e) << "\n";
             if (!e.empty()) work_error = import_error(e);
         }
@@ -167,7 +129,7 @@ void App::mods_done()
         for (const ModInfo& m : mods) {
             if (m.name != n) continue;
             if (m.roster) { chosen_roster = n; fresh.push_back("r/" + n); }
-            if (is_mod(m, xbox_build(dir.wstring()))) fresh.push_back("m/" + n);
+            if (is_mod(m)) fresh.push_back("m/" + n);
         }
     if (!chosen_roster.empty()) choose_roster(chosen_roster);
     if (!fresh.empty() && page == Page::Home && tab == Tab::Mods && view == View::Main && area != Area::Menu && area != Area::Bar)
@@ -181,11 +143,8 @@ void App::remove_row()
     const std::string n = doomed.substr(2);
     const auto m = std::find_if(mods.begin(), mods.end(), [&](const ModInfo& x) { return x.name == n; });
     if (m == mods.end()) return;
-    const bool xbox = xbox_build(dir.wstring());
-    path gone = mods_dir(dir.wstring()) / plat::from_utf8(n);
-    const bool both = m->roster && is_mod(*m, xbox);
-    if (both && !xbox) gone /= is_roster ? "roster" : "USRDIR";
-    if (!(both && xbox ? recycle_part(gone, is_roster) : plat::recycle(gone))) { mods_error = is_roster ? "This roster could not be removed." : "This mod could not be removed."; return; }
+    const path gone = mods_dir(dir.wstring()) / plat::from_utf8(n);
+    if (!(m->roster && is_mod(*m) ? recycle_part(gone, is_roster) : plat::recycle(gone))) { mods_error = is_roster ? "This roster could not be removed." : "This mod could not be removed."; return; }
     if (is_roster && roster == n) choose_roster(server_there ? kServerRoster : "");
     read_mods();
 }
@@ -297,8 +256,7 @@ void App::draw_mods(ImVec2 o, ImVec2 size)
     };
     std::string remove;
 
-    const bool xbox = xbox_build(dir.wstring());
-    text(at, xbox ? "Mods" : "Rosters & mods", 26, C.text, Font::Bold);
+    text(at, "Mods", 26, C.text, Font::Bold);
     columns_begin();
     const float aw = button_width("Add");
     if (button("add", at + ImVec2(w - aw, 0), ImVec2(aw, bh), "Add", Kind::Primary, free)) choose(Pick::Mod);
@@ -310,15 +268,13 @@ void App::draw_mods(ImVec2 o, ImVec2 size)
     if (!mods_error.empty()) p.y += text(p, mods_error, 14, C.error, Font::Regular, w).y + 14 * S;
     ImGui::BeginDisabled(!free);
 
-    // ---- the roster
-    text(p, xbox ? "Season" : "Roster", 14, C.text, Font::Bold);
-    struct Choice { std::string id, name, more; bool added; };
+    // ---- the season
+    text(p, "Season", 14, C.text, Font::Bold);
+    struct Choice { std::string id, name; bool added; };
     std::vector<Choice> all;
-    if (server_there && xbox) all.push_back({ kServerRoster, server_title, "", false });
-    else if (server_there) all.push_back({ kServerRoster, server_year ? "NHL " + season_name(server_year) : "Server roster", "From " + season_from, false });
-    for (const ModInfo& m : mods) if (m.roster) all.push_back({ m.name, m.name, m.season ? season_name(m.season) : "", true });
-    if (own_year) all.push_back({ "", "NHL " + season_name(own_year), own_year == 2015 ? "Original game" : "Saved in the game", false });
-    else all.push_back({ "", "Original", "", false });      // Xbox 360
+    if (server_there) all.push_back({ kServerRoster, server_title, false });
+    for (const ModInfo& m : mods) if (m.roster) all.push_back({ m.name, m.name, true });
+    all.push_back({ "", "Original", false });
     ImVec2 a = p + ImVec2(0, 28 * S);
     panel(a, a + ImVec2(w, all.size() * rh));
     std::string take = roster;
@@ -336,18 +292,17 @@ void App::draw_mods(ImVec2 o, ImVec2 size)
         if (over) fill(a, C.hover);
         dl->AddCircle(dot, 8.5f * S, now ? C.accent : C.dim, 0, now ? 1.5f * S : S);
         if (now) dl->AddCircleFilled(dot, 4.5f * S, C.accent);
-        two_lines(a + ImVec2(pad + 30 * S, 0), all[i].name, all[i].more, w - 2 * pad - 70 * S);
+        two_lines(a + ImVec2(pad + 30 * S, 0), all[i].name, "", w - 2 * pad - 70 * S);
         if (all[i].added && dots(a, id, { "Remove" }) == 0) remove = id;
     }
     if (take != roster) choose_roster(take);
-    if (fewer_teams) a.y += 10 * S + text(a + ImVec2(0, 10 * S), "Saves made with 32 teams need a roster of 2021-22 or later.", 13, C.error, Font::Regular, w).y;
 
     // ---- the mods; the upper one wins
     p = a + ImVec2(0, 22 * S);
     text(p, "Mods", 14, C.text, Font::Bold);
     a = p + ImVec2(0, 28 * S);
     std::vector<int> shown;
-    for (int i = 0; i < (int)mods.size(); i++) if (is_mod(mods[i], xbox)) shown.push_back(i);
+    for (int i = 0; i < (int)mods.size(); i++) if (is_mod(mods[i])) shown.push_back(i);
     int from = -1, to = -1;
     if (shown.empty() && server_mods.empty()) {
         const ImVec2 b(w, 112 * S);

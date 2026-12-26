@@ -1,4 +1,4 @@
-// The page Sound: the volumes of the Xbox 360 build, in its own settings file (xbox.h). Names, order,
+// The page Sound: the volumes, in the game's own settings file (xbox.h). Names, order,
 // keys and what counts without a key are those of the game (rinkside, shared/media/volumes.cpp); the
 // first seven are the game's own Volume Settings. Every change is saved at once.
 #include <algorithm>
@@ -24,7 +24,7 @@ constexpr Volume kVolumes[] = { { "v0", "Commentary", "volume_commentary", 8 }, 
                                 { "v8", "Goal Songs", "volume_goal_songs", 7 }, { "v9", "Custom Music", "usermusic_gain", 7 } };
 constexpr int kCustom = (int)std::size(kVolumes) - 1;       // kept in dB
 
-// 2 dB a step, 0 is silence: Low, Medium, High and Max of the page Music (0, 6, 12, 18 dB) are 1, 4, 7 and 10.
+// 2 dB a step, 0 is silence.
 int level_of(double db) { return db <= -30 ? 0 : std::clamp((int)std::lround((db - 12) / 2) + 7, 1, kMax); }
 int db_of(int level) { return level ? 12 + 2 * (level - 7) : -60; }
 }  // namespace

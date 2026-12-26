@@ -14,11 +14,11 @@ BEGIN
     BEGIN
         BLOCK "040904B0"
         BEGIN
-            VALUE "FileDescription",  "NHL Legacy"
+            VALUE "FileDescription",  "NHL Legacy 360"
             VALUE "FileVersion",      APP_VERSION
             VALUE "InternalName",     "Launcher"
             VALUE "OriginalFilename", "Launcher.exe"
-            VALUE "ProductName",      "NHL Legacy"
+            VALUE "ProductName",      "NHL Legacy 360"
             VALUE "ProductVersion",   APP_VERSION
             VALUE "Comments",         "Contains no game data; requires your own copy of the game."
         END

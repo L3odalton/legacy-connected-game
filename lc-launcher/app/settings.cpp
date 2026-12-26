@@ -31,17 +31,16 @@ std::vector<std::string> split(const std::string& s)
     return out;
 }
 
-// The keys of the game, libs/input/cellPad.c and the game window (nhl/main.cpp).
+// The keys in the game's menus (rinkside, nhl_overlay.cpp, FeedMenuKeys); a match needs a controller.
 struct Keys { const char* what; std::vector<const char*> keys; };
 const std::vector<Keys> kKeys = {
-    { "Left stick", { "W", "A", "S", "D" } },   { "D-pad", { "<", "^", "v", ">" } },        // drawn as arrows
-    { "", { "K", "L", "J", "I" } },      // drawn as shapes
-    { "L1  R1  L2  R2", { "Q", "E", "1", "2" } }, { "Start, Select", { "Enter", "Tab" } },
-    { "Fullscreen", { "F11" } }, { "Capture a problem", { "F9" } }, { "Quit", { "Esc" } } };
+    { "Move", { "<", "^", "v", ">" } },     // drawn as arrows
+    { "A", { "Space" } }, { "B", { "Backspace" } }, { "X  Y", { "X", "Y" } }, { "LB  RB", { "Q", "E" } }, { "Start", { "Tab" } },
+    { "Menu", { "F1" } }, { "Fullscreen", { "F11" } }, { "Quit", { "Esc" } } };
 
-constexpr size_t kArrows = 1, kShapes = 2;
+constexpr size_t kArrows = 0;
 
-// The game's own settings of the Xbox 360 build that stand here: labels, values and what counts without a
+// The game's own settings that stand here: labels, values and what counts without a
 // key are those of its menu (rinkside, nhl_overlay.cpp, General), the controller's of pad_tuning.h.
 const App::Choices kMenuSize = { "gm2", "F1 menu size", "menu_scale", "100", { "80%", "90%", "100%", "110%", "125%" }, { "80", "90", "100", "110", "125" }, "%" },
     kDeadLeft = { "gp4", "Left stick dead zone", "pad_ls_deadzone", "", { "Default (24%)", "0%", "5%", "10%", "15%", "20%", "25%", "30%", "35%", "40%", "50%" },
@@ -107,9 +106,8 @@ void App::enter_settings()
 {
     Ini ini;
     ini.load((dir / "nhl_settings.ini").wstring());
-    intro = ini.get("game", "skip_intro", xbox::installed(dir) ? "1" : "0") != "1";    // as start_game
+    intro = ini.get("game", "skip_intro", "1") != "1";    // as start_game
     overtime = ini.get("game", "ot_realtime", "0") == "1";
-    european = save_title_id(dir.wstring()) == kTitleIdEu;
     last_server = last_game_server(dir.wstring());
     if (mailing == Mail::Sent) mailing = Mail::None;
     report_error.clear();
@@ -228,21 +226,18 @@ void App::poll_settings()
 
 // ---- drawing ----------------------------------------------------------------------
 
-// The setup once more, with the sources it had if they are still there.
+// The setup once more, with the disc image it had if it is still there.
 void App::repair()
 {
     Ini ini;
     ini.load((dir / "nhl_settings.ini").wstring());
     repairing = true;
     game = {};
-    update = {};
     std::error_code ec;
     if (const path p = plat::from_utf8(ini.get("launcher", "game_source")); !p.empty() && fs::exists(p, ec)) picked(Pick::Iso, p);
-    if (const path p = plat::from_utf8(ini.get("launcher", "update_source")); !p.empty() && fs::exists(p, ec)) picked(Pick::Update, p);
     game.error.clear();         // of an old source; the player has not chosen it now
-    update.error.clear();
     check_dir();
-    go(Page::Setup, game.src.empty() ? "iso" : update.src.empty() && !x360 ? "load" : "install");
+    go(Page::Setup, game.src.empty() ? "iso" : "install");
 }
 
 void App::draw_settings(ImVec2 o, ImVec2 size)
@@ -271,7 +266,7 @@ void App::draw_settings(ImVec2 o, ImVec2 size)
         if (server.empty() && servers.empty()) sign(Step::Server);
         else { look_known(); show(View::Servers, "add"); }
     }
-    c.open(ImVec2(left.x, c.p.y + 24 * S), "Game", ((online ? 1 : 2) + 2 * xbox_game) * Cards::kRow * S);
+    c.open(ImVec2(left.x, c.p.y + 24 * S), "Game", (online ? 3 : 4) * Cards::kRow * S);
     const ImVec2 box(116 * S, bh);
     bool skip = !intro;
     if (toggle("intro", c.next("Skip intro") - ImVec2(box.x, box.y / 2), box, &skip)) { intro = !skip; save("game", "skip_intro", skip ? "1" : "0"); }
@@ -281,36 +276,32 @@ void App::draw_settings(ImVec2 o, ImVec2 size)
         place("overtime", column);
     }
 
-    if (xbox_game) {
-        read_game_set();
-        // The game keeps its language in a file of its own; without one it is English.
-        const path file = xbox::user(dir) / "language.txt";
-        int now = 0;
-        std::ifstream(file) >> now;
-        if (now < 0 || now >= (int)kLanguages.size()) now = 0;
-        if (const int n = dropdown("language", c.next("Language") - ImVec2(box.x, bh / 2), box, kLanguages[now], kLanguages, now); n >= 0) {
-            std::error_code ec;
-            fs::create_directories(file.parent_path(), ec);
-            std::ofstream(file, std::ios::trunc) << n << "\n";
-        }
-        place("language", column);
-        game_choice(c, kMenuSize, column);
+    read_game_set();
+    // The game keeps its language in a file of its own; without one it is English.
+    const path file = xbox::user(dir) / "language.txt";
+    int now = 0;
+    std::ifstream(file) >> now;
+    if (now < 0 || now >= (int)kLanguages.size()) now = 0;
+    if (const int n = dropdown("language", c.next("Language") - ImVec2(box.x, bh / 2), box, kLanguages[now], kLanguages, now); n >= 0) {
+        std::error_code ec;
+        fs::create_directories(file.parent_path(), ec);
+        std::ofstream(file, std::ios::trunc) << n << "\n";
     }
+    place("language", column);
+    game_choice(c, kMenuSize, column);
 
     column = two;
     float bottom = c.p.y;
     c.open(two ? left + ImVec2(c.w + gap, 0) : ImVec2(left.x, c.p.y + 24 * S), "Installation", 2 * Cards::kRow * S);
     if (put("open", "Folder", plat::utf8(dir), "Open")) plat::open(dir);
-    if (put("repair", "Game files", xbox_game ? "Xbox 360 disc" : european ? "European disc, update 1.01" : "US disc, update 1.01", "Repair", !locked() && !getting)) repair();
-    if (xbox_game) {
-        c.open(ImVec2(c.p.x, c.p.y + 24 * S), "Controller", 6 * Cards::kRow * S);
-        game_choice(c, kDeadLeft, column);
-        game_choice(c, kDeadRight, column);
-        game_choice(c, kVibration, column);
-        game_choice(c, kIcons, column);
-        game_switch(c, "gp2", "Ignore extra controllers", "pad_mute_p2", false, column);
-        game_switch(c, "gp3", "Keyboard and mouse in menus", "menu_kbm", true, column);
-    }
+    if (put("repair", "Game files", "Xbox 360 disc", "Repair", !locked() && !getting)) repair();
+    c.open(ImVec2(c.p.x, c.p.y + 24 * S), "Controller", 6 * Cards::kRow * S);
+    game_choice(c, kDeadLeft, column);
+    game_choice(c, kDeadRight, column);
+    game_choice(c, kVibration, column);
+    game_choice(c, kIcons, column);
+    game_switch(c, "gp2", "Ignore extra controllers", "pad_mute_p2", false, column);
+    game_switch(c, "gp3", "Keyboard and mouse in menus", "menu_kbm", true, column);
     columns_end();
 
     ImGui::SetCursorScreenPos(ImVec2(at.x, std::max(bottom, c.p.y) + 28 * S));
@@ -479,19 +470,7 @@ void App::draw_help(ImVec2 o, ImVec2 size)
     c.open(two ? left + ImVec2(c.w + gap, 0) : ImVec2(left.x, bottom + 24 * S), "Keyboard", kKeys.size() * Cards::kRow * S);
     for (size_t i = 0; i < kKeys.size(); i++) {
         const Keys& k = kKeys[i];
-        const ImVec2 r = c.next(i == kShapes ? "" : k.what);
-        if (i == kShapes) {
-            ImVec2 m(r.x - in + 6 * S, r.y);
-            const float h = 5 * S, t = 1.3f * S;
-            dl->AddLine(m - ImVec2(h, h), m + ImVec2(h, h), C.text, t);
-            dl->AddLine(m + ImVec2(-h, h), m + ImVec2(h, -h), C.text, t);
-            m.x += 20 * S;
-            dl->AddCircle(m, 5.5f * S, C.text, 0, t);
-            m.x += 20 * S;
-            dl->AddRect(m - ImVec2(h, h), m + ImVec2(h, h), C.text, 0, 0, t);
-            m.x += 20 * S;
-            dl->AddTriangle(m + ImVec2(0, -h), m + ImVec2(6 * S, h), m + ImVec2(-6 * S, h), C.text, t);
-        }
+        const ImVec2 r = c.next(k.what);
         float x = r.x;
         for (size_t n = k.keys.size(); n-- > 0;) {
             const float kw = std::max(28 * S, measure(k.keys[n], 12).x + 16 * S), kh = 26 * S;

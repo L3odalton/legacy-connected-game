@@ -16,7 +16,7 @@ import zipfile
 FILES = ["lcconnect.exe", "whats_new.txt"]
 XBOX = ["xbox/nhllegacy.exe", "xbox/rexruntime.dll", "xbox/amd_fidelityfx_vk.dll",
         "xbox/msvcp140.dll", "xbox/msvcp140_atomic_wait.dll", "xbox/vcruntime140.dll", "xbox/vcruntime140_1.dll"]
-DIRS = ["ffmpeg", "licenses", "tools/ealayer3"]
+DIRS = ["ffmpeg", "licenses"]
 XBOX_DIRS = ["xbox/shader_seed"]
 
 

@@ -2,25 +2,22 @@
 //   report.txt                  the player's note, date, PC (CPU, GPU, Windows), enabled mods, exe info
 //   note.txt, version.txt       the note and the program's version alone, for the server
 //   nhl_settings.ini
-//   logs\game_<ts>.err/out.log  the last two sessions (the newest is the one that went wrong)
-//   captures\frame_NN\...       F9 captures from the newest session: manifest + backbuffer for
-//                               all of them, every render target only for the newest few;
-//                               images as JPEG (a raw-BMP report was 54 MB, too big to send)
+//   nhl_enhancements.ini        the game's own settings
+//   logs\                       the last two sessions (the newest is the one that went wrong), the
+//                               game's own logs and its crash reports
 #include "bug_report.h"
 
 #include <windows.h>
 #include <dxgi.h>
-#include <wincodec.h>
 
 #include <algorithm>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
-#include <initializer_list>
 #include <sstream>
 #include <vector>
 
-#include "installer.h"
+#include "mod_list.h"
 #include "miniz.h"
 
 namespace fs = std::filesystem;
@@ -28,57 +25,6 @@ namespace fs = std::filesystem;
 namespace {
 
 constexpr int kLogSessions = 2;      // newest session + the one before it
-constexpr int kFullCaptures = 2;     // newest frames that keep every rt_*.bmp (F9 saves 4 near-identical frames)
-constexpr int kMaxCaptures = 64;
-
-// BMP file -> JPEG bytes through the Windows Imaging Component. Empty on failure.
-std::string bmp_to_jpeg(const fs::path& src)
-{
-    std::string out;
-    IWICImagingFactory* f = nullptr;
-    if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&f)))) return out;
-    IWICBitmapDecoder* dec = nullptr;
-    IWICBitmapFrameDecode* frame = nullptr;
-    IWICFormatConverter* conv = nullptr;
-    IStream* mem = nullptr;
-    IWICBitmapEncoder* enc = nullptr;
-    IWICBitmapFrameEncode* fe = nullptr;
-    IPropertyBag2* props = nullptr;
-    UINT w = 0, h = 0;
-    WICPixelFormatGUID fmt = GUID_WICPixelFormat24bppBGR;
-    bool ok = SUCCEEDED(f->CreateDecoderFromFilename(src.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand, &dec)) &&
-              SUCCEEDED(dec->GetFrame(0, &frame)) && SUCCEEDED(frame->GetSize(&w, &h)) &&
-              SUCCEEDED(f->CreateFormatConverter(&conv)) &&
-              SUCCEEDED(conv->Initialize(frame, GUID_WICPixelFormat24bppBGR, WICBitmapDitherTypeNone, nullptr, 0, WICBitmapPaletteTypeCustom)) &&
-              SUCCEEDED(CreateStreamOnHGlobal(nullptr, TRUE, &mem)) &&
-              SUCCEEDED(f->CreateEncoder(GUID_ContainerFormatJpeg, nullptr, &enc)) &&
-              SUCCEEDED(enc->Initialize(mem, WICBitmapEncoderNoCache)) &&
-              SUCCEEDED(enc->CreateNewFrame(&fe, &props));
-    if (ok) {
-        PROPBAG2 opt = {};
-        opt.pstrName = const_cast<LPOLESTR>(L"ImageQuality");
-        VARIANT v;
-        VariantInit(&v);
-        v.vt = VT_R4;
-        v.fltVal = 0.92f;
-        props->Write(1, &opt, &v);
-        ok = SUCCEEDED(fe->Initialize(props)) && SUCCEEDED(fe->SetSize(w, h)) && SUCCEEDED(fe->SetPixelFormat(&fmt)) &&
-             IsEqualGUID(fmt, GUID_WICPixelFormat24bppBGR) && SUCCEEDED(fe->WriteSource(conv, nullptr)) &&
-             SUCCEEDED(fe->Commit()) && SUCCEEDED(enc->Commit());
-    }
-    if (ok) {
-        STATSTG s;
-        LARGE_INTEGER zero = {};
-        ULONG got = 0;
-        if (SUCCEEDED(mem->Stat(&s, STATFLAG_NONAME)) && SUCCEEDED(mem->Seek(zero, STREAM_SEEK_SET, nullptr))) {
-            out.resize((size_t)s.cbSize.QuadPart);
-            if (FAILED(mem->Read(out.data(), (ULONG)out.size(), &got)) || got != out.size()) out.clear();
-        }
-    }
-    for (IUnknown* u : std::initializer_list<IUnknown*>{ props, fe, enc, mem, conv, frame, dec, f })
-        if (u) u->Release();
-    return out;
-}
 
 constexpr const char* kUnknown = "?";    // online, but the log does not say where
 
@@ -104,7 +50,7 @@ std::string settings_for_server(const fs::path& ini)
     bool in = false;
     for (std::string l; std::getline(f, l);) {
         if (!l.empty() && l[0] == '[') in = _strnicmp(l.c_str(), "[online]", 8) == 0;
-        if (l.rfind("game_source", 0) == 0 || l.rfind("update_source", 0) == 0) continue;
+        if (l.rfind("game_source", 0) == 0) continue;
         if (!in || l[0] == '[') out += l + "\n";
     }
     return out;
@@ -158,7 +104,7 @@ std::string windows_version()
     return name + " (build " + build + ")";
 }
 
-// "release 93be8cdd" of the Xbox 360 build, by the text it has in it (rinkside, shared/app/build_kind.cpp).
+// "release 93be8cdd", by the text it has in it (rinkside, shared/app/build_kind.cpp).
 std::string build_kind(const fs::path& p)
 {
     std::ifstream f(p, std::ios::binary);
@@ -249,24 +195,16 @@ std::string last_game_server(const std::wstring& install_dir)
 
 std::string make_bug_report(const std::wstring& install_dir, const std::string& note, std::wstring* zip_out, const std::string& server)
 {
-    // WIC (bmp_to_jpeg) needs COM on this thread; the launcher calls this from a worker
-    const HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-    struct ComExit { HRESULT hr; ~ComExit() { if (SUCCEEDED(hr)) CoUninitialize(); } } com_exit{ com };
-    const fs::path install = install_dir, logs = install / "logs", caps = logs / "captures";
+    const fs::path install = install_dir, logs = install / "logs", game = install / "xbox";
     std::error_code ec;
     fs::create_directories(logs, ec);
-    // The Xbox 360 build: its exe, its own settings file and the logs it writes itself.
-    const fs::path xdir = install / "xbox";
-    const bool xbox = fs::exists(xdir / "game" / "default.xex", ec);
 
     const auto all = game_logs(logs);
     std::vector<std::pair<ULONGLONG, fs::path>> sessions;
-    ULONGLONG until = ~0ull;                // when the game after the newest one in the report began
     const bool offline = !all.empty() && server_of_game(all[0].second).empty();
     for (const auto& s : all) {
         const std::string at = server.empty() ? "" : server_of_game(s.second);
         if (server.empty() || at == server || (at.empty() && offline)) sessions.push_back(s);
-        else if (sessions.empty()) until = s.first;
         if (sessions.size() == kLogSessions) break;
     }
     if (sessions.empty() && note.empty()) return "No game logs yet. Play once, then create the report.";
@@ -293,8 +231,7 @@ std::string make_bug_report(const std::wstring& install_dir, const std::string& 
         r += "Windows: " + windows_version() + "\n";
         MEMORYSTATUSEX ms = { sizeof ms };
         if (GlobalMemoryStatusEx(&ms)) { snprintf(b, sizeof b, "RAM: %llu MB\n", (unsigned long long)(ms.ullTotalPhys >> 20)); r += b; }
-        if (xbox) r += "Build: Xbox 360\nnhllegacy.exe: " + exe_info(xdir / "nhllegacy.exe") + ", " + build_kind(xdir / "nhllegacy.exe") + "\n";
-        else r += "NHLLegacy.exe: " + exe_info(install / "NHLLegacy.exe") + "\n";
+        r += "nhllegacy.exe: " + exe_info(game / "nhllegacy.exe") + ", " + build_kind(game / "nhllegacy.exe") + "\n";
         r += "Mods:";
         int nm = 0;
         for (const ModInfo& m : list_mods(install_dir))
@@ -316,44 +253,17 @@ std::string make_bug_report(const std::wstring& install_dir, const std::string& 
             zip.add_file("logs/" + narrow(base + part), logs / (base + part), MZ_DEFAULT_LEVEL);
     }
 
-    if (xbox) {
-        zip.add_file("nhl_enhancements.ini", xdir / "nhl_enhancements.ini", MZ_DEFAULT_LEVEL);
-        std::vector<std::pair<ULONGLONG, fs::path>> own[2];     // the game's logs, its crash reports
-        for (const auto& e : fs::directory_iterator(xdir / "logs", ec)) {
-            const std::wstring n = e.path().filename().wstring();
-            if (n.rfind(L"nhllegacy_", 0) == 0) own[0].push_back({ file_time(e.path(), false), e.path() });
-            else if (n.rfind(L"crash_", 0) == 0) own[1].push_back({ file_time(e.path(), false), e.path() });
-        }
-        for (auto& list : own) {
-            std::sort(list.begin(), list.end(), [](auto& a, auto& b) { return a.first > b.first; });
-            for (int i = 0; i < (int)list.size() && i < kLogSessions; i++)
-                zip.add_file("logs/" + narrow(list[i].second.filename().wstring()), list[i].second, MZ_DEFAULT_LEVEL);
-        }
+    zip.add_file("nhl_enhancements.ini", game / "nhl_enhancements.ini", MZ_DEFAULT_LEVEL);
+    std::vector<std::pair<ULONGLONG, fs::path>> own[2];     // the game's logs, its crash reports
+    for (const auto& e : fs::directory_iterator(game / "logs", ec)) {
+        const std::wstring n = e.path().filename().wstring();
+        if (n.rfind(L"nhllegacy_", 0) == 0) own[0].push_back({ file_time(e.path(), false), e.path() });
+        else if (n.rfind(L"crash_", 0) == 0) own[1].push_back({ file_time(e.path(), false), e.path() });
     }
-
-    // F9 captures written during the newest session (frame numbers restart each session,
-    // so the folder's time tells which session it belongs to)
-    std::vector<std::pair<ULONGLONG, fs::path>> frames;
-    const ULONGLONG since = sessions.empty() ? ~0ull : sessions[0].first;
-    for (const auto& e : fs::directory_iterator(caps, ec))
-        if (e.is_directory(ec) && e.path().filename().wstring().rfind(L"frame_", 0) == 0) {
-            const ULONGLONG t = file_time(e.path() / L"manifest.txt", false);
-            if (t >= since && t < until) frames.push_back({ t, e.path() });
-        }
-    std::sort(frames.begin(), frames.end(), [](auto& a, auto& b) { return a.first > b.first; });
-    for (int i = 0; i < (int)frames.size() && i < kMaxCaptures; i++) {
-        const std::string dir = "captures/" + narrow(frames[i].second.filename().wstring()) + "/";
-        for (const auto& f : fs::directory_iterator(frames[i].second, ec)) {
-            const std::wstring n = f.path().filename().wstring();
-            const bool core = n == L"manifest.txt" || n == L"backbuffer.bmp";
-            if (!core && i >= kFullCaptures) continue;
-            const bool bmp = n.size() > 4 && n.substr(n.size() - 4) == L".bmp";
-            const std::string jpg = bmp ? bmp_to_jpeg(f.path()) : std::string();
-            if (!jpg.empty())   // already compressed: store
-                zip.add_text(dir + narrow(n.substr(0, n.size() - 4)) + ".jpg", jpg, MZ_NO_COMPRESSION);
-            else
-                zip.add_file(dir + narrow(n), f.path(), MZ_DEFAULT_LEVEL);
-        }
+    for (auto& list : own) {
+        std::sort(list.begin(), list.end(), [](auto& a, auto& b) { return a.first > b.first; });
+        for (int i = 0; i < (int)list.size() && i < kLogSessions; i++)
+            zip.add_file("logs/" + narrow(list[i].second.filename().wstring()), list[i].second, MZ_DEFAULT_LEVEL);
     }
 
     if (!zip.close()) {

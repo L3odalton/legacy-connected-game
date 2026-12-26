@@ -95,7 +95,7 @@ Working copy `~/nhl-launcher` in WSL, branch `feature/linux-launcher` from 77402
   program files from the packed file, the menu entry, desktop shortcut, bin, bug report, uninstalling (small test program).
 - Not tried: installing from an ISO, starting the game from the launcher, sign-in, online, an update, sound page effects,
   the file dialog, importing .rar/.7z and songs. The changed shared files have not been compiled on Windows.
-- Missing: own songs in EA Trax need a Linux ffmpeg with libmp3lame and a Linux ealayer3; artist and title come from the
+- Missing: own songs in EA Trax need a Linux ffmpeg with libmp3lame; artist and title come from the
   file name only (Windows reads the tags); .rar/.7z need bsdtar or 7z on the system.
 - Texts still from Windows: "Start menu".
 
@@ -106,8 +106,8 @@ builds without a change and starts. Its own tests were not run on Linux.
 
 ### To do in legacy-connected (nothing there was changed)
 
-As it is, the Linux helper finds no game beside it, sends no platform, and the server takes it for a PS3 build without a
-number: refused as soon as the server has a PS3 launcher.
+As it is, the Linux helper finds no game beside it and names no build to the server. The names below are those of
+Legacy Connected 1.1.0.
 
 1. `internal/gamebuild/gamebuild.go`: a third platform, e.g. `xbox-linux`, files `xbox/nhllegacy` (first) and
    `xbox/librexruntime.so`; `Of` looks for it like for `xbox`, `Has` then covers it.

@@ -1,10 +1,9 @@
 // #318: your own songs in Customize EA Sports Trax.
 //
-// Songs in <install>\music\EA Trax\ become extra EA Trax entries (11..17). At PLAY,
-// build_trax() rebuilds the game's music bank into data\trax\USRDIR\audio\music\,
-// which compose_hdd0 lays on top of the update and mods:
-//   base bank   = the highest enabled mod's audio\music bank, else the game's own
-//                 (nocache.big music_samples.sbs + audioboot.big sbr/musicboxdata, chunkzip)
+// Songs in <install>\music\EA Trax\ become extra EA Trax entries (11 and up). At PLAY,
+// build_trax() rebuilds the game's music bank into xbox\trax\audio\music\, which
+// xbox::prepare lays over the game:
+//   base bank   = the game's own, xbox\game\_compiled\audio\music
 //   music box   = MBX0: records at 0xAC (count u32 @0xA4), 0x24 bytes
 //                 {sound id, 1,1,1,1,1, type, pairs, props ptr}; props = pairs*2 string ptrs.
 //                 Records 41..47 are MenuTunes with no song details; giving them
@@ -12,8 +11,8 @@
 //   index (SBR) = sounds @0xB6 (count u16 @0x30) {id u32, n u16, rec u32}; rec = {u16,
 //                 u32 -> slot table 0xFA6 + 4*slot}; slot table = 239 u32 sbs offsets.
 //   audio       = EALayer3 SPS: 0x48 header block (SNR 0x15 04 AC 44 ...), 0x44 data
-//                 blocks, 0x45 end. Encoded with ffmpeg mp3_mf (Windows' MP3 encoder) +
-//                 ealayer3 -E --two-files (BSD), cached in data\trax_cache\.
+//                 blocks, 0x45 end. Encoded with ffmpeg mp3_mf (Windows' MP3 encoder) and
+//                 ealayer3.cpp, cached in data\trax_cache\.
 #pragma once
 #include <string>
 #include <vector>
@@ -37,5 +36,5 @@ void song_details(const std::wstring& path, std::string& artist, std::string& ti
 // Can the game play it? trax: as an EA Trax song, else in a playlist.
 bool is_song_file(const std::wstring& path, bool trax);
 
-// Builds (or removes, with no songs) data\trax. "" or an error; summary = one line.
+// Builds (or removes, with no songs) xbox\trax. "" or an error; summary = one line.
 std::string build_trax(const std::wstring& install_dir, std::string* summary);

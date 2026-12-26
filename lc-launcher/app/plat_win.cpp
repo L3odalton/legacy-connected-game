@@ -7,13 +7,11 @@
 #include <map>
 #include <shellapi.h>
 #include <shlobj.h>
-#include <winhttp.h>
 
 #include <fstream>
 
 namespace plat {
 namespace {
-constexpr const char* kOldName = "NHL Legacy";      // what every installation was called before the builds had names
 std::wstring key(const std::string& name) { return L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\" + from_utf8(name).wstring(); }
 
 fs::path known(REFKNOWNFOLDERID id)
@@ -73,17 +71,6 @@ bool shortcut(REFKNOWNFOLDERID where, const std::string& name, const fs::path& e
     return true;
 }
 
-bool has_shortcut(REFKNOWNFOLDERID where, const std::string& name, const fs::path& exe)
-{
-    const fs::path at = known(where) / from_utf8(name + ".lnk");
-    std::error_code ec;
-    return fs::exists(at, ec) && same_dir(link_target(at).parent_path(), exe.parent_path());
-}
-
-struct Http {
-    HINTERNET h = nullptr;
-    ~Http() { if (h) WinHttpCloseHandle(h); }
-};
 }  // namespace
 
 std::string utf8(const fs::path& p) { const auto s = p.u8string(); return std::string(s.begin(), s.end()); }
@@ -129,42 +116,6 @@ Fonts fonts()
     return { f / "segoeui.ttf", f / "seguisb.ttf", 1.33f };
 }
 
-std::string download(const std::string& url, const fs::path& file, std::atomic<double>& frac, const std::atomic<bool>& cancel)
-{
-    const std::string kNoAnswer = "Sony's server does not answer. Try again later or choose a file.";
-    const std::wstring u = from_utf8(url).wstring();
-    URL_COMPONENTS c = { sizeof c };
-    c.dwHostNameLength = c.dwUrlPathLength = (DWORD)-1;
-    if (!WinHttpCrackUrl(u.c_str(), 0, 0, &c)) return kNoAnswer;
-    const std::wstring host(c.lpszHostName, c.dwHostNameLength), path(c.lpszUrlPath, c.dwUrlPathLength);
-    Http s, conn, r;
-    s.h = WinHttpOpen(L"Mozilla/5.0", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, nullptr, nullptr, 0);
-    if (s.h) WinHttpSetTimeouts(s.h, 10000, 10000, 15000, 15000);
-    conn.h = s.h ? WinHttpConnect(s.h, host.c_str(), c.nPort, 0) : nullptr;
-    r.h = conn.h ? WinHttpOpenRequest(conn.h, L"GET", path.c_str(), nullptr, nullptr, nullptr,
-                                      c.nScheme == INTERNET_SCHEME_HTTPS ? WINHTTP_FLAG_SECURE : 0) : nullptr;
-    if (!r.h || !WinHttpSendRequest(r.h, nullptr, 0, nullptr, 0, 0, 0) || !WinHttpReceiveResponse(r.h, nullptr)) return kNoAnswer;
-    DWORD code = 0, n = sizeof code;
-    WinHttpQueryHeaders(r.h, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, nullptr, &code, &n, nullptr);
-    if (code != 200) return kNoAnswer;
-    DWORD total = 0;
-    n = sizeof total;
-    WinHttpQueryHeaders(r.h, WINHTTP_QUERY_CONTENT_LENGTH | WINHTTP_QUERY_FLAG_NUMBER, nullptr, &total, &n, nullptr);
-    std::ofstream o(file, std::ios::binary);
-    if (!o) return "Cannot write " + utf8(file) + ".";
-    std::vector<char> buf(1 << 16);
-    for (uint64_t done = 0;;) {
-        if (cancel) return "cancelled";
-        DWORD got = 0;
-        if (!WinHttpReadData(r.h, buf.data(), (DWORD)buf.size(), &got)) return kNoAnswer;
-        if (!got) return total && done != total ? kNoAnswer : "";
-        o.write(buf.data(), got);
-        if (!o) return "Cannot write " + utf8(file) + ".";
-        done += got;
-        if (total) frac = (double)done / total;
-    }
-}
-
 std::string register_app(const fs::path& dir, const std::string& name, const std::string& version, uint64_t bytes, bool menu, bool desktop)
 {
     const fs::path exe = dir / "Launcher.exe";
@@ -200,7 +151,6 @@ void unregister_app(const fs::path& dir, const std::string& name)
     shortcut(FOLDERID_Programs, name, dir / "Launcher.exe", false);
     shortcut(FOLDERID_Desktop, name, dir / "Launcher.exe", false);
     if (same_dir(registered_dir(name), dir)) RegDeleteKeyW(HKEY_CURRENT_USER, key(name).c_str());
-    if (name != kOldName) unregister_app(dir, kOldName);
 }
 
 fs::path registered_dir(const std::string& name)
@@ -208,21 +158,6 @@ fs::path registered_dir(const std::string& name)
     wchar_t buf[2048] = {};
     DWORD n = sizeof buf;
     return RegGetValueW(HKEY_CURRENT_USER, key(name).c_str(), L"InstallLocation", RRF_RT_REG_SZ, nullptr, buf, &n) == ERROR_SUCCESS ? fs::path(buf) : fs::path();
-}
-
-fs::path registered_before() { return registered_dir(kOldName); }
-
-void rename_app(const fs::path& dir, const std::string& name)
-{
-    if (!same_dir(registered_dir(kOldName), dir)) return;
-    const fs::path exe = dir / "Launcher.exe";
-    wchar_t version[64] = {};
-    DWORD n = sizeof version, kb = 0, m = sizeof kb;
-    RegGetValueW(HKEY_CURRENT_USER, key(kOldName).c_str(), L"DisplayVersion", RRF_RT_REG_SZ, nullptr, version, &n);
-    RegGetValueW(HKEY_CURRENT_USER, key(kOldName).c_str(), L"EstimatedSize", RRF_RT_REG_DWORD, nullptr, &kb, &m);
-    const bool menu = has_shortcut(FOLDERID_Programs, kOldName, exe), desktop = has_shortcut(FOLDERID_Desktop, kOldName, exe);
-    if (!register_app(dir, name, utf8(fs::path(version)), (uint64_t)kb << 10, menu, desktop).empty()) return;
-    unregister_app(dir, kOldName);
 }
 
 void window_edge(void* native, bool light)

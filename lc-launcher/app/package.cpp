@@ -19,15 +19,12 @@ constexpr const char* kList = "program_files.txt";
 constexpr const char* kBuild = "version.txt";
 constexpr const char* kNews = "whats_new.txt";
 constexpr const char* kKept = "kept.txt";      // in an update: the files that stay as they are, so they are not in it
-constexpr const char* kXboxGame = "xbox/nhllegacy.exe";
-// What belongs to the program when it lies in a folder (and what goes into the package): the
-// launcher of the PS3 build holds NHLLegacy.exe and its files, the one of the Xbox 360 build
-// what is in xbox (xbox.h).
-const char* const kFiles[] = { "NHLLegacy.exe", "shaders.bin", "SDL3.dll", "msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll",
-                               kXboxGame, "xbox/rexruntime.dll", "xbox/amd_fidelityfx_vk.dll", "xbox/msvcp140.dll",
+constexpr const char* kGame = "xbox/nhllegacy.exe";
+// What belongs to the program when it lies in a folder (and what goes into the package).
+const char* const kFiles[] = { kGame, "xbox/rexruntime.dll", "xbox/amd_fidelityfx_vk.dll", "xbox/msvcp140.dll",
                                "xbox/msvcp140_atomic_wait.dll", "xbox/vcruntime140.dll", "xbox/vcruntime140_1.dll",
                                "lcconnect.exe", kBuild, kNews };
-const char* const kDirs[] = { "ffmpeg", "licenses", "tools/ealayer3", "xbox/shader_seed" };
+const char* const kDirs[] = { "ffmpeg", "licenses", "xbox/shader_seed" };
 
 struct Part { std::string name; uint64_t size; };
 
@@ -128,28 +125,8 @@ Source find(const fs::path& exe, const fs::path& folder)
     }
     if (const uint64_t n = behind(kMark)) { s.zip_size = n; s.exe_size -= 16 + n; }
     const fs::path d = folder.empty() ? exe.parent_path() : folder;
-    if (!s.zip_size && (fs::exists(d / "NHLLegacy.exe", ec) || fs::exists(d / kXboxGame, ec))) s.folder = d;
+    if (!s.zip_size && fs::exists(d / kGame, ec)) s.folder = d;
     return s;
-}
-
-bool xbox(const Source& s, const fs::path& dir)
-{
-    std::error_code ec;
-    if (!s.zip_size) {
-        const fs::path d = s.folder.empty() ? dir : s.folder;
-        return fs::exists(d / kXboxGame, ec) && !fs::exists(d / "NHLLegacy.exe", ec);
-    }
-    mz_zip_archive zip = {};
-    FILE* f = _wfopen(s.exe.c_str(), L"rb");
-    if (!f) return false;
-    _fseeki64(f, (long long)s.exe_size, SEEK_SET);
-    bool yes = false;
-    if (mz_zip_reader_init_cfile(&zip, f, s.zip_size, 0)) {
-        yes = mz_zip_reader_locate_file(&zip, kXboxGame, nullptr, 0) >= 0;
-        mz_zip_reader_end(&zip);
-    }
-    fclose(f);
-    return yes;
 }
 
 namespace {
@@ -336,8 +313,8 @@ std::string uninstall(const fs::path& dir, bool keep)
         fs::remove(dir / f, ec);
         if (ec) return plat::utf8(f.filename()) + " is in use. Close the game and try again.";
     }
-    std::vector<const char*> dirs = { "data", "game", "logs", "xbox/logs", "xbox/parts", "xbox/trax" };
-    // The Xbox 360 build's mods lie in its game folder.
+    std::vector<const char*> dirs = { "data", "logs", "xbox/logs", "xbox/parts", "xbox/trax" };
+    // The mods lie in the game's folder.
     if (keep) {
         std::vector<fs::path> parts;
         for (auto it = fs::directory_iterator(dir / "xbox" / "game", ec); !ec && it != fs::directory_iterator(); it.increment(ec))
@@ -347,7 +324,7 @@ std::string uninstall(const fs::path& dir, bool keep)
     } else {
         dirs.push_back("xbox/game");
     }
-    if (!keep) for (const char* d : { "user", "mods", "music", "xbox/user" }) dirs.push_back(d);
+    if (!keep) for (const char* d : { "music", "xbox/user" }) dirs.push_back(d);
     std::string err;
     for (const char* d : dirs) {
         fs::remove_all(dir / d, ec);

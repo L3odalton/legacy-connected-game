@@ -29,13 +29,21 @@ import zipfile
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 NEWS = os.path.join(ROOT, "lc-launcher", "app", "whats_new.txt")
 
-# FFmpeg, the EALayer3 encoder, SDL3, Microsoft's runtime and the licences, as the port's
-# author publishes them. Nothing else is taken from that file.
-PARTS_ZIP = "NHL-Legacy-Native_v1.0.5.zip"
-PARTS_URL = "https://github.com/csrpfivem/PS3NHLLegacyRecomp/releases/download/v1.0.5/" + PARTS_ZIP
-PARTS_SHA256 = "cd4ecf3fff882df63704774b6132b136d1ab7160fd3e99f526e9a116a1b0dc32"
+# FFmpeg as BtbN builds it, the LGPL kind: https://github.com/BtbN/FFmpeg-Builds
+FFMPEG = "ffmpeg-n8.1.3-27-g8dca1586f4-win64-lgpl-8.1"
+FFMPEG_URL = f"https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-10-31-12-59/{FFMPEG}.zip"
+FFMPEG_SHA256 = "d4c2a42673917b4a97104a3e9f082729a9730796b98664e37c0b7eba6c6c613d"
+RUNTIME = ("msvcp140.dll", "msvcp140_atomic_wait.dll", "vcruntime140.dll", "vcruntime140_1.dll")
+LICENSES = {
+    "Archivo-OFL.txt": "lc-launcher/third_party/fonts/OFL-Archivo.txt",
+    "BigShouldersDisplay-OFL.txt": "lc-launcher/third_party/fonts/OFL-BigShouldersDisplay.txt",
+    "SDL3-zlib.txt": "out/launcher/_deps/sdl3-src/LICENSE.txt",
+    "dear-imgui-MIT.txt": "lc-launcher/third_party/imgui/LICENSE.txt",
+    "ealayer3-BSD.txt": "lc-launcher/third_party/ealayer3/LICENSE",
+    "miniz-MIT.txt": "lc-launcher/third_party/miniz/LICENSE",
+    "nhl-legacy-native-MIT.txt": "lc-launcher/LICENSE",
+}
 SEED = ("454109EC.xsh", "454109EC.fbo.vk.xpso", "454109EC.fbo.vk.xrtp")
-OURS = ("NHLLegacy.exe", "NHLLauncher.exe")
 
 
 def say(text):
@@ -58,13 +66,24 @@ def sha256(path):
         return hashlib.file_digest(f, "sha256").hexdigest()
 
 
+def vcvars():
+    with open(os.path.join(ROOT, "lc-launcher", "tools", "devenv.cmd")) as f:
+        return f.read().split('call "', 1)[1].split('"', 1)[0]
+
+
+def runtime_folder():
+    """Microsoft's runtime as the Build Tools bring it for shipping, "" when it is not there."""
+    vc = os.path.dirname(os.path.dirname(os.path.dirname(vcvars())))
+    found = [d for d in glob.glob(os.path.join(vc, "Redist", "MSVC", "*", "x64", "Microsoft.VC143.CRT"))
+             if all(os.path.isfile(os.path.join(d, n)) for n in RUNTIME)]
+    return max(found, key=lambda d: [int(n) for n in re.findall(r"\d+", d.split("MSVC", 1)[1])], default="")
+
+
 def check_tools(server):
     missing = []
     if sys.version_info < (3, 11):
         missing.append("Python 3.11 or newer")
-    with open(os.path.join(ROOT, "lc-launcher", "tools", "devenv.cmd")) as f:
-        vcvars = f.read().split('call "', 1)[1].split('"', 1)[0]
-    if not os.path.isfile(vcvars):
+    if not os.path.isfile(vcvars()) or not runtime_folder():
         missing.append('Visual Studio 2022 Build Tools with "Desktop development with C++"')
     if not glob.glob(os.path.join(ROOT, "toolchain", "clang+llvm-23.1.3-*", "bin", "clang-cl.exe")):
         missing.append("LLVM 23.1.3 for Windows, unpacked into toolchain\\ (clang+llvm-23.1.3-x86_64-pc-windows-msvc.tar.xz "
@@ -85,30 +104,21 @@ def build(source, folder, *targets, options=()):
     dev("cmake", "--build", folder, "--target", *targets)
 
 
-def get_parts(program):
-    """The files that are not ours, once."""
-    done = os.path.join(program, ".parts")
-    if os.path.isfile(done) and open(done).read() == PARTS_SHA256:
-        return
-    file = os.path.join(ROOT, "toolchain", PARTS_ZIP)
-    if sha256(file) != PARTS_SHA256:
-        say("Loading FFmpeg and the other parts, 178 MB")
-        with urllib.request.urlopen(PARTS_URL) as r, open(file + ".part", "wb") as f:
+def get_ffmpeg(program):
+    file = os.path.join(ROOT, "toolchain", FFMPEG + ".zip")
+    if sha256(file) != FFMPEG_SHA256:
+        say("Loading FFmpeg, 168 MB")
+        os.makedirs(os.path.dirname(file), exist_ok=True)
+        with urllib.request.urlopen(FFMPEG_URL) as r, open(file + ".part", "wb") as f:
             shutil.copyfileobj(r, f, 1 << 20)
-        if sha256(file + ".part") != PARTS_SHA256:
+        if sha256(file + ".part") != FFMPEG_SHA256:
             sys.exit("The download is damaged. Try again.")
         os.replace(file + ".part", file)
+    os.makedirs(os.path.join(program, "ffmpeg"))
     with zipfile.ZipFile(file) as z:
-        for e in z.infolist():
-            name = e.filename.split("/", 1)[-1]
-            if e.is_dir() or not name or name in OURS or ".." in name:
-                continue
-            to = os.path.join(program, name)
-            os.makedirs(os.path.dirname(to), exist_ok=True)
-            with z.open(e) as r, open(to, "wb") as f:
+        for name in ("bin/ffmpeg.exe", "LICENSE.txt"):
+            with z.open(f"{FFMPEG}/{name}") as r, open(os.path.join(program, "ffmpeg", os.path.basename(name)), "wb") as f:
                 shutil.copyfileobj(r, f)
-    with open(done, "w") as f:
-        f.write(PARTS_SHA256)
 
 
 def version():
@@ -150,24 +160,24 @@ def main():
     say("Building the launcher")
     build("lc-launcher\\app", "out\\launcher", "Launcher")
     program = os.path.join(ROOT, "out", "program")
-    game = os.path.join(program, "xbox")
-    os.makedirs(game, exist_ok=True)
+    game, seed, licenses = os.path.join(program, "xbox"), os.path.join(program, "xbox", "shader_seed"), os.path.join(program, "licenses")
+    shutil.rmtree(program, ignore_errors=True)
+    os.makedirs(seed)
+    os.makedirs(licenses)
     say("Building the connection helper")
     run("go", "build", "-trimpath", "-ldflags=-s -w", "-o", os.path.join(program, "lcconnect.exe"), "./cmd/lcconnect", cwd=os.path.abspath(a.server),
         env=os.environ | {"CGO_ENABLED": "0", "GOOS": "windows", "GOARCH": "amd64"})
-    get_parts(program)
+    get_ffmpeg(program)
+    for name, path in LICENSES.items():
+        shutil.copy2(os.path.join(ROOT, path), os.path.join(licenses, name))
+    shutil.copy2(os.path.join(program, "ffmpeg", "LICENSE.txt"), os.path.join(licenses, "ffmpeg-LGPL.txt"))
     shutil.copy2(NEWS, program)
-    seed = os.path.join(game, "shader_seed")
-    shutil.rmtree(seed, ignore_errors=True)
-    os.makedirs(seed)
     for n in SEED:
         shutil.copy2(os.path.join(a.seed, n), seed)
     for n in ("nhllegacy.exe", "rexruntime.dll", "amd_fidelityfx_vk.dll"):
         shutil.copy2(os.path.join(a.game, n), game)
-    # Microsoft's runtime beside the game: the three files the other parts bring, and a fourth from this computer.
-    for n in ("msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll"):
-        shutil.copy2(os.path.join(program, n), game)
-    shutil.copy2(os.path.join(os.environ["SystemRoot"], "System32", "msvcp140_atomic_wait.dll"), game)
+    for n in RUNTIME:
+        shutil.copy2(os.path.join(runtime_folder(), n), game)
 
     say("Packing")
     os.makedirs(a.out, exist_ok=True)

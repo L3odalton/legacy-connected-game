@@ -1,6 +1,5 @@
 // Minimal ordered INI file: [section] / key = value / ; comments (comments are
-// not preserved on save). Shared by the launcher and NHLLegacy.exe's
-// nhl_settings.ini (the game ignores sections it does not know).
+// not preserved on save): nhl_settings.ini, the launcher's own file.
 #pragma once
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -10,6 +9,8 @@
 #include <string>
 #include <utility>
 #include <vector>
+
+inline constexpr const char* kIniHead = "; NHL Legacy native settings. Written by the launcher; hand edits are kept.";
 
 class Ini {
 public:

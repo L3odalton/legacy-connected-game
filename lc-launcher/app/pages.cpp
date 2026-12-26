@@ -7,12 +7,10 @@
 #include <fstream>
 
 #include "../ini.h"
-#include "../pkg.h"
 #include "../trax.h"
 #include "imgui_internal.h"
 #include "look.h"
 #include "plat.h"
-#include "sony.h"
 #include "version.h"
 #include "xbox.h"
 
@@ -20,46 +18,10 @@ using namespace look;
 namespace fs = std::filesystem;
 
 namespace {
-// Either build's game is in dir, whole.
-bool game_there(const fs::path& dir, bool x360) { return x360 ? xbox::installed(dir) : install_complete(dir.wstring()); }
 constexpr uint64_t kGB = 1ull << 30;   // as Explorer counts
 
 std::string gb(uint64_t n) { return std::to_string(n / kGB) + " GB"; }
-fs::path loaded_update() { std::error_code ec; return fs::temp_directory_path(ec) / "NHL Legacy update 1.01.pkg"; }
 std::string percent(double f) { return std::to_string((int)(std::clamp(f, 0.0, 1.0) * 100)) + "%"; }
-
-// The installer's messages name its files and formats; a player needs to know what to do.
-bool has(const std::string& e, const char* part) { return e.find(part) != std::string::npos; }
-
-std::string game_error(const std::string& e)
-{
-    if (e.empty()) return e;
-    if (has(e, "still encrypted")) return "This ISO is encrypted. Decrypt it first.";
-    if (has(e, "This folder has no")) return "This is not a PS3 game. Choose the folder that contains PS3_GAME.";
-    if (const size_t p = e.find(" (BL"); e.rfind("This is ", 0) == 0 && p != std::string::npos)
-        return e.substr(0, p) + ". You need NHL Legacy Edition.";
-    if (has(e, "cannot open")) return "This file cannot be opened.";
-    if (has(e, "unreadable") || has(e, "read error") || has(e, "corrupt")) return "This copy is damaged or encrypted.";
-    return "This is not a PS3 game.";
-}
-
-std::string update_error(const std::string& e)
-{
-    if (e.empty()) return e;
-    if (has(e, "This is update version")) return "This is another version. You need 1.01.";
-    if (has(e, "This is not an NHL Legacy")) return "This update is for another game.";
-    if (has(e, "cannot open")) return "This file cannot be opened.";
-    if (has(e, "damaged") || has(e, "read error")) return "This file is damaged.";
-    return "This is not a PS3 update. Choose the .pkg file.";
-}
-
-std::string install_error(const std::string& e)
-{
-    std::string s = "Your copy of the game is damaged.";
-    if (has(e, "write") || has(e, "copy") || has(e, "finish") || has(e, "place")) s = "A file could not be written. Is the drive full?";
-    else if (has(e, "update") || has(e, "EBOOT")) s = "The update is damaged. Go back and choose it again.";
-    return s + " Details are in logs\\install.log.";
-}
 
 // A page's width: what the window has, up to where a row's text and its buttons still
 // read as one line.
@@ -76,26 +38,14 @@ bool can_write(fs::path p)
     return true;
 }
 
-const char* step_label(int step, int steps)
-{
-    switch (step + (steps == 4 ? 1 : 0)) {   // a folder needs no reading
-    case 1: return "Reading your ISO";
-    case 2: return "Preparing the game";
-    case 3: return "Preparing the videos";
-    case 4: return "Installing the update";
-    default: return "Finishing";
-    }
-}
 }  // namespace
 
 struct RowButton { const char* id; std::string label; Kind kind; std::function<void()> act; };
 
 App::~App()
 {
-    progress.cancel = true;
-    load_cancel = true;
+    cancel = true;
     if (worker.joinable()) worker.join();
-    if (loader.joinable()) loader.join();
 }
 
 void App::start(const std::vector<std::string>& args, const path& exe)
@@ -111,16 +61,13 @@ void App::start(const std::vector<std::string>& args, const path& exe)
     brings = package::brought(source);
     const path here = exe.parent_path();
     std::error_code ec;
-    x360 = package::xbox(source, removing ? dir : here);
-    title = build_name(x360);
     if (removing) go(Page::Remove, "remove");
-    else if (!source.zip_size && game_there(here, x360)) { dir = here; plat::rename_app(dir, title); enter_home(); }
+    else if (!source.zip_size && xbox::installed(here)) { dir = here; enter_home(); }
     else {
-        path old = plat::registered_dir(title);
-        if (old.empty() && !x360) old = plat::registered_before();
+        const path old = plat::registered_dir(kAppName);
         if (!source.zip_size && fs::exists(here / "program_files.txt", ec)) dir = here;   // the game files are gone
         else if (!into.empty()) dir = into;
-        else dir = old.empty() ? plat::programs_dir() / title : old;
+        else dir = old.empty() ? plat::programs_dir() / kAppName : old;
         check_dir();
         go(Page::Setup, dir_used ? "update" : "iso");
     }
@@ -160,33 +107,13 @@ void App::focus_on(const char* id)
 void App::picked(Pick what, const path& p)
 {
     if (busy()) return;
-    std::string info;
     switch (what) {
     case Pick::Iso:
-    case Pick::GameFolder:
         game = {};
-        if (const bool disc = what == Pick::Iso && xbox::disc(p); disc != x360) {     // each build has its own launcher
-            game.error = x360 ? "This is not an Xbox 360 ISO." : "This is the Xbox 360 game. It needs NHL Legacy 360.";
-            break;
-        }
-        if (x360) {         // whether it is the game shows when it is copied
-            game.src = p;
-            game.found = "Xbox 360 disc";
-            game.xbox = true;
-            check_dir();
-            break;
-        }
-        game.error = game_error(check_game_source(p.wstring(), &info));
-        if (game.error.empty()) {
-            game.src = p;
-            game.found = info.find("Europe") != std::string::npos ? "European disc" : "US disc";
-        }
+        if (!xbox::disc(p)) { game.error = "This is not an Xbox 360 ISO."; break; }
+        game.src = p;           // whether it is the game shows when it is copied
+        game.found = "Xbox 360 disc";
         check_dir();
-        break;
-    case Pick::Update:
-        update = {};
-        update.error = update_error(check_update_source(p.wstring(), &info));
-        if (update.error.empty()) { update.src = p; update.found = "Version 1.01"; }
         break;
     case Pick::Target: set_dir(p); break;
     default: break;
@@ -195,12 +122,7 @@ void App::picked(Pick what, const path& p)
 
 void App::drop(const path& p)
 {
-    if (page != Page::Setup || busy()) return;
-    std::error_code ec;
-    std::string ext = plat::utf8(p.extension());
-    std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return (char)std::tolower(c); });
-    if (ext == ".pkg") { if (!loader.joinable()) picked(Pick::Update, p); }
-    else picked(fs::is_directory(p, ec) ? Pick::GameFolder : Pick::Iso, p);
+    if (page == Page::Setup) picked(Pick::Iso, p);
 }
 
 void App::picked(Pick what, const std::vector<path>& all)
@@ -212,39 +134,14 @@ void App::picked(Pick what, const std::vector<path>& all)
     else picked(what, all[0]);
 }
 
-void App::load_update()
-{
-    if (loader.joinable()) return;
-    update = {};
-    load_cancel = load_done = false;
-    load_frac = 0;
-    load_error.clear();
-    loader = std::thread([this] {
-        std::error_code ec;
-        const path file = loaded_update();
-        PkgFile old;
-        auto good = [&](PkgFile& k) { return k.open(file.wstring()) && k.verify_digest([this](double) { return !load_cancel; }); };
-        if (!fs::exists(file, ec) || !good(old)) {
-            old.close();
-            load_error = plat::download(kUpdateUrl, file, load_frac, load_cancel);
-            PkgFile now;
-            if (load_error.empty() && !good(now)) load_error = load_cancel ? "cancelled" : "The download is damaged. Try again.";
-        }
-        if (load_error.empty()) update.src = file;
-        else fs::remove(file, ec);
-        load_done = true;
-    });
-}
-
 void App::set_dir(const path& p)
 {
     std::error_code ec;
     // A folder with other things in it gets one of our own inside.
-    const bool ours = game_there(p, x360) || fs::exists(p / "program_files.txt", ec);
-    dir = ours || p.filename() == title ? p : p / title;
+    const bool ours = xbox::installed(p) || fs::exists(p / "program_files.txt", ec);
+    dir = ours || p.filename() == kAppName ? p : p / kAppName;
     check_dir();
 }
-
 
 void App::check_dir()
 {
@@ -252,16 +149,14 @@ void App::check_dir()
     dir_error.clear();
     busy_there.clear();
     if (repairing) { dir_used = false; return; }    // the folder is this one, and has room
-    dir_used = game_there(dir, x360);
+    dir_used = xbox::installed(dir);
     if (!can_write(dir)) { dir_error = "Only an administrator can write here. Choose another folder."; dir_used = false; return; }
     if (dir_used) {
         has = package::installed(dir);
         fresher = (has.id.empty() || has.id != brings.id) && !package::older(brings, has);
         return;
     }
-    // A folder stays where it is and is only read.
-    const uint64_t all = (x360 ? xbox::kNeeds : game.src.empty() || fs::is_regular_file(game.src, ec) ? 10 : 3) * kGB;
-    const uint64_t have = x360 ? package::folder_size(xbox::game(dir)) : package::folder_size(dir / "game") + package::folder_size(dir / "data");
+    const uint64_t all = xbox::kNeeds * kGB, have = package::folder_size(xbox::game(dir));
     const uint64_t need = all > have ? all - have : 0;
     path p = dir;
     while (!fs::exists(p, ec) && p != p.parent_path()) p = p.parent_path();
@@ -296,7 +191,7 @@ void App::open_list(path p, path from)
     } else {
         auto wanted = [&](const path& f, const std::string& ext) {
             if (pick == Pick::Songs) return is_song_file(f.wstring(), add_to == trax_dir());
-            return pick == Pick::Iso ? ext == ".iso" : pick == Pick::Update ? ext == ".pkg" : pick == Pick::Mod ? ext == ".zip" || ext == ".rar" || ext == ".7z" || f.filename() == "SYS-DATA" : pick == Pick::Pack && (ext == ".nhlaudio" || ext == ".zip");
+            return pick == Pick::Iso ? ext == ".iso" : pick == Pick::Mod ? ext == ".zip" || ext == ".rar" || ext == ".7z" : pick == Pick::Pack && (ext == ".nhlaudio" || ext == ".zip");
         };
         std::error_code ec;
         fs::directory_iterator it(p, fs::directory_options::skip_permission_denied, ec), end;
@@ -324,7 +219,7 @@ void App::open_list(path p, path from)
 void App::close_list()
 {
     if (pick == Pick::Songs || pick == Pick::Pack || pick == Pick::Mod) { go(Page::Home, pick == Pick::Pack ? "import" : "add"); return; }
-    go(Page::Setup, pick == Pick::Iso ? "iso" : pick == Pick::GameFolder ? "folder" : pick == Pick::Update ? "pkg" : "dir");
+    go(Page::Setup, pick == Pick::Iso ? "iso" : "dir");
 }
 
 // ---- the work ------------------------------------------------------------------
@@ -333,39 +228,23 @@ void App::install()
 {
     if (busy()) return;
     go(Page::Installing, "cancel");
-    progress.cancel = progress.failed = progress.done = work_done = false;
-    progress.step = 0;
-    progress.steps = 1;
-    progress.frac = 0;
-    { std::lock_guard<std::mutex> l(progress.m); progress.log.clear(); }
+    cancel = work_done = false;
     program_frac = 0;
-    game_frac = game.xbox && !dir_used ? 0.0 : -1.0;
+    game_frac = 0;
     work_error.clear();
     const std::string theme = look::light ? "light" : "dark";
     job = Job::Install;
     worker = std::thread([this, theme, whole = !dir_used, anew = repairing] {
-        work_error = whole ? package::install(source, dir, program_frac, progress.cancel) : package::update(source, dir, program_frac, progress.cancel);
-        if (!whole && work_error.empty()) plat::rename_app(dir, title);
-        if (work_error.empty() && whole && game.xbox) {
+        work_error = whole ? package::install(source, dir, program_frac, cancel) : package::update(source, dir, program_frac, cancel);
+        if (work_error.empty() && whole) {
             std::string log;
-            work_error = xbox::install(dir, game.src, anew, game_frac, progress.cancel, log);
+            work_error = xbox::install(dir, game.src, anew, game_frac, cancel, log);
             std::ofstream(dir / "logs" / "install.log", std::ios::binary) << log;
             if (work_error.empty()) {       // for a repair
                 Ini ini;
                 ini.load((dir / "nhl_settings.ini").wstring());
                 ini.set("launcher", "game_source", plat::utf8(game.src));
                 ini.save((dir / "nhl_settings.ini").wstring(), kIniHead);
-            }
-        } else if (work_error.empty() && whole) {
-            run_install({ dir.wstring(), game.src.wstring(), update.src.wstring(), L"", anew }, progress);
-            std::string log;
-            { std::lock_guard<std::mutex> l(progress.m); log = progress.log; }
-            std::error_code ec;
-            fs::create_directories(dir / "logs", ec);
-            std::ofstream(dir / "logs" / "install.log", std::ios::binary) << log;
-            if (progress.failed) {
-                const size_t p = log.rfind("ERROR: ");
-                work_error = p == std::string::npos ? "cancelled" : install_error(log.substr(p + 7, log.find('\n', p) - p - 7));
             }
         }
         if (work_error.empty() && !anew) {
@@ -377,11 +256,9 @@ void App::install()
             const std::string v = package::installed(dir).version;
             // An update leaves the shortcuts as the player has them, and Windows' entry to an installation elsewhere.
             std::error_code e;
-            if (!whole && fs::exists(plat::registered_dir(title) / package::kLauncher, e)) plat::registered_version(dir, title, v);
-            else work_error = plat::register_app(dir, title, v.empty() ? APP_VERSION : v, package::folder_size(dir), menu, desktop);
+            if (!whole && fs::exists(plat::registered_dir(kAppName) / package::kLauncher, e)) plat::registered_version(dir, kAppName, v);
+            else work_error = plat::register_app(dir, kAppName, v.empty() ? APP_VERSION : v, package::folder_size(dir), menu, desktop);
         }
-        std::error_code ec;
-        if (work_error.empty()) fs::remove(loaded_update(), ec);   // it is in the installation now
         work_done = true;
     });
 }
@@ -395,7 +272,7 @@ void App::remove()
     worker = std::thread([this] {
         work_error = package::uninstall(dir, keep);
         std::error_code ec;
-        if (!fs::exists(dir / package::kLauncher, ec)) plat::unregister_app(dir, title);
+        if (!fs::exists(dir / package::kLauncher, ec)) plat::unregister_app(dir, kAppName);
         work_done = true;
     });
 }
@@ -404,13 +281,6 @@ void App::remove()
 void App::poll()
 {
     poll_home();
-    if (load_done && loader.joinable()) {
-        loader.join();
-        load_done = false;
-        if (load_error.empty()) picked(Pick::Update, path(update.src));
-        else if (load_error != "cancelled") update.error = load_error;
-        if (page == Page::Setup) focus = "pkg";
-    }
     if (!work_done || !worker.joinable()) return;
     worker.join();
     work_done = false;
@@ -464,7 +334,7 @@ void App::draw_installed(ImVec2 o, ImVec2 size)
 {
     const float w = page_width(size, 640), pad = 28 * S, in = w - 2 * pad;
     static float card = 0;                          // of the last frame
-    const std::string head = fresher ? "Update " + title : title;
+    const std::string head = fresher ? std::string("Update ") + kAppName : kAppName;
     const ImVec2 hs = measure(head, 26, Font::Bold);
     const float x = o.x + std::round((size.x - w) / 2);
     float y = o.y + std::max(16 * S, std::round((size.y - card - hs.y - 16 * S) / 2));
@@ -484,7 +354,7 @@ void App::draw_installed(ImVec2 o, ImVec2 size)
     if (!wrong.empty()) y += text(ImVec2(x + pad, y), wrong, 13, C.error, Font::Regular, in).y + 12 * S;
     if (button("update", ImVec2(x + pad, y), ImVec2(in, 40 * S), fresher ? "Update" : "Open", Kind::Primary, source.ok() && dir_error.empty(), 15)) {
         if (!fresher) { if (plat::start(dir / package::kLauncher, {}, dir)) quit = true; }
-        else if (!plat::first(dir / package::kLauncher)) busy_there = title + " is open. Close it first.";
+        else if (!plat::first(dir / package::kLauncher)) busy_there = std::string(kAppName) + " is open. Close it first.";
         else install();
     }
     focus_on("update");
@@ -497,7 +367,6 @@ void App::draw_installed(ImVec2 o, ImVec2 size)
 void App::draw_setup(ImVec2 o, ImVec2 size)
 {
     if (dir_used && !repairing) { draw_installed(o, size); return; }
-    const bool loading = loader.joinable();
     const float w = page_width(size), pad = 28 * S, in = w - 2 * pad;
     static float height = 0;                        // of the last frame; the text decides it
     const float x = o.x + std::round((size.x - w) / 2);
@@ -522,26 +391,10 @@ void App::draw_setup(ImVec2 o, ImVec2 size)
             l = { { game.found, C.good } };
             b = { { "iso", "Change", Kind::Quiet, [this] { game = {}; check_dir(); focus = "iso"; } } };
         } else {
-            l = { game.error.empty() ? std::pair{ std::string(x360 ? "Xbox 360 ISO" : "Decrypted ISO or folder"), C.dim } : std::pair{ game.error, C.error } };
+            l = { game.error.empty() ? std::pair{ std::string("Xbox 360 ISO"), C.dim } : std::pair{ game.error, C.error } };
             b = { { "iso", "Choose ISO", Kind::Quiet, [this] { choose(Pick::Iso); } } };
-            if (!x360) b.push_back({ "folder", "Choose folder", Kind::Quiet, [this] { choose(Pick::GameFolder); } });
         }
         y += row(at_y(), in, "NHL Legacy Edition", l, !game.src.empty(), b, true);
-
-        if (!x360) {      // the Xbox 360 disc needs none
-        if (loading) {
-            l = { { "Downloading, " + percent(load_frac), C.dim } };
-            b = { { "pkg", "Cancel", Kind::Quiet, [this] { load_cancel = true; } } };
-        } else if (!update.src.empty()) {
-            l = { { update.found, C.good } };
-            b = { { "pkg", "Change", Kind::Quiet, [this] { update = {}; focus = "load"; } } };
-        } else {
-            l = { update.error.empty() ? std::pair{ std::string("95 MB from Sony"), C.dim } : std::pair{ update.error, C.error } };
-            b = { { "load", load_error.empty() || load_error == "cancelled" ? "Download" : "Try again", Kind::Primary, [this] { load_update(); focus = "pkg"; } },
-                  { "pkg", "Choose file", Kind::Quiet, [this] { choose(Pick::Update); } } };
-        }
-        y += row(at_y(), in, "Update 1.01", l, !loading && !update.src.empty(), b);
-        }
     }
     const ImU32 dc = dir_error.empty() ? C.dim : C.error;
     if (!repairing) {
@@ -559,7 +412,7 @@ void App::draw_setup(ImVec2 o, ImVec2 size)
     }
 
     if (!source.ok()) y += text(at_y(), "This download is not complete. Download it again.", 13, C.error).y + 10 * S;
-    const bool ready = source.ok() && dir_error.empty() && !loading && !game.src.empty() && (x360 || !update.src.empty());
+    const bool ready = source.ok() && dir_error.empty() && !game.src.empty();
     if (button("install", at_y(), ImVec2(in, 40 * S), repairing ? "Repair" : "Install", Kind::Primary, ready, 15)) install();
     focus_on("install");
     y += 40 * S;
@@ -568,7 +421,6 @@ void App::draw_setup(ImVec2 o, ImVec2 size)
         const bool back = button("leave", at_y(), ImVec2(in, 40 * S), "Cancel", Kind::Quiet, true, 15);
         focus_on("leave");
         if (back || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) || ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
-            if (loader.joinable()) load_cancel = true;
             repairing = false;
             go(Page::Home, "repair");
         }
@@ -583,9 +435,8 @@ void App::draw_list(ImVec2 o, ImVec2 size)
 {
     const float w = page_width(size), x = o.x + std::round((size.x - w) / 2);
     float y = o.y + 24 * S;
-    const bool folders = pick == Pick::GameFolder || pick == Pick::Target, many = pick == Pick::Songs;
-    const char* title = pick == Pick::Iso ? "Choose your ISO" : pick == Pick::GameFolder ? "Choose your game folder"
-                      : pick == Pick::Update ? "Choose the update" : many ? "Add songs" : pick == Pick::Pack ? "Import" : pick == Pick::Mod ? "Add" : "Install to";
+    const bool folders = pick == Pick::Target, many = pick == Pick::Songs;
+    const char* title = pick == Pick::Iso ? "Choose your ISO" : many ? "Add songs" : pick == Pick::Pack ? "Import" : pick == Pick::Mod ? "Add" : "Install to";
     const std::string add = "Add " + std::to_string(ticked.size()) + (ticked.size() == 1 ? " song" : " songs");
     text(ImVec2(x, y), title, 20, C.text, Font::Bold);
     const float bw = button_width("Cancel"), uw = button_width(many ? add : "Use this folder");
@@ -633,7 +484,7 @@ void App::draw_list(ImVec2 o, ImVec2 size)
         else ticked.push_back(e.p);
     }
     if (entries.empty())
-        text(base + ImVec2(6 * S, 8 * S), !list_error.empty() ? list_error : pick == Pick::Iso ? "No ISO here" : pick == Pick::Update ? "No update file here" : many ? "No songs here" : pick == Pick::Mod ? "No rosters or mods here" : pick == Pick::Pack ? "No music file here" : "No folders here", 14, C.dim);
+        text(base + ImVec2(6 * S, 8 * S), !list_error.empty() ? list_error : pick == Pick::Iso ? "No ISO here" : many ? "No songs here" : pick == Pick::Mod ? "No mods here" : pick == Pick::Pack ? "No music file here" : "No folders here", 14, C.dim);
     ImGui::Dummy(ImVec2(1, 4 * S));
     ImGui::EndChild();
 
@@ -642,7 +493,7 @@ void App::draw_list(ImVec2 o, ImVec2 size)
         else { const path up = at.parent_path(); open_list(up == at ? path() : up, at); return; }
     }
     if (!into.empty()) open_list(into);
-    else if (!use.empty()) { close_list(); picked(pick, std::vector<path>{ use }); if (!game.src.empty() && pick == Pick::GameFolder) focus = "iso"; }
+    else if (!use.empty()) { close_list(); picked(pick, std::vector<path>{ use }); }
     else if (leave) close_list();
 }
 
@@ -666,26 +517,15 @@ void App::draw_installing(ImVec2 o, ImVec2 size)
         if (button("back", p + ImVec2(bw + 10 * S, 0), ImVec2(bw, 40 * S), "Back", Kind::Quiet)) { work_error.clear(); check_dir(); go(Page::Setup, dir_used ? "update" : "install"); }
         return;
     }
-    // The parts' share of the time, roughly; without an ISO the first is skipped.
-    static constexpr double kShare[] = { 0, .55, .25, .08, .10, .02 };
-    const int step = progress.step, steps = progress.steps, k = step + (steps == 4 ? 1 : 0);
-    double f = .05 * program_frac;
-    const double gf = game_frac;
-    if (dir_used) f = program_frac;
-    else if (gf >= 0) f = .02 * program_frac + .98 * gf;
-    else if (step) {
-        double before = 0, all = 0;
-        for (int i = steps == 4 ? 2 : 1; i <= 5; i++) { all += kShare[i]; if (i < k) before += kShare[i]; }
-        f = .05 + .95 * (before + kShare[std::clamp(k, 1, 5)] * std::clamp((double)progress.frac, 0.0, 1.0)) / all;
-    }
+    const double gf = game_frac, f = dir_used ? (double)program_frac : .02 * program_frac + .98 * gf;
     static double shown = 0;                      // never backwards within one run
-    shown = step || gf > 0 || program_frac > .5 ? std::max(shown, f) : f;
+    shown = gf > 0 || program_frac > .5 ? std::max(shown, f) : f;
     look::progress(p, in, shown);
     const std::string pc = percent(shown);
-    text(p + ImVec2(0, 16 * S), progress.cancel ? "Stopping" : gf >= .45 ? "Unpacking the game" : gf > 0 ? "Copying the game" : step ? step_label(step, steps) : "Copying the program", 13, C.dim);
+    text(p + ImVec2(0, 16 * S), cancel ? "Stopping" : gf >= .45 ? "Unpacking the game" : gf > 0 ? "Copying the game" : "Copying the program", 13, C.dim);
     text(p + ImVec2(in - measure(pc, 13).x, 16 * S), pc, 13, C.dim);
     p.y += body;
-    if (button("cancel", p, ImVec2(in, 40 * S), "Cancel", Kind::Quiet, !progress.cancel)) progress.cancel = true;
+    if (button("cancel", p, ImVec2(in, 40 * S), "Cancel", Kind::Quiet, !cancel)) cancel = true;
     focus_on("cancel");
 }
 
@@ -701,7 +541,7 @@ void App::draw_remove(ImVec2 o, ImVec2 size)
     const ImVec2 a(o.x + std::round((size.x - w) / 2), o.y + std::round((size.y - h) / 2));
     panel(a, a + ImVec2(w, h));
     ImVec2 p = a + ImVec2(pad, pad);
-    text(p, gone ? title + " is uninstalled" : "Uninstall " + title + "?", 20, C.text, Font::Bold);
+    text(p, gone ? std::string(kAppName) + " is uninstalled" : std::string("Uninstall ") + kAppName + "?", 20, C.text, Font::Bold);
     p.y += 36 * S;
     if (nh) { text(p, note, 13, C.dim, Font::Regular, in); p.y += nh; }
     if (gone) {

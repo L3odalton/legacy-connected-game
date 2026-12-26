@@ -1,17 +1,8 @@
-// Mod install from a drop on the launcher (or its Install mod button): see
-// import_mod() in installer.h.
+// Mod install from a drop on the launcher (or its Add button): see import_mod() in mod_list.h.
 //
-// A mod pack is usually laid out like RPCS3's hdd0, possibly several variants side by
-// side plus a roster, e.g.
-//   26-27Extras\Main Release\BLUS31540\USRDIR\...
-//   26-27Extras\Bright Ice (Upscaled Faceoff Circles)\BLUS31540\USRDIR\...
-//   26-27Extras\Roster\SYS-DATA
-// which installs as mods\26-27Extras (USRDIR + roster\SYS-DATA) and
-// mods\26-27Extras - Bright Ice (Upscaled Faceoff Circles).
-//
-// An Xbox 360 mod is a folder as the game reads it (xbox_mod_content) and is installed as it is. A
-// file for the server is one too: this build's files are in its xbox folder, or at its top.
-#include "installer.h"
+// A mod is a folder as the game reads it (mod_content) and is installed as it is. A file for the server
+// is one too: the game's files are in its xbox folder.
+#include "mod_list.h"
 
 #include <windows.h>
 
@@ -23,23 +14,13 @@
 #include <stdexcept>
 #include <vector>
 
-#include "ini.h"
 #include "miniz.h"
-#include "sfo.h"
-#include "stock_roster.h"
 
 namespace fs = std::filesystem;
 
 namespace {
 
 bool ieq(const std::wstring& a, const wchar_t* b) { return _wcsicmp(a.c_str(), b) == 0; }
-
-// Explorer / macOS leftovers are not game files.
-bool junk(const fs::path& p)
-{
-    const std::wstring n = p.filename().wstring();
-    return ieq(n, L"desktop.ini") || ieq(n, L"Thumbs.db") || ieq(n, L".DS_Store") || n.rfind(L"._", 0) == 0;
-}
 
 // A mod name becomes a folder name.
 std::string clean_name(std::string s)
@@ -124,7 +105,7 @@ void unzip(const fs::path& zip, const fs::path& dir, Progress& pr)
     if (!err.empty()) throw std::runtime_error(err);
 }
 
-// [NHL-LC] Runs a program that unpacks something, to its end.
+// Runs a program that unpacks something, to its end.
 void run_unpacker(const std::wstring& exe, std::wstring cmd, Progress& pr)
 {
     STARTUPINFOW si = { sizeof si };
@@ -140,7 +121,7 @@ void run_unpacker(const std::wstring& exe, std::wstring cmd, Progress& pr)
     if (code) throw std::runtime_error("cannot unpack it");
 }
 
-// [NHL-LC] .rar and .7z -> dir, with the tar that comes with Windows.
+// .rar and .7z -> dir, with the tar that comes with Windows.
 void unpack(const fs::path& file, const fs::path& dir, Progress& pr)
 {
     wchar_t sys[MAX_PATH];
@@ -148,115 +129,6 @@ void unpack(const fs::path& file, const fs::path& dir, Progress& pr)
     std::error_code ec;
     fs::create_directories(dir, ec);
     run_unpacker(std::wstring(sys) + L"\\tar.exe", L"tar.exe -xf \"" + file.wstring() + L"\" -C \"" + dir.wstring() + L"\"", pr);
-}
-
-// [NHL-LC] The name a roster has in the game, else that of its folder; "" when that is only a number.
-std::string roster_name(const fs::path& sys_data)
-{
-    std::vector<uint8_t> d;
-    if (FILE* f = _wfopen((sys_data.parent_path() / "PARAM.SFO").c_str(), L"rb")) {
-        d.resize(65536);
-        d.resize(fread(d.data(), 1, d.size(), f));
-        fclose(f);
-    }
-    const std::string title = sfo_parse(d)["SUB_TITLE"], folder = narrow(sys_data.parent_path().filename().wstring());
-    if (!title.empty()) return clean_name(title);
-    return folder.rfind("BLUS31540", 0) == 0 || folder.rfind("BLES02153", 0) == 0 || folder.empty() ? "" : clean_name(folder);
-}
-
-// [NHL-LC] The season must be known: the game takes teams, dates and salaries from it.
-void check_season(const fs::path& roster, const fs::path& usrdir)
-{
-    const int y = !usrdir.empty() ? season_year(usrdir.parent_path().wstring()) : 0, own = roster_season(roster);
-    if (!y && own < 0) throw std::runtime_error("roster without a season");
-    if (!y && own > kLast32) throw std::runtime_error("roster of an unknown season: " + std::to_string(own));
-}
-
-// Every USRDIR (not looking inside them) and every roster SYS-DATA outside them.
-void scan(const fs::path& root, std::vector<fs::path>& usrdirs, std::vector<fs::path>& rosters)
-{
-    std::error_code ec;
-    for (auto it = fs::recursive_directory_iterator(root, ec); it != fs::recursive_directory_iterator(); it.increment(ec)) {
-        const std::wstring n = it->path().filename().wstring();
-        if (it->is_directory(ec)) {
-            if (ieq(n, L"__MACOSX")) it.disable_recursion_pending();
-            else if (ieq(n, L"USRDIR")) { usrdirs.push_back(it->path()); it.disable_recursion_pending(); }
-        } else if (ieq(n, L"SYS-DATA") && roster_season(it->path())) {     // other saves have a file of that name, too
-            rosters.push_back(it->path());
-        }
-    }
-}
-
-// Which variant a USRDIR is: the folder above it, minus BLUS31540 / BLES02153 (#346; a mod
-// made on a European copy) ("" = the pack root).
-std::string variant_of(const fs::path& usrdir, const fs::path& root)
-{
-    std::error_code ec;
-    fs::path rel = fs::relative(usrdir.parent_path(), root, ec);
-    while (!rel.empty() && rel != "." && (_wcsnicmp(rel.filename().c_str(), L"BLUS31540", 9) == 0 ||
-                                          _wcsnicmp(rel.filename().c_str(), L"BLES02153", 9) == 0))
-        rel = rel.parent_path();
-    if (rel.empty() || rel == ".") return "";
-    return narrow(rel.filename().wstring());
-}
-
-// A loose file goes where the game has a file of that name (unique), else "".
-fs::path game_path_of(const fs::path& inst, const std::wstring& file_name, std::string* err)
-{
-    std::vector<fs::path> roots = { inst / "data" / "update" / "USRDIR", inst / "game" / "PS3_GAME" / "USRDIR" };
-    Ini ini;
-    ini.load((inst / "nhl_settings.ini").wstring());
-    const fs::path src = widen(ini.get("launcher", "game_source"));
-    std::error_code ec;
-    if (!src.empty() && fs::is_directory(src / "PS3_GAME" / "USRDIR", ec)) roots.push_back(src / "PS3_GAME" / "USRDIR");
-    std::set<std::wstring> keys;
-    fs::path found;
-    for (const fs::path& r : roots) {
-        if (!fs::is_directory(r, ec)) continue;
-        for (auto it = fs::recursive_directory_iterator(r, ec); it != fs::recursive_directory_iterator(); it.increment(ec)) {
-            if (!it->is_regular_file(ec) || !ieq(it->path().filename().wstring(), file_name.c_str())) continue;
-            const fs::path rel = fs::relative(it->path(), r, ec);
-            std::wstring key = rel.generic_wstring();
-            CharLowerBuffW(key.data(), (DWORD)key.size());
-            if (keys.insert(key).second) found = rel;
-        }
-    }
-    if (keys.size() == 1) return found;
-    const std::string n = narrow(file_name);
-    *err = keys.empty() ? "no game file is called " + n + ", so it is unclear where it goes. Put it in a folder laid "
-                          "out like the game (USRDIR\\...) and drop that folder."
-                        : n + " matches " + std::to_string(keys.size()) + " game files. Put it in a folder laid out "
-                          "like the game (USRDIR\\...) and drop that folder.";
-    return {};
-}
-
-struct NewMod {
-    std::string name;
-    fs::path usrdir;     // source USRDIR ("" = roster only / loose file)
-    fs::path loose, loose_rel;   // a single file and where it goes under USRDIR
-    fs::path roster;     // a SYS-DATA, or ""
-    uint64_t bytes = 0;
-    int files = 0;
-};
-
-// Files of a USRDIR to install: everything but the official update's own files.
-std::vector<fs::path> mod_files(const fs::path& usrdir, uint64_t* bytes)
-{
-    std::vector<fs::path> out;
-    std::error_code ec;
-    for (auto it = fs::recursive_directory_iterator(usrdir, ec); it != fs::recursive_directory_iterator(); it.increment(ec)) {
-        if (it->is_directory(ec)) {
-            if (ieq(it->path().filename().wstring(), L"__MACOSX")) it.disable_recursion_pending();
-            continue;
-        }
-        if (!it->is_regular_file(ec) || junk(it->path())) continue;
-        const uint64_t n = it->file_size(ec);
-        const std::string rel = "USRDIR/" + narrow(fs::relative(it->path(), usrdir, ec).generic_wstring());
-        if (is_official_update_file(rel, n)) continue;
-        out.push_back(it->path());
-        if (bytes) *bytes += n;
-    }
-    return out;
 }
 
 struct Built {
@@ -304,8 +176,6 @@ std::string swap_in(const fs::path& inst, const fs::path& mods, const fs::path& 
     return "";
 }
 
-// ---- Xbox 360 --------------------------------------------------------------------
-
 std::vector<fs::path> folders_in(const fs::path& dir)
 {
     std::vector<fs::path> out;
@@ -318,7 +188,7 @@ std::vector<fs::path> folders_in(const fs::path& dir)
     return out;
 }
 
-bool is_xbox_mod(const fs::path& dir)
+bool is_mod(const fs::path& dir)
 {
     std::error_code ec;
     if (fs::is_regular_file(dir / "mod.json", ec)) return true;
@@ -327,18 +197,7 @@ bool is_xbox_mod(const fs::path& dir)
     return false;
 }
 
-// For the PS3 build's refusal: only the marks no PS3 mod has.
-bool looks_xbox(const fs::path& root)
-{
-    std::vector<fs::path> at = folders_in(root);
-    at.push_back(root);
-    std::error_code ec;
-    for (const fs::path& d : at)
-        if (fs::is_directory(d / "files", ec) || fs::is_regular_file(d / "mod.json", ec) || fs::is_regular_file(d / "db" / "nhlng.db", ec)) return true;
-    return false;
-}
-
-// The folder with this build's files in one made for the server, "" in any other.
+// The folder with the game's files in a file made for the server, "" in any other.
 fs::path server_file(const fs::path& root)
 {
     std::vector<fs::path> at = folders_in(root);
@@ -346,21 +205,11 @@ fs::path server_file(const fs::path& root)
     at.push_back(root);
     std::error_code ec;
     for (const fs::path& d : at)
-        if (fs::is_directory(d / "xbox", ec) && is_xbox_mod(d / "xbox")) return d / "xbox";
+        if (fs::is_directory(d / "xbox", ec) && is_mod(d / "xbox")) return d / "xbox";
     return {};
 }
 
-bool has_ps3_parts(const fs::path& root)
-{
-    std::error_code ec;
-    for (auto it = fs::recursive_directory_iterator(root, ec); it != fs::recursive_directory_iterator(); it.increment(ec)) {
-        const std::wstring n = it->path().filename().wstring();
-        if (it->is_directory(ec) ? ieq(n, L"USRDIR") : ieq(n, L"SYS-DATA")) return true;
-    }
-    return false;
-}
-
-std::string run_xbox(const fs::path& inst, const fs::path& src, Progress& pr, std::string* summary, std::vector<std::string>* names)
+std::string run(const fs::path& inst, const fs::path& src, Progress& pr, std::string* summary, std::vector<std::string>* names)
 {
     std::error_code ec;
     const fs::path mods = mods_dir(inst.wstring()), stage = mods / ".incoming";
@@ -372,7 +221,6 @@ std::string run_xbox(const fs::path& inst, const fs::path& src, Progress& pr, st
     for (wchar_t& c : ext) c = (wchar_t)towlower(c);
     const bool dir = fs::is_directory(src, ec);
     const bool packed = !dir && (ext == L".rar" || ext == L".7z");
-    if (ieq(src.filename().wstring(), L"SYS-DATA")) throw std::runtime_error("This mod is for the PS3 game.");
     if (!dir && !packed && ext != L".zip") throw std::runtime_error("no game files found in it");
 
     fs::path root = src;
@@ -383,18 +231,17 @@ std::string run_xbox(const fs::path& inst, const fs::path& src, Progress& pr, st
     }
     const fs::path name = dir ? src.filename() : src.stem();
     const fs::path served = server_file(root);
-    if (!served.empty()) root = served;     // the rest of it is for the server and the PS3 build
-    if (has_ps3_parts(root)) throw std::runtime_error("This mod is for the PS3 game.");
+    if (!served.empty()) root = served;     // the rest of it is for the server
 
     // The drop is a mod or holds them; an archive often has one folder around that.
     std::vector<std::pair<fs::path, fs::path>> found;    // source folder, name
-    if (is_xbox_mod(root)) {
+    if (is_mod(root)) {
         found.push_back({ root, name });
     } else {
         std::vector<fs::path> in = folders_in(root);
-        if (in.size() == 1 && !is_xbox_mod(in[0])) in = folders_in(in[0]);
+        if (in.size() == 1 && !is_mod(in[0])) in = folders_in(in[0]);
         for (const fs::path& d : in)
-            if (is_xbox_mod(d)) found.push_back({ d, d.filename() });
+            if (is_mod(d)) found.push_back({ d, d.filename() });
     }
     if (found.empty()) throw std::runtime_error("no game files found in it");
 
@@ -407,7 +254,7 @@ std::string run_xbox(const fs::path& inst, const fs::path& src, Progress& pr, st
                 if (ieq(it->path().filename().wstring(), L"__MACOSX")) it.disable_recursion_pending();
                 continue;
             }
-            if (!it->is_regular_file(ec) || junk(it->path())) continue;
+            if (!it->is_regular_file(ec) || folder_junk(it->path())) continue;
             files[i].push_back(it->path());
             pr.total += it->file_size(ec);
         }
@@ -421,7 +268,7 @@ std::string run_xbox(const fs::path& inst, const fs::path& src, Progress& pr, st
         while (!m.name.empty() && (m.name.front() == '_' || m.name.front() == '.' || m.name.front() == ' ')) m.name.erase(m.name.begin());
         const std::string base = m.name = clean_name(m.name);
         for (int k = 2; !used.insert(m.name).second; k++) m.name = base + " - " + std::to_string(k);
-        const fs::path from = found[i].first, out = stage / "new" / fs::path(widen(m.name)), content = xbox_mod_content(from);
+        const fs::path from = found[i].first, out = stage / "new" / fs::path(widen(m.name)), content = mod_content(from);
         fs::create_directories(out, ec);
         for (const fs::path& f : files[i]) {
             const fs::path rel = f.lexically_relative(content), to = out / f.lexically_relative(from);
@@ -452,136 +299,6 @@ std::string run_xbox(const fs::path& inst, const fs::path& src, Progress& pr, st
     return swap_in(inst, mods, stage, built, summary, names);
 }
 
-std::string run(const fs::path& inst, const fs::path& src, Progress& pr, std::string* summary, std::vector<std::string>* names)
-{
-    std::error_code ec;
-    const fs::path mods = mods_dir(inst.wstring()), stage = mods / ".incoming";
-    fs::remove_all(stage, ec);
-    fs::create_directories(stage, ec);
-    if (!fs::exists(src, ec)) throw std::runtime_error("it is not there any more");
-
-    std::wstring ext = src.extension().wstring();
-    for (wchar_t& c : ext) c = (wchar_t)towlower(c);
-    const bool dir = fs::is_directory(src, ec);
-    const std::string pack = clean_name(narrow((dir ? src.filename() : src.stem()).wstring()));
-    std::vector<NewMod> found;
-    fs::path root;
-
-    const bool packed = !dir && (ext == L".rar" || ext == L".7z");
-    if (dir || packed || ext == L".zip") {
-        if (dir) root = src;
-        else {
-            root = stage / "unzipped";
-            pr.total = 0;
-            if (packed) unpack(src, root, pr);
-            else unzip(src, root, pr);   // the copy below is a quick move for a zip, so this is most of the work
-        }
-        std::vector<fs::path> usrdirs, rosters;
-        scan(root, usrdirs, rosters);
-        for (const fs::path& u : usrdirs) {
-            NewMod m;
-            m.usrdir = u;
-            m.name = variant_of(u, root);
-            mod_files(u, &m.bytes);
-            if (m.bytes) found.push_back(m);
-        }
-        // naming: one mod = the pack's name; several = the biggest (or the one at the
-        // pack root) gets it, the others "<pack> - <variant>"
-        size_t main = 0;
-        for (size_t i = 0; i < found.size(); i++) {
-            if (found[i].name.empty()) { main = i; break; }
-            if (found[i].bytes > found[main].bytes) main = i;
-        }
-        std::set<std::string> used;
-        for (size_t i = 0; i < found.size(); i++) {
-            std::string n = i == main ? pack : pack + " - " + (found[i].name.empty() ? "Part" : found[i].name);
-            n = clean_name(n);
-            for (int k = 2; used.count(n); k++) n = clean_name(pack + " - " + std::to_string(k));
-            used.insert(n);
-            found[i].name = n;
-        }
-        if (!rosters.empty()) {
-            if (found.empty()) { NewMod m; m.name = pack; found.push_back(m); main = 0; }
-            found[main].roster = rosters[0];
-            check_season(rosters[0], found[main].usrdir);
-            // The others are rosters of their own.
-            for (size_t i = 1; i < rosters.size(); i++) {
-                NewMod m;
-                m.roster = rosters[i];
-                check_season(m.roster, {});
-                const std::string own = roster_name(m.roster);
-                m.name = own.empty() ? pack + " - " + std::to_string(i + 1) : clean_name(pack + " - " + own);
-                for (int k = 2; used.count(m.name) || m.name == pack; k++) m.name = clean_name(pack + " - " + std::to_string(i + k));
-                used.insert(m.name);
-                found.push_back(m);
-            }
-        }
-        // the main mod goes below its variants, so they (e.g. a different ice) win over it
-        if (!found.empty() && main + 1 != found.size())
-            std::rotate(found.begin() + (ptrdiff_t)main, found.begin() + (ptrdiff_t)main + 1, found.end());
-        if (found.empty() && usrdirs.empty() && looks_xbox(root)) throw std::runtime_error("This mod is for the Xbox 360 game.");
-        if (found.empty())
-            throw std::runtime_error("no game files found in it. A mod has a USRDIR folder (often BLUS31540\\USRDIR) "
-                                     "or a roster's SYS-DATA.");
-    } else if (ieq(src.filename().wstring(), L"SYS-DATA")) {
-        if (!roster_season(src)) throw std::runtime_error("no game files found in it: a save, but not a roster");
-        check_season(src, {});
-        NewMod m;
-        m.name = roster_name(src);
-        if (m.name.empty()) m.name = "Roster";
-        m.roster = src;
-        found.push_back(m);
-    } else {
-        std::string err;
-        const fs::path rel = game_path_of(inst, src.filename().wstring(), &err);
-        if (rel.empty()) throw std::runtime_error(err);
-        NewMod m;
-        m.name = pack;
-        m.loose = src;
-        m.loose_rel = rel;
-        m.bytes = fs::file_size(src, ec);
-        found.push_back(m);
-    }
-
-    // Build each mod under .incoming\new\<name>: a zip's files are moved, a folder's copied.
-    pr.done = 0;
-    pr.total = 0;
-    for (const NewMod& m : found) pr.total += m.bytes;
-    for (NewMod& m : found) {
-        const fs::path out = stage / "new" / fs::path(widen(m.name));
-        fs::create_directories(out, ec);
-        if (!m.usrdir.empty()) {
-            for (const fs::path& f : mod_files(m.usrdir, nullptr)) {
-                const fs::path to = out / "USRDIR" / fs::relative(f, m.usrdir, ec);
-                const uint64_t n = fs::file_size(f, ec);
-                if (!dir) {   // unzipped into .incoming: same disk, just move it
-                    fs::create_directories(to.parent_path(), ec);
-                    fs::rename(f, to, ec);
-                    if (ec) copy_one(f, to);
-                } else {
-                    copy_one(f, to);
-                }
-                m.files++;
-                pr.add(n);
-            }
-        }
-        if (!m.loose.empty()) {
-            copy_one(m.loose, out / "USRDIR" / m.loose_rel);
-            m.files++;
-            pr.add(m.bytes);
-        }
-        if (!m.roster.empty()) {
-            copy_one(m.roster, out / "roster" / "SYS-DATA");
-            const fs::path icon = m.roster.parent_path() / "ICON0.PNG";
-            if (fs::is_regular_file(icon, ec)) copy_one(icon, out / "roster" / "ICON0.PNG");
-        }
-    }
-
-    std::vector<Built> built;
-    for (const NewMod& m : found) built.push_back({ m.name, m.files, !m.roster.empty() });
-    return swap_in(inst, mods, stage, built, summary, names);
-}
-
 }  // namespace
 
 std::string import_mod(const std::wstring& install_dir, const std::wstring& src, std::atomic<double>* frac,
@@ -590,7 +307,7 @@ std::string import_mod(const std::wstring& install_dir, const std::wstring& src,
     Progress pr{ frac, cancel };
     const fs::path inst = install_dir;
     try {
-        return xbox_build(install_dir) ? run_xbox(inst, src, pr, summary, names) : run(inst, src, pr, summary, names);
+        return run(inst, src, pr, summary, names);
     } catch (const std::exception& e) {
         std::error_code ec;
         fs::remove_all(mods_dir(install_dir) / ".incoming", ec);

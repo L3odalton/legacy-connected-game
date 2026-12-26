@@ -354,7 +354,7 @@ std::string prepare(const fs::path& dir, bool online, std::ostream& log)
     // The game takes a mod's files from its own folder, but these two only from here.
     for (const std::string& n : on)
         for (const char* d : { "season", "goal_horns" }) {
-            const Layer l = { xbox_mod_content(game(dir) / "mods" / fs::u8path(n)), d };
+            const Layer l = { mod_content(game(dir) / "mods" / fs::u8path(n)), d };
             for (const fs::path& f : files_of(l))
                 key += "|" + plat::utf8(f) + "=" + std::to_string(fs::file_size(f, ec)) + "," + std::to_string(fs::last_write_time(f, ec).time_since_epoch().count());
             from.push_back(l);

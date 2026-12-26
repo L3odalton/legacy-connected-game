@@ -14,15 +14,13 @@
 #include <SDL3/SDL_timer.h>
 
 #include "../audio_pack.h"
-#include "../installer.h"
+#include "../mod_list.h"
 #include "child.h"
 #include "imgui.h"
 #include "package.h"
 #include "xbox.h"
 
-// The two launchers: each holds one build of the game, and both can be installed side by side.
-inline const char* build_name(bool xbox) { return xbox ? "NHL Legacy 360" : "NHL Legacy PS3"; }
-inline constexpr const char* kIniHead = "; NHL Legacy native settings. Written by the launcher; hand edits are kept.";
+inline constexpr const char* kAppName = "NHL Legacy 360";
 
 struct SDL_Window;
 struct SDL_Renderer;
@@ -33,9 +31,9 @@ struct App {
     using path = std::filesystem::path;
     enum class Page { Setup, Browse, Installing, Home, SignIn, News, Remove, Removed };
     enum class Tab { Play, Graphics, Music, Sound, Mods, Settings, Help };     // in the order of kItems (home.cpp)
-    enum class Pick { Iso, GameFolder, Update, Target, Songs, Pack, Mod };
+    enum class Pick { Iso, Target, Songs, Pack, Mod };
 
-    // A setting of the Xbox 360 build with a list of values; unit: goes behind a value that is not in it.
+    // A setting of the game with a list of values; unit: goes behind a value that is not in it.
     struct Choices { const char *id, *label, *key, *fallback; std::vector<const char*> names, values; const char* unit = ""; };
 
     SDL_Window* window = nullptr;
@@ -75,27 +73,19 @@ struct App {
     void save_theme();
     void installed();               // the setup is through: signing in is its last step
     bool busy() const { return worker.joinable(); }
-    const std::string& app_name() const { return title; }
     uint64_t look_every = 60000;    // a launcher left open asks for its update that often, in ms
     bool look_behind = false;       // also while another window is in front
     bool turning() const { return SDL_GetTicks() < turned + kTurn; }
     bool waiting() const { return busy() || reading || account.on() || season.on() || newer.on() || known.on() || forget.on() || mail.on() || connecting; }
 
 private:
-    struct Choice { path src; std::string found, error; bool xbox = false; };     // xbox: an Xbox 360 disc image
-    Choice game, update;
-    // the download from Sony
-    std::thread loader;
-    std::atomic<bool> load_cancel{ false }, load_done{ false };
-    std::atomic<double> load_frac{ 0 };
-    std::string load_error;
+    struct Choice { path src; std::string found, error; };
+    Choice game;                    // the disc image
     // the folder
     bool dir_used = false;          // a complete installation is there
     package::Build has, brings;     // the program in dir, and the one we carry
     bool fresher = false;           // ours takes the place of the one in dir
     bool removing = false;          // started only to uninstall
-    bool x360 = false;              // this launcher is NHL Legacy 360: it installs and starts the Xbox 360 build
-    std::string title;              // the build's name (build_name)
     std::string dir_error, dir_note, busy_there;
     bool repairing = false;         // the setup writes the game files of dir again
     bool menu = true, desktop = false;
@@ -103,9 +93,8 @@ private:
     enum class Job { Install, Remove, Prepare, Report, Update, Songs, Import, Export, Mods };
     Job job = Job::Install;
     std::thread worker;
-    InstallProgress progress;
-    std::atomic<double> program_frac{ 0 };
-    std::atomic<double> game_frac{ -1 };   // of the Xbox 360 build's game; below 0: the PS3 build's is being installed
+    std::atomic<bool> cancel{ false };
+    std::atomic<double> program_frac{ 0 }, game_frac{ 0 };
     std::atomic<bool> work_done{ false };
     std::string work_error;
     bool keep = true;               // removal: leave the player's own files
@@ -135,7 +124,7 @@ private:
     double load = -1;               // of the season; below 0: nothing is loading
     bool season_there = false;      // the server has another season than the one here
     double season_size = 0;         // what of it is still to load, in bytes
-    std::string content;            // what is loaded of the server's parts: "season,goal_horns"; the PS3 build's is always "season"
+    std::string content;            // what is loaded of the server's parts: "season,goal_horns"
     double update_load = -1;        // of the launcher's update, the same way
 
     bool to_update = false;         // it is to be put in place as soon as nothing else works
@@ -167,13 +156,12 @@ private:
     std::string sign_error, typed;
     bool keys = false;              // the keyboard for the controller is open
 
-    std::map<std::string, std::string> video;       // [video] of nhl_settings.ini; the Xbox 360 build's: its own file's
-    bool xbox_game = false;                         // that build's game is installed; as of load_video
+    std::map<std::string, std::string> video;       // what the page Graphics shows, of the game's own file
     void load_video();
     void set_video(const std::vector<std::pair<const char*, const char*>>& values);
     void draw_graphics(ImVec2 at, ImVec2 size);
 
-    // the Xbox 360 build's own settings on the page Settings (xbox.h)
+    // the game's own settings on the page Settings (xbox.h)
     std::map<std::string, std::string> game_set;
     double game_set_read = -1;                      // when they were last read
     void read_game_set();
@@ -182,13 +170,13 @@ private:
     void game_choice(Cards& c, const Choices& s, int column);
     void game_switch(Cards& c, const char* id, const char* label, const char* key, bool fallback, int column);
 
-    // the page Sound, of the Xbox 360 build
+    // the page Sound
     std::vector<int> volumes;                       // as kVolumes (sound.cpp)
     double sound_read = -1;                         // when they were last read
     void draw_sound(ImVec2 at, ImVec2 size);
 
     // the page Music
-    enum class View { Main, List, Name, Delete, Export, Import, Servers, RemoveMod, VeryLow };    // Servers: of Settings, RemoveMod: of Mods, VeryLow: of Graphics
+    enum class View { Main, List, Name, Delete, Export, Servers, RemoveMod, VeryLow };    // Servers: of Settings, RemoveMod: of Mods, VeryLow: of Graphics
     struct Song { path file; std::string key; };    // key: of its details
     struct Playlist { path folder; std::string name; int songs = 0; };
     View view = View::Main;
@@ -200,13 +188,11 @@ private:
     bool reading = false;                           // some are still to be read
     uint64_t frame_start = 0;
     double music_read = -1;                         // when the folders were last read
-    int volume = 2;
     std::string music_error, songs_error;           // songs_error: of the work before a game
     bool naming_new = false;
     path add_to, pack;
-    AudioPackScan scan;
+    std::vector<AudioPackItem> scan;
     std::vector<char> chosen;
-    bool with_choices = true;
     std::vector<std::pair<ImVec4, path>> drop_rows;
     path trax_dir() const;
     void read_music();
@@ -218,7 +204,7 @@ private:
     void remove_song(const path& p);
     void name_list();
     void pick_pack(const path& p);
-    void import_pack(bool choices);
+    void import_pack();
     void export_pack();
     void music_done();
     path drop_target(ImVec2 p) const;
@@ -228,15 +214,13 @@ private:
     // the page Mods
     std::vector<ModInfo> mods;                      // the folders: each holds a mod, a roster or both
     bool mods_read = false;
-    std::string roster, season_from;                // "": the player's own, kServerRoster, or a mod's name
+    std::string roster;                             // "": the original, kServerRoster, or a mod's name
     std::string doomed, mods_error;                 // doomed: the id of a row, see mods.cpp
     std::vector<std::string> fresh, added;          // the ids of what was just added; added: names, while it works
-    bool server_there = false, fewer_teams = false;
-    std::vector<xbox::Part> server_mods;            // the server's mods, of the Xbox 360 build
-    std::string server_title;                       // the server's season, of the Xbox 360 build
-    int server_year = 0, own_year = 0;              // own_year: of the player's own roster
+    bool server_there = false;
+    std::vector<xbox::Part> server_mods;            // the server's mods
+    std::string server_title;                       // the server's season
     void read_mods();
-    int roster_year() const;
     void choose_roster(const std::string& r);
     void remove_row();
     void save_order();
@@ -249,7 +233,7 @@ private:
     std::vector<Server> servers, looked;                    // looked: while the helper lists them
     std::string base;                                       // of the server that is set
     std::string server_was;                                 // while another one is being added
-    bool intro = false, overtime = false, european = false;
+    bool intro = false, overtime = false;
     bool removable = false;                                 // the selection is on something X takes away
     Tab shown_tab = Tab::Play;
     static constexpr uint64_t kTurn = 180;                  // ms a page takes to come in
@@ -319,7 +303,6 @@ private:
     void close_list();
     void set_dir(const path& p);
     void check_dir();
-    void load_update();
     void install();
     void remove();
     void go(Page p, const char* first);

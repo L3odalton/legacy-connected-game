@@ -1,6 +1,6 @@
 // The start page, the sign-in and everything between the Play button and the game: the
 // account (lcconnect status, link, claim, signout), the launcher's own update (lcconnect
-// launcher), the season the server plays (lcconnect season, parts) and the connection the game runs over (lcconnect itself).
+// launcher), the season the server plays (lcconnect parts) and the connection the game runs over (lcconnect itself).
 #include <SDL3/SDL.h>
 
 #include <algorithm>
@@ -33,10 +33,8 @@ namespace {
 constexpr const char* kServer = "Legacy Connected";
 constexpr const char* kBind = "127.0.0.1";
 
-// The Xbox 360 build of the game, when it is installed: <dir>\xbox\nhllegacy.exe with the game's
-// files in xbox\game. It is played in place of the PS3 build. It talks to the same helper; its
-// game traffic goes through the helper's tunnel (lcconnect, xboxtunnel.go).
-constexpr const char* kXboxTunnel = "127.0.0.1:47801";
+// The game's traffic goes through the helper's tunnel (lcconnect, xboxtunnel.go).
+constexpr const char* kTunnel = "127.0.0.1:47801";
 constexpr double kLoadShare = .9;       // the download's part of an update
 
 }  // namespace
@@ -143,10 +141,9 @@ void App::installed()
     first_run = !server.empty() && online;
 }
 
-// The Xbox 360 disc has the same picture for the console's dashboard, as a JPEG in a package
-// whose files start at whole blocks. Unlike the PS3 disc's it has the game's logo beside the
-// cup: the ice left of it, mirrored, goes over that.
-static SDL_Surface* xbox_photo(const fs::path& package)
+// The disc's picture for the console's dashboard, a JPEG in a package whose files start at whole
+// blocks. It has the game's logo beside the cup: the ice left of it, mirrored, goes over that.
+static SDL_Surface* disc_photo(const fs::path& package)
 {
     std::ifstream in(package, std::ios::binary);
     const std::vector<uint8_t> d((std::istreambuf_iterator<char>(in)), {});
@@ -189,10 +186,7 @@ void App::enter_home()
     fs::create_directories(dir / "logs", ec);
     go(Page::Home, "play");
     if (!photo) {
-        SDL_Surface* s = nullptr;
-        for (const fs::path& f : { dir / "data" / "update" / "PIC1.PNG", dir / "game" / "PS3_GAME" / "PIC1.PNG" })
-            if (!s && fs::exists(f, ec)) s = SDL_LoadPNG(plat::utf8(f).c_str());
-        if (!s) s = xbox_photo(dir / "xbox" / "game" / "nxeart");
+        SDL_Surface* s = disc_photo(dir / "xbox" / "game" / "nxeart");
         if (s) photo = SDL_CreateTextureFromSurface(renderer, s);
         SDL_DestroySurface(s);
     }
@@ -331,7 +325,7 @@ void App::ask_newer()
 {
     asked_newer = SDL_GetTicks();
     newer_reply.clear();
-    if (!helper(newer, { "launcher", "-watch-stdin", "-server", server, "-dir", plat::utf8(dir / "data" / "launcher"), "-id", package::installed(dir).id, "-build", x360 ? "xbox" : "ps3" }, "update.log")) newer_done();
+    if (!helper(newer, { "launcher", "-watch-stdin", "-server", server, "-dir", plat::utf8(dir / "data" / "launcher"), "-id", package::installed(dir).id }, "update.log")) newer_done();
 }
 
 void App::get_update()
@@ -344,7 +338,7 @@ void App::get_update()
     getting = true;
     update_load = 0;
     newer_reply.clear();
-    if (!helper(newer, { "launcher", "-load", "-watch-stdin", "-server", server, "-dir", plat::utf8(dir / "data" / "launcher"), "-id", package::installed(dir).id, "-build", x360 ? "xbox" : "ps3" }, "update.log")) newer_done();
+    if (!helper(newer, { "launcher", "-load", "-watch-stdin", "-server", server, "-dir", plat::utf8(dir / "data" / "launcher"), "-id", package::installed(dir).id }, "update.log")) newer_done();
 }
 
 // whats_new.txt: "<version> | <date>", then a line "- ..." for each thing that is new. before:
@@ -409,10 +403,10 @@ void App::put_update()
     worker = std::thread([this] {
         std::error_code ec;
         const fs::path file = dir / "data" / "launcher" / "update.exe";
-        work_error = package::update(package::find(file), dir, program_frac, progress.cancel);
+        work_error = package::update(package::find(file), dir, program_frac, cancel);
         std::ofstream(dir / "logs" / "updates.log", std::ios::app) << (work_error.empty() ? "in place: " + package::installed(dir).version : work_error) << "\n";
         fs::remove(file, ec);       // one that did not work is loaded anew
-        if (work_error.empty()) plat::registered_version(dir, title, package::installed(dir).version);
+        if (work_error.empty()) plat::registered_version(dir, kAppName, package::installed(dir).version);
         work_done = true;
     });
 }
@@ -426,14 +420,12 @@ void App::update_over()
 
 // ---- the season ------------------------------------------------------------------
 
-// The helper's season command; the Xbox 360 build gets what the server has in its own form and in parts.
+// The helper's command for what the server has, in parts.
 std::vector<std::string> App::season_args(bool load)
 {
-    const bool x360 = xbox::installed(dir);
-    std::vector<std::string> a = { x360 ? "parts" : "season" };
+    std::vector<std::string> a = { "parts" };
     if (load) a.push_back("-load");
-    a.insert(a.end(), { "-watch-stdin", "-server", server });
-    a.insert(a.end(), { "-dir", plat::utf8(x360 ? xbox::parts(dir) : dir / "data" / "season") });
+    a.insert(a.end(), { "-watch-stdin", "-server", server, "-dir", plat::utf8(xbox::parts(dir)) });
     return a;
 }
 
@@ -459,7 +451,7 @@ void App::look_season()
     if (season.on()) return;
     problem.clear();
     season_reply.clear();
-    if (xbox::installed(dir)) xbox::settle(dir);
+    xbox::settle(dir);
     if (!helper(season, season_args(false), "season.log")) season_done();
 }
 
@@ -486,8 +478,8 @@ void App::season_done()
         season_there = field_of(season_reply, "update") == "true";
         season_size = atof(field_of(season_reply, "size").c_str());
         if (season_there) return;
-        save("launcher", "season_from", server);
-        if (xbox::installed(dir)) { xbox::settle(dir); xbox::keep_titles(dir); }
+        xbox::settle(dir);
+        xbox::keep_titles(dir);
         mods_read = false;
         if (start && online) prepare();
         return;
@@ -509,41 +501,22 @@ void App::play()
     catch_up();
 }
 
-// The game's update folder and roster are put together anew: online from the server's season
-// alone, offline from the player's own mods and the roster chosen there.
+// What is laid over the game is put together anew: online the server's parts alone, offline the
+// player's own mods and the season chosen there.
 void App::prepare()
 {
     if (busy()) return;
     run = stamp();
     job = Job::Prepare;
     work_error.clear();
-    const std::wstring s = online ? (dir / "data" / "season").wstring() : L"";
-    worker = std::thread([this, s, where = online ? base : ""] {
-        const std::wstring at = dir.wstring();
+    worker = std::thread([this, on = online, where = online ? base : ""] {
         std::ofstream log(dir / "logs" / (run + ".launcher.log"), std::ios::binary);
         if (!where.empty()) log << "server: " << where << "\n";      // for the bug report
-        // The Xbox 360 build takes none of the PS3 build's files: the season is made to fit it.
-        if (xbox::installed(dir)) {
-            log << "build: xbox\n";
-            std::string note;
-            songs_error = build_trax(at, &note);
-            log << "songs: " << (songs_error.empty() ? note : songs_error) << "\n";
-            work_error = xbox::prepare(dir, !s.empty(), log);
-            if (!work_error.empty()) log << "ERROR: " << work_error << "\n";
-            work_done = true;
-            return;
-        }
         std::string note;
         // The player's songs: without them the game still runs.
-        songs_error = build_trax(at, &note);
-        if (!songs_error.empty()) log << "songs: " << songs_error << "\n";
-        if (std::string e = apply_pending_audio(at, nullptr); !e.empty()) log << "audio pack: " << e << "\n";
-        note.clear();
-        work_error = compose_hdd0(at, &note, s);
-        log << (s.empty() ? "offline: " : "online: ") << note << "\n";
-        note.clear();
-        if (work_error.empty()) work_error = apply_roster(at, &note, s);
-        log << "roster: " << note << "\n";
+        songs_error = build_trax(dir.wstring(), &note);
+        log << "songs: " << (songs_error.empty() ? note : songs_error) << "\n";
+        work_error = xbox::prepare(dir, on, log);
         if (!work_error.empty()) log << "ERROR: " << work_error << "\n";
         work_done = true;
     });
@@ -575,49 +548,29 @@ void App::connected(const std::string& l)
 
 void App::start_game()
 {
-    if (xbox::installed(dir)) {
-        const std::filesystem::path x = dir / "xbox";
-        xbox::prepare_settings(dir);
-        Child::Setup s = { .exe = xbox::exe(dir), .args = { "--game_data_root", plat::utf8(xbox::game(dir)), "--user_data_root", plat::utf8(xbox::user(dir)) },
-                           .dir = x, .out = dir / "logs" / (run + ".out.log"), .err = dir / "logs" / (run + ".err.log") };
-        // Without NHL_MATCH_SERVER the build asks no server of another project for accounts and scores; NHL_SCHEDULE_OFFLINE
-        // keeps it from the NHL's schedule service.
-        s.env = { { "NHL_SCHEDULE_OFFLINE", "1" }, { "DISABLE_CH_LAYER", "1" } };
-        // For the game's crash and freeze reports. Not NHL_RINKSIDE_VERSION: that starts Rinkside's update check.
-        if (const std::string v = package::installed(dir).version; !v.empty()) s.env.push_back({ "NHL_LC_VERSION", v });
-        // The page Settings: the intro as the game comes (the build skips it by itself), and the overtime
-        // clock. Online the server decides: overtime in real time for everybody, as in the PS3 build.
-        Ini ini;
-        ini.load((dir / "nhl_settings.ini").wstring());
-        // Custom Audio: the playlists are the folders in music\, as loud as the page Sound says.
-        s.env.insert(s.env.end(), { { "NHL_MUSIC_DIR", plat::utf8(dir / "music") }, { "NHL_USERMUSIC_GAIN", xbox::music_gain(dir) } });
-        if (ini.get("game", "skip_intro", "1") != "1") s.env.insert(s.env.end(), { { "NHL_LC_INTRO", "1" }, { "NHL_MENU_SPEED", "0" } });
-        if (online) {
-            s.env.insert(s.env.end(), { { "NHL_ONLINE", "1" }, { "NHL_ONLINE_SERVER", kBind }, { "NHL_ONLINE_IP", kBind },
-                                        { "NHL_ONLINE_TUNNEL", kXboxTunnel }, { "NHL_PROFILE_NAME", name }, { "NHL_OT_REALTIME", "1" } });
-        } else {
-            s.env.insert(s.env.end(), { { "NHL_ONLINE", "0" }, { "NHL_OT_REALTIME", ini.get("game", "ot_realtime", "0") == "1" ? "1" : "0" } });
-        }
-        if (!game_run.start(s)) { problem = "nhllegacy.exe is missing. Install the game again."; connection.stop(); return; }
-        away = true;
-        return;
+    const std::filesystem::path x = dir / "xbox";
+    xbox::prepare_settings(dir);
+    Child::Setup s = { .exe = xbox::exe(dir), .args = { "--game_data_root", plat::utf8(xbox::game(dir)), "--user_data_root", plat::utf8(xbox::user(dir)) },
+                       .dir = x, .out = dir / "logs" / (run + ".out.log"), .err = dir / "logs" / (run + ".err.log") };
+    // Without NHL_MATCH_SERVER the build asks no server of another project for accounts and scores; NHL_SCHEDULE_OFFLINE
+    // keeps it from the NHL's schedule service.
+    s.env = { { "NHL_SCHEDULE_OFFLINE", "1" }, { "DISABLE_CH_LAYER", "1" } };
+    // For the game's crash and freeze reports. Not NHL_RINKSIDE_VERSION: that starts Rinkside's update check.
+    if (const std::string v = package::installed(dir).version; !v.empty()) s.env.push_back({ "NHL_LC_VERSION", v });
+    // The page Settings: the intro as the game comes (it skips it by itself), and the overtime
+    // clock. Online the server decides: overtime in real time for everybody.
+    Ini ini;
+    ini.load((dir / "nhl_settings.ini").wstring());
+    // Custom Audio: the playlists are the folders in music\, as loud as the page Sound says.
+    s.env.insert(s.env.end(), { { "NHL_MUSIC_DIR", plat::utf8(dir / "music") }, { "NHL_USERMUSIC_GAIN", xbox::music_gain(dir) } });
+    if (ini.get("game", "skip_intro", "1") != "1") s.env.insert(s.env.end(), { { "NHL_LC_INTRO", "1" }, { "NHL_MENU_SPEED", "0" } });
+    if (online) {
+        s.env.insert(s.env.end(), { { "NHL_ONLINE", "1" }, { "NHL_ONLINE_SERVER", kBind }, { "NHL_ONLINE_IP", kBind },
+                                    { "NHL_ONLINE_TUNNEL", kTunnel }, { "NHL_PROFILE_NAME", name }, { "NHL_OT_REALTIME", "1" } });
+    } else {
+        s.env.insert(s.env.end(), { { "NHL_ONLINE", "0" }, { "NHL_OT_REALTIME", ini.get("game", "ot_realtime", "0") == "1" ? "1" : "0" } });
     }
-    Child::Setup s = { .exe = dir / "NHLLegacy.exe", .dir = dir, .out = dir / "logs" / (run + ".out.log"), .err = dir / "logs" / (run + ".err.log") };
-    // Online the server decides: these win over nhl_settings.ini.
-    if (online)
-        s.env = { { "PS3_NET_REDIRECT", kBind }, { "PSNR_SERVER", kBind }, { "PS3_NET_ONLINE", "1" }, { "PS3_NP_ONLINE_ID", name },
-                  { "NHL_NET_FAST_POLL", "1000" /* µs: the game reads replies in small steps with long waits between */ },
-                  { "NHL_GM_CONNECTED", "1" }, { "NHL_OT_REALTIME", "1" }, { "NHL_JERSEY_CAP", "1" },
-                  { "NHL_TEAM32", "0" /* the season's own file turns it on */ }, { "NHL_STOCK_NAMES", "0" }, { "NHL_MORE_LEAGUES", "0" }, { "NHL_MORE_TEAMS", "0" } };
-    // The server's roster offline needs none of the changes meant for the player's own.
-    else if (active_roster(dir.wstring()) == kServerRoster && has_server_roster(dir.wstring()))
-        s.env = { { "NHL_TEAM32", "0" }, { "NHL_STOCK_NAMES", "0" }, { "NHL_MORE_LEAGUES", "0" }, { "NHL_MORE_TEAMS", "0" } };
-    // The others are played with the teams and the calendar of their season; a season.txt goes before this.
-    else {
-        const int y = active_roster_season(dir.wstring());
-        s.env = { { "NHL_TEAM32", y >= kFirst32 ? "1" : "0" }, { "NHL_T32_SEASON", std::to_string(std::clamp(y, kFirst32, kLast32)) } };
-    }
-    if (!game_run.start(s)) { problem = "NHLLegacy.exe is missing. Install the game again."; connection.stop(); return; }
+    if (!game_run.start(s)) { problem = "nhllegacy.exe is missing. Install the game again."; connection.stop(); return; }
     away = true;
 }
 
@@ -679,10 +632,10 @@ void App::draw_photo(ImVec2 o, ImVec2 size)
 }
 
 namespace {
-struct Item { App::Tab tab; const char* id; const char* label; Icon icon; bool offline, xbox = false; };     // xbox: only with that build's game
+struct Item { App::Tab tab; const char* id; const char* label; Icon icon; bool offline; };       // offline: only there offline
 constexpr Item kItems[] = { { App::Tab::Play, "t0", "Play", Icon::Play, false }, { App::Tab::Graphics, "t1", "Graphics", Icon::Screen, false },
-                            { App::Tab::Music, "t2", "Music", Icon::Music, false }, { App::Tab::Sound, "t6", "Sound", Icon::Sound, false, true },
-                            { App::Tab::Mods, "t3", "Rosters & mods", Icon::Folder, true },
+                            { App::Tab::Music, "t2", "Music", Icon::Music, false }, { App::Tab::Sound, "t6", "Sound", Icon::Sound, false },
+                            { App::Tab::Mods, "t3", "Mods", Icon::Folder, true },
                             { App::Tab::Settings, "t4", "Settings", Icon::Gear, false },
                             { App::Tab::Help, "t5", "Help", Icon::Info, false } };
 }  // namespace
@@ -872,8 +825,7 @@ void App::draw_home(ImVec2 o, ImVec2 size)
     reading = false;
     frame_start = SDL_GetTicks();
     ImGuiContext& g = *ImGui::GetCurrentContext();
-    // The page Sound is the Xbox 360 build's alone.
-    auto hidden = [&](const Item& i) { return (i.offline && online) || (i.xbox && !xbox_game); };
+    auto hidden = [&](const Item& i) { return i.offline && online; };
     // LB and RB turn the menu's pages.
     if (const int d = ImGui::IsKeyPressed(ImGuiKey_GamepadR1, false) - ImGui::IsKeyPressed(ImGuiKey_GamepadL1, false); d && g.OpenPopupStack.empty()) {
         const int n = (int)std::size(kItems);
@@ -888,7 +840,7 @@ void App::draw_home(ImVec2 o, ImVec2 size)
     zone(Area::Menu);
     for (const Item& i : kItems) {
         if (hidden(i)) { if (tab == i.tab) tab = Tab::Play; continue; }
-        if (menu_item(i.id, ImVec2(o.x, y), ImVec2(side, 40 * S), i.icon, i.tab == Tab::Mods && xbox_game ? "Mods" : i.label, tab == i.tab)) {
+        if (menu_item(i.id, ImVec2(o.x, y), ImVec2(side, 40 * S), i.icon, i.label, tab == i.tab)) {
             tab = i.tab;
             view = View::Main;
             music_error.clear();

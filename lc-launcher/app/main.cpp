@@ -54,8 +54,7 @@ void draw_bar(Shell& s, ImVec2 o, float W)
     using namespace look;
     const float h = kBar * S, b = kWinButton * S;
     ImGui::GetWindowDrawList()->AddRectFilled(o, o + ImVec2(W, h), C.bar);
-    const std::string name = s.app->app_name();
-    if (name != SDL_GetWindowTitle(s.win)) SDL_SetWindowTitle(s.win, name.c_str());
+    const std::string name = kAppName;
     text(o + ImVec2(16 * S, (h - measure(name, 14, Font::Bold).y) / 2), name, 14, IM_COL32_WHITE, Font::Bold);
     float x = o.x + W - 3 * b;
     const bool max = SDL_GetWindowFlags(s.win) & SDL_WINDOW_MAXIMIZED;
@@ -128,7 +127,7 @@ bool SDLCALL watch(void* p, SDL_Event* e)
 #ifdef LAUNCHER_TEST
 // launcher_test --script <file>: one command per line, run in order.
 //   pad <a|b|up|down|left|right>  presses the button       wait <frames>
-//   game|update|dir <path>        as if picked             shot <file.bmp>
+//   game|dir <path>               as if picked             shot <file.bmp>
 //   size <w> <h>                  of the window             click <x> <y>, in CSS pixels
 //   key <name>                    of the keyboard, SDL's name
 //   songs|pack|mod <path>         as if picked             drag <x> <y>, drop <x> <y> <path>
@@ -184,8 +183,7 @@ struct Script {
             }
             wait = 6;
         } else if (c == "wait") wait = atoi(a.c_str());
-        else if (c == "game") app.picked(std::filesystem::is_directory(plat::from_utf8(a)) ? App::Pick::GameFolder : App::Pick::Iso, plat::from_utf8(a));
-        else if (c == "update") app.picked(App::Pick::Update, plat::from_utf8(a));
+        else if (c == "game") app.picked(App::Pick::Iso, plat::from_utf8(a));
         else if (c == "dir") app.picked(App::Pick::Target, plat::from_utf8(a));
         else if (c == "songs" || c == "pack") app.picked(c == "pack" ? App::Pick::Pack : App::Pick::Songs, std::vector<std::filesystem::path>{ plat::from_utf8(a) });
         else if (c == "mod") app.picked(App::Pick::Mod, std::vector<std::filesystem::path>{ plat::from_utf8(a) });
@@ -244,9 +242,9 @@ struct Script {
 
 void system_dialog(SDL_Window* w, App::Pick what, const std::filesystem::path& from)
 {
-    static const SDL_DialogFileFilter iso[] = { { "PS3 ISO", "iso" }, { "All files", "*" } }, pkg[] = { { "PS3 update", "pkg" }, { "All files", "*" } },
+    static const SDL_DialogFileFilter iso[] = { { "Xbox 360 ISO", "iso" }, { "All files", "*" } },
                                       songs[] = { { "Songs", "mp3;m4a;aac;mp4;wav;wma;flac" } }, pack[] = { { "Exported music", "nhlaudio;zip" } },
-                                      mod[] = { { "Rosters and mods", "zip;rar;7z" }, { "All files", "*" } };
+                                      mod[] = { { "Mods", "zip;rar;7z" }, { "All files", "*" } };
     static std::string start;       // the dialog reads it after this call has returned
     start = plat::utf8(from);
     auto answer = [](void* what, const char* const* files, int) {
@@ -261,7 +259,6 @@ void system_dialog(SDL_Window* w, App::Pick what, const std::filesystem::path& f
     void* tag = (void*)(intptr_t)what;
     const char* at = start.empty() ? nullptr : start.c_str();
     if (what == App::Pick::Iso) SDL_ShowOpenFileDialog(answer, tag, w, iso, 2, at, false);
-    else if (what == App::Pick::Update) SDL_ShowOpenFileDialog(answer, tag, w, pkg, 2, at, false);
     else if (what == App::Pick::Songs) SDL_ShowOpenFileDialog(answer, tag, w, songs, 1, at, true);
     else if (what == App::Pick::Pack) SDL_ShowOpenFileDialog(answer, tag, w, pack, 1, at, false);
     else if (what == App::Pick::Mod) SDL_ShowOpenFileDialog(answer, tag, w, mod, 2, at, true);
@@ -290,18 +287,18 @@ int main(int, char**)
 #endif
     SDL_SetHint(SDL_HINT_RENDER_VSYNC, "1");
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) {
-        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "NHL Legacy", SDL_GetError(), nullptr);
+        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, kAppName, SDL_GetError(), nullptr);
         return 1;
     }
     const float scale = std::max(1.0f, SDL_GetDisplayContentScale(SDL_GetPrimaryDisplay()));
     SDL_Rect room = { 0, 0, 1280, 800 };
     SDL_GetDisplayUsableBounds(SDL_GetPrimaryDisplay(), &room);
     Shell s;
-    s.win = SDL_CreateWindow("NHL Legacy", std::min((int)(960 * scale), room.w), std::min((int)(640 * scale), room.h),
+    s.win = SDL_CreateWindow(kAppName, std::min((int)(960 * scale), room.w), std::min((int)(640 * scale), room.h),
                              SDL_WINDOW_BORDERLESS | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIDDEN | SDL_WINDOW_HIGH_PIXEL_DENSITY);
     s.ren = s.win ? SDL_CreateRenderer(s.win, nullptr) : nullptr;
     if (!s.ren) {
-        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "NHL Legacy", SDL_GetError(), nullptr);
+        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, kAppName, SDL_GetError(), nullptr);
         return 1;
     }
     SDL_SetWindowMinimumSize(s.win, std::min((int)(720 * scale), room.w), std::min((int)(560 * scale), room.h));

@@ -1,3 +1,7 @@
+1.2.0 | 27 December 2026
+- NHL Legacy 360 is now the only version. The PS3 version is no longer supported.
+- The launcher shows the keyboard keys of NHL Legacy 360.
+
 1.1.0 | 26 December 2026
 - NHL Legacy 360 is out for every player.
 - New leagues: no CPU or sim games against a GM's team unless the GM allows them.

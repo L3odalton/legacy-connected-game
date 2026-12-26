@@ -1,7 +1,7 @@
 // The page Music. EA Trax: the player's songs in the game's menus (<install>\music\EA Trax,
 // built into the game at Play by ../trax.cpp). Custom Audio: every other folder in music\ is a
 // playlist that the game's own Custom Audio screen offers. Import and Export: one file with
-// playlists and the choices made in that screen (../audio_pack.cpp).
+// playlists (../audio_pack.cpp).
 #include <SDL3/SDL.h>
 
 #include <algorithm>
@@ -9,7 +9,6 @@
 #include <iterator>
 #include <utility>
 
-#include "../ini.h"
 #include "../trax.h"
 #include "imgui_internal.h"
 #include "look.h"
@@ -21,8 +20,6 @@ namespace fs = std::filesystem;
 
 namespace {
 constexpr const char* kTrax = "EA Trax";
-const std::vector<const char*> kVolumes = { "Low", "Medium", "High", "Max" };
-constexpr const char* kGains[] = { "0", "6", "12", "18" };      // dB
 
 std::string lower(std::string s)
 {
@@ -82,10 +79,6 @@ void App::read_music()
         if (fs::is_directory(list.folder, ec)) read_songs(list.folder, false, songs);
         else show(View::Main);
     }
-    Ini ini;
-    ini.load((dir / "nhl_settings.ini").wstring());
-    const int g = atoi(ini.get("game", "usermusic_gain", kGains[2]).c_str());
-    volume = g >= 18 ? 3 : g >= 12 ? 2 : g >= 6 ? 1 : 0;
 }
 
 void App::show(View v, const std::string& first)
@@ -140,20 +133,18 @@ void App::pick_pack(const path& p)
     music_error.clear();
     if (!is_audio_pack(p.wstring())) { music_error = "This is not an exported music file."; return; }
     pack = p;
-    // The file's Custom Audio choices would replace the player's own.
-    if (audio_pack_has_choices(p.wstring()) && scan_audio_pack(dir.wstring()).slots) show(View::Import, "replace");
-    else import_pack(true);
+    import_pack();
 }
 
-void App::import_pack(bool choices)
+void App::import_pack()
 {
     if (locked()) return;
     show(View::Main, "import");
     job = Job::Import;
     work_error.clear();
-    worker = std::thread([this, choices] {
+    worker = std::thread([this] {
         std::string note;
-        const std::string e = import_audio_pack(dir.wstring(), pack.wstring(), &note, choices);
+        const std::string e = import_audio_pack(dir.wstring(), pack.wstring(), &note);
         std::ofstream(dir / "logs" / "music.log", std::ios::app) << (e.empty() ? note : "import: " + e) << "\n";
         if (!e.empty()) work_error = "The import failed. Is the drive full?";
         work_done = true;
@@ -164,14 +155,14 @@ void App::export_pack()
 {
     if (locked()) return;
     std::vector<std::wstring> folders;
-    for (size_t i = 0; i < scan.items.size(); i++) if (chosen[i]) folders.push_back(scan.items[i].folder);
+    for (size_t i = 0; i < scan.size(); i++) if (chosen[i]) folders.push_back(scan[i].folder);
     show(View::Main, "export");
     job = Job::Export;
     work_error.clear();
     worker = std::thread([this, folders] {
         std::wstring file;
         std::string note;
-        const std::string e = export_audio_pack(dir.wstring(), folders, with_choices, &file, &note);
+        const std::string e = export_audio_pack(dir.wstring(), folders, &file, &note);
         std::ofstream(dir / "logs" / "music.log", std::ios::app) << (e.empty() ? note : "export: " + e) << "\n";
         if (!e.empty()) work_error = "The file could not be saved. Is the drive full?";
         report_file = file;
@@ -202,9 +193,9 @@ void App::name_list()
     const bool same = !naming_new && lower(n) == lower(list.name);      // only capitals change
     if (lower(n) == lower(kTrax) || (!same && fs::exists(to, ec))) { music_error = "This name is already used."; return; }
     if (naming_new) fs::create_directories(to, ec);
-    const std::string e = ec ? ec.message() : naming_new ? "" : rename_playlist(dir.wstring(), list.folder.filename().wstring(), to.filename().wstring());
-    if (!e.empty()) {
-        std::ofstream(dir / "logs" / "music.log", std::ios::app) << "name: " << e << "\n";
+    else fs::rename(list.folder, to, ec);
+    if (ec) {
+        std::ofstream(dir / "logs" / "music.log", std::ios::app) << "name: " << ec.message() << "\n";
         music_error = "The name could not be saved.";
         return;
     }
@@ -260,7 +251,7 @@ void App::draw_music(ImVec2 o, ImVec2 size)
         else leave_view();
     }
     if (std::exchange(enter, false))
-        jump(view == View::Name ? "field" : view == View::Delete ? "no" : view == View::Export ? "x0" : view == View::Import ? "replace" : "add");
+        jump(view == View::Name ? "field" : view == View::Delete ? "no" : view == View::Export ? "x0" : "add");
     if (stepped_back && !focus.empty()) jumping = true;
 
     const View now = view;          // a button may change it: that counts from the next frame
@@ -365,7 +356,7 @@ void App::draw_music(ImVec2 o, ImVec2 size)
     // The title, a view's way back in front of it, and what is going on.
     const bool sub = now != View::Main;
     const std::string title = now == View::List ? list.name : now == View::Name ? naming_new ? "New playlist" : "Rename" : now == View::Export ? "Export"
-                            : now == View::Delete ? "Delete " + list.name + "?" : now == View::Import ? "Replace your Custom Audio choices?" : "Music";
+                            : now == View::Delete ? "Delete " + list.name + "?" : "Music";
     ImVec2 t = at;
     if (now == View::List || now == View::Export) {
         ImGui::SetCursorScreenPos(at + ImVec2(-6 * S, 0));
@@ -382,12 +373,11 @@ void App::draw_music(ImVec2 o, ImVec2 size)
         if (!trax.empty() || !lists.empty())
             top.push_back({ "export", "Export", [&] {
                 scan = scan_audio_pack(dir.wstring());
-                scan.items.erase(std::remove_if(scan.items.begin(), scan.items.end(), [](const AudioPackItem& i) { return !i.songs; }), scan.items.end());
-                if (scan.items.empty()) return;
+                scan.erase(std::remove_if(scan.begin(), scan.end(), [](const AudioPackItem& i) { return !i.songs; }), scan.end());
+                if (scan.empty()) return;
                 chosen.clear();
-                for (const AudioPackItem& i : scan.items) chosen.push_back(lower(i.label) != lower(kTrax));
-                if (scan.items.size() == 1) chosen[0] = 1;
-                with_choices = true;
+                for (const AudioPackItem& i : scan) chosen.push_back(lower(i.label) != lower(kTrax));
+                if (scan.size() == 1) chosen[0] = 1;
                 music_error.clear();
                 show(View::Export, "x0");
             } });
@@ -429,7 +419,7 @@ void App::draw_music(ImVec2 o, ImVec2 size)
         head(p, "Custom Audio", { "new", "New playlist", [&] { if (!locked()) { naming_new = true; typed.clear(); music_error.clear(); show(View::Name, "field"); } } }, col);
         q = p + ImVec2(0, bh + 10 * S);
         const float rows = (float)std::max<size_t>(1, lists.size());
-        panel(q, q + ImVec2(w, (rows + !xbox_game) * rh));
+        panel(q, q + ImVec2(w, rows * rh));
         if (lists.empty()) label(q, "No playlists", 14, C.dim);
         const Playlist* open = nullptr;
         for (size_t i = 0; i < lists.size(); i++) {
@@ -447,15 +437,7 @@ void App::draw_music(ImVec2 o, ImVec2 size)
             drop_rows.push_back({ ImVec4(a.x, a.y, a.x + w, a.y + rh), lists[i].folder });
             if (target == lists[i].folder) marked(a, a + ImVec2(w, rh));
         }
-        const ImVec2 a = q + ImVec2(0, rows * rh), box(116 * S, 32 * S);
-        if (!xbox_game) {       // that build's is on the page Sound
-            line(a, w, false);
-            label(a, "Volume", 14, C.text);
-            if (const int n = dropdown("volume", a + ImVec2(w - pad - box.x, (rh - box.y) / 2), box, kVolumes[volume], kVolumes, volume); n >= 0)
-                save("game", "usermusic_gain", kGains[volume = n]);
-            place("volume", col);
-        }
-        bottom = std::max(bottom, a.y + (xbox_game ? 0 : rh));
+        bottom = std::max(bottom, q.y + rows * rh);
         if (open) { list = *open; at_list = "list" + std::to_string(open - lists.data()); music_error.clear(); show(View::List, "add"); }
         break;
     }
@@ -500,13 +482,10 @@ void App::draw_music(ImVec2 o, ImVec2 size)
         break;
     }
     case View::Export: {
-        int slots = 0, n = 0, all = 0;
+        int n = 0;
         uint64_t bytes = 0;
-        for (size_t i = 0; i < scan.items.size(); i++) {
-            all += scan.items[i].slots;
-            if (chosen[i]) { slots += scan.items[i].slots; n += scan.items[i].songs; bytes += scan.items[i].bytes; }
-        }
-        const size_t rows = scan.items.size() + (all > 0);
+        for (size_t i = 0; i < scan.size(); i++) if (chosen[i]) { n += scan[i].songs; bytes += scan[i].bytes; }
+        const size_t rows = scan.size();
         panel(p, p + ImVec2(wide, rows * rh));
         auto tick_row = [&](const std::string& id, size_t i, const std::string& name, const std::string& value, bool on) {
             const ImVec2 a = p + ImVec2(0, i * rh), b = a + ImVec2(pad, (rh - 18 * S) / 2);
@@ -521,11 +500,10 @@ void App::draw_music(ImVec2 o, ImVec2 size)
             text(ImVec2(a.x + wide - pad - vw, a.y + (rh - measure(value, 14).y) / 2), value, 14, C.dim);
             return hit;
         };
-        for (size_t i = 0; i < scan.items.size(); i++) {
-            const AudioPackItem& it = scan.items[i];
+        for (size_t i = 0; i < scan.size(); i++) {
+            const AudioPackItem& it = scan[i];
             if (tick_row("x" + std::to_string(i), i, it.folder.empty() ? "Other songs" : it.label, songs_text(it.songs) + ", " + size_text(it.bytes), chosen[i])) chosen[i] = !chosen[i];
         }
-        if (all && tick_row("x" + std::to_string(scan.items.size()), scan.items.size(), "Custom Audio choices", std::to_string(slots), with_choices)) with_choices = !with_choices;
         p.y += rows * rh + 20 * S;
         const float bw = button_width("Save");
         const bool go_on = button("save", p, ImVec2(bw, bh), "Save", Kind::Primary, n > 0);
@@ -536,22 +514,6 @@ void App::draw_music(ImVec2 o, ImVec2 size)
         text(p + ImVec2(bw + button_width("Cancel") + 28 * S, (bh - measure(sum, 14).y) / 2), sum, 14, C.dim);
         bottom = p.y + bh;
         if (go_on) export_pack();
-        break;
-    }
-    case View::Import: {
-        text(p, cut(plat::utf8(pack.filename()), 14, wide), 14, C.dim);
-        p.y += 36 * S;
-        float x = p.x;
-        auto put = [&](const char* id, const char* s, Kind k) {
-            const float bw = button_width(s);
-            const bool hit = button(id, ImVec2(x, p.y), ImVec2(bw, bh), s, k);
-            focus_on(id);
-            x += bw + 10 * S;
-            return hit;
-        };
-        const bool replace = put("replace", "Replace", Kind::Primary), mine = put("mine", "Keep mine", Kind::Quiet);
-        if (put("cancel", "Cancel", Kind::Quiet)) leave_view();
-        else if (replace || mine) import_pack(replace);
         break;
     }
     }
@@ -568,5 +530,5 @@ void App::leave_view()
     music_error.clear();
     if (view == View::Name && !naming_new) show(View::List, "rename");
     else if (view == View::Delete) show(View::List, "delete");
-    else show(View::Main, view == View::Servers ? "change" : view == View::Name ? "new" : view == View::Export ? "export" : view == View::Import ? "import" : view == View::VeryLow ? "g4" : at_list);
+    else show(View::Main, view == View::Servers ? "change" : view == View::Name ? "new" : view == View::Export ? "export" : view == View::VeryLow ? "g4" : at_list);
 }

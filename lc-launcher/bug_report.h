@@ -1,6 +1,6 @@
 // "Report a problem": one zip with what a player can send back after a crash,
-// freeze or graphics glitch -- their description, PC info, settings, the last
-// game sessions' logs and that session's F9 frame captures.
+// freeze or graphics glitch -- their description, PC info, settings and the
+// last game sessions' logs.
 #pragma once
 #include <string>
 

@@ -21,6 +21,5 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 This license covers the code written for this port. Third-party components
-(ps3recomp, Dear ImGui, miniz, the bundled fonts, and the libraries under
-ps3recomp/ps3recomp-master/third_party/) are covered by their own licenses,
-included alongside them.
+(Dear ImGui, miniz, stb, ealayer3 and the bundled fonts) are covered by their
+own licenses, included alongside them.
