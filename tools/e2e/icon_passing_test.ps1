@@ -7,7 +7,7 @@
 # among them. With -Off the setting is off and the same pad must not bring about a single one.
 # Artifacts: out\bench\<Tag>\ (bench.log, icons_NN.png: the window with the icons, icon_passing.txt).
 #
-#   powershell -ExecutionPolicy Bypass -File tools\e2e\icon_passing_test.ps1 -GameRoot <game> [-Exe <dev build>] [-Seconds 60] [-Off]
+#   powershell -ExecutionPolicy Bypass -File tools\e2e\icon_passing_test.ps1 -GameRoot <game> [-Exe <dev build>] [-Seconds 60] [-Off] [-PlayStation]
 param(
     [Parameter(Mandatory = $true)][string]$GameRoot,
     [string]$Exe = "out\build\win-amd64-vk-opt\nhllegacy.exe",
@@ -15,6 +15,7 @@ param(
     [int]$Seconds = 60,
     [int]$Passes = 5,
     [switch]$Off,
+    [switch]$PlayStation,   # the pad says it is one: its icons
     [string]$Env = ""
 )
 $ErrorActionPreference = "Stop"
@@ -28,6 +29,11 @@ if ($Env) { $vars += $Env -split "," }
 $walk = if (Test-Path (Join-Path $repo "out\bench\profile-template")) { "" } else { "-Classic -PadSide Home" }
 New-Item -ItemType Directory -Force (Split-Path $run) | Out-Null
 if (Test-Path $log) { Remove-Item $log }
+if ($PlayStation) {
+    $moves = Join-Path (Split-Path $run) "$Tag-pad.txt"
+    Set-Content $moves -Encoding ascii @("kind playstation", "wait $($Seconds * 1000)")
+    $walk += " -PadMoves `"$moves`""
+}
 $bench = Start-Process powershell -PassThru -WindowStyle Hidden -RedirectStandardOutput "$run.txt" -ArgumentList (
     "-NoProfile -ExecutionPolicy Bypass -File `"$(Join-Path $PSScriptRoot 'bench_playnow.ps1')`" -GameRoot `"$GameRoot`" " +
     "-Exe `"$Exe`" -Tag $Tag $walk -FpsCap 60 -Seconds $Seconds -Env `"$($vars -join ',')`"")

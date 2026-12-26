@@ -408,7 +408,8 @@ off by default. Only the Skill Stick scheme has it, since the others pass with t
 - `sub_8342FD70` passes. For a chosen teammate the receiver that `sub_8342D238` answers is replaced; a saucer pass goes
   to `sub_8342F500` with type 2, which aims with the receiver's lead as for the CPU.
 - State is reset at the netcode's StartMatch. LB cancels. A goalie's pass is the game's own.
-- **Render.** `OnIndicators` projects the heads in the indicator update; `online/client/ui/nhl_icon_passing.cpp` draws.
+- **Render.** `OnIndicators` projects the heads in the indicator update; `online/client/ui/nhl_icon_passing.cpp` draws the menus' button icons there
+  (`branding::LoadMenuImage`, Xbox or PlayStation by the pad in use).
 - Tests: `tools/tests/test_icon_passing.cpp` (the button logic); on the dev build `tools/e2e/icon_passing_test.ps1` (a match
   that passes by icon on its own, with pictures; `-Off` the setting off) and `tools/e2e/icon_passing_copies.ps1` (a second copy
   with the setting off plays by the first one's pads and must reach the same state on every tick). Their variables:
