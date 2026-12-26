@@ -71,7 +71,7 @@ void Look(uint8_t* base, uint32_t position, bool has_puck) {
   g_far.store(d > 8);
 }
 
-// With the puck: A, B, X, Y in turn, tapped, then held, then one ordinary pass. The pad is captured more
+// With the puck: A, B, X, Y in turn, tapped and held by turns, then one ordinary pass. The pad is captured more
 // often than the simulation takes it: by the clock.
 void Play(uint8_t* base, uint32_t pad) {
   using Clock = std::chrono::steady_clock;
@@ -114,7 +114,7 @@ void Play(uint8_t* base, uint32_t pad) {
   constexpr uint16_t kOrder[] = {kA, kB, kX, kY};
   buttons &= ~(kFaces | kTrigger | kLB);
   const int kind = turn % 9;
-  const bool plain = kind == 8, held = kind >= 4;
+  const bool plain = kind == 8, held = (kind ^ kind >> 2) & 1;
   if (ms >= 150 && ms < (plain ? 500 : 1100)) buttons |= kTrigger;  // stays down after the icon's pass
   if (!plain && ms >= 450 && ms < (held ? 950 : 550)) buttons |= kOrder[kind % 4];
   static int told = -1;
