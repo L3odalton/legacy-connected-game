@@ -852,14 +852,15 @@ void TestPenalty(PPCContext& ctx, uint8_t* base, bool live) {
 }
 
 // NHL_TEST_EMPTY_NETS=1 (offline test rigs only, e.g. tools/e2e/scorer_banner_test.ps1 -EmptyNets):
-// both goalies pulled 60 A ticks into every stretch of live play, so the CPUs score within a minute.
+// (2: only the first team's) both goalies pulled 60 A ticks into every stretch of live play, so the CPUs score within a minute.
 // The pull is the game's own (sub_833DCFD8(team, 1), what the CPU coach and the human pull call); the
 // faceoff after each whistle puts the goalies back, so it repeats every stretch.
 void TestEmptyNets(PPCContext& ctx, uint8_t* base) {
-  static const bool on = [] {
+  static const int on = [] {
     const char* v = std::getenv("NHL_TEST_EMPTY_NETS");
     const char* online = std::getenv("NHL_ONLINE");
-    return v && *v == '1' && !(online && *online && std::strcmp(online, "0") != 0);
+    const bool offline = !(online && *online && std::strcmp(online, "0") != 0);
+    return offline && v && (*v == '1' || *v == '2') ? *v - '0' : 0;
   }();
   if (!on) return;
   static uint32_t live_ticks = 0;
@@ -871,14 +872,14 @@ void TestEmptyNets(PPCContext& ctx, uint8_t* base) {
   }
   if (pulled || ++live_ticks < 60) return;
   pulled = true;
-  for (uint32_t team = 0; team < 2; ++team) {
+  for (uint32_t team = 0; team < (on == 2 ? 1u : 2u); ++team) {
     const PPCContext saved = ctx;
     ctx.r3.u64 = team;
     ctx.r4.u64 = 1;
     sub_833DCFD8(ctx, base);
     ctx = saved;
   }
-  REXLOG_INFO("[test] empty nets: both goalies pulled");
+  REXLOG_INFO("[test] empty nets: {}", on == 2 ? "the first team's goalie pulled" : "both goalies pulled");
 }
 
 }  // namespace

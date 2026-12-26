@@ -15,7 +15,7 @@ void Check(bool ok, const char* what) {
 }
 
 struct Pad {
-  Input in{.skill_stick = true, .puck = true, .mates = kFaces};
+  Input in{.skill_stick = true, .puck = true, .mates = kIcons};
   State s;
   bool flag = true;
   bool launched = false;  // the game passed
@@ -23,13 +23,16 @@ struct Pad {
   bool saucer = false;
   int passes = 0;
 
-  // The game's side of a pass: on the press, or in manual passing when RT is let go.
+  bool armed = false;  // the game has a strength to pass with
+  // The game's side of a pass: on the press, or in manual passing when RT is let go. A fresh LB drops the strength.
   uint16_t Tick(uint16_t buttons) {
     in.buttons = buttons;
     in.on = flag;
     const uint16_t was = seen;
     seen = Step(s, in);
-    const bool go = in.manual ? (was & kRT) && !(seen & kRT) && !(seen & kLB) : bool(seen & kRT);
+    if (seen & ~was & kRT) armed = true;
+    if (seen & ~was & kLB) armed = false;
+    const bool go = in.manual ? armed && (was & kRT) && !(seen & kRT) : bool(seen & kRT);
     if (go && in.puck) {
       ++passes, to = s.request, saucer = s.saucer;
       in.puck = false;
@@ -48,7 +51,7 @@ int main() {
     p.in.skill_stick = !off;
     p.in.manual = true;
     bool same = true;
-    for (const uint16_t b : {0, 8, 0x48, 0x88, 8, 0x18, 0, 0x40, 1, 9})
+    for (const uint16_t b : {0, 8, 0x48, 0x88, 8, 0x18, 0, 0x40, 1, 9, 0xA, 2, 0})
       same &= p.Tick(b) == b;
     Check(same, "1 off or another scheme: the buttons stay as they are");
   }
@@ -61,14 +64,14 @@ int main() {
       p.Hold(0, 4);
       Check(p.passes == 1 && p.to == 0, "2 RT alone: one ordinary pass");
     }
-    for (const uint16_t icon : {kA, kB, kX, kY}) {  // 3, 4, 6
+    for (const uint16_t icon : {kA, kB, kX, kY, kRB}) {  // 3, 4, 6
       Pad p = fresh();
       uint16_t shown = 0;
       p.Hold(kRT, 3);
       for (int i = 0; i < 3; ++i) shown |= p.Tick(kRT | icon);
-      for (int i = 0; i < 20; ++i) shown |= p.Tick(kRT) & (p.passes ? kFaces | kRT : kFaces) & (i ? 0xFFFF : kFaces);
+      for (int i = 0; i < 20; ++i) shown |= p.Tick(kRT) & (p.passes ? kIcons | kRT : kIcons) & (i ? 0xFFFF : kIcons);
       Check(p.passes == 1 && p.to == icon && !p.saucer, "6 a tap passes to that icon");
-      Check(!(shown & kFaces), "4 the button does nothing else");
+      Check(!(shown & kIcons), "4, 16 the button does nothing else");
       p.in.puck = true;
       p.Hold(kRT, 5);
       Check(p.passes == 1 && !(p.seen & kRT), "3 RT still down: nothing more");
@@ -77,11 +80,25 @@ int main() {
       p.Hold(0, 3);
       Check(p.passes == 2 && p.to == 0, "8 the next pass is an ordinary one");
     }
-    {  // 6
+    for (const bool rt_first : {false, true}) {  // 6, 13
       Pad p = fresh();
       p.Hold(kRT, 2);
-      p.Hold(kRT | kX, kSaucerTicks + 4);
-      Check(p.passes == 1 && p.to == kX && p.saucer, "6 held: a saucer pass");
+      p.Hold(kRT | kX, 60);
+      Check(p.passes == 0 && p.s.ticks == kSaucerTicks, "13 held: the ring is full and he waits");
+      p.Hold(rt_first ? kX : kRT, 2);
+      Check(p.passes == 1 && p.to == kX && p.saucer, "6 let go: a saucer pass");
+      bool quiet = true;
+      for (int i = 0; i < 5; ++i) quiet &= !(p.Tick(rt_first ? kX : 0) & kX);
+      Check(quiet, "16 the button still down after RT does nothing");
+      p.Tick(0);
+      Check(p.Tick(kX) == kX, "16 pressed again it is the game's");
+    }
+    {  // 6: just short of the full ring
+      Pad p = fresh();
+      p.Hold(kRT, 2);
+      p.Hold(kRT | kX, kSaucerTicks);
+      p.Hold(kRT, 1);
+      Check(p.passes == 1 && !p.saucer, "6 short of the full ring: along the ice");
     }
     {  // RT and the button let go together
       Pad p = fresh();
@@ -100,15 +117,54 @@ int main() {
       p.Hold(kRT, 2);
       Check(p.passes == 1 && p.to == kA, "5 pressed again it is the icon");
     }
-    {  // 7
+    for (const bool aimed : {false, true}) {  // 7
       Pad p = fresh();
       p.Hold(kRT, 3);
-      p.Tick(kRT | kLB);
-      Check(p.seen & kLB, "7 the game sees LB");
-      p.Hold(kRT | kA, 3);
+      if (aimed) p.Hold(kRT | kY, 2);
+      const uint16_t on = kRT | (aimed ? kY : 0);
+      p.Tick(on | kLB);
+      Check(p.seen & kLB, "7 the game sees LB, its own cancel");
+      bool quiet = true;
+      for (const uint16_t b : {uint16_t(on | kLB), uint16_t(kRT | kA), uint16_t(kRT | kRB), kRB, kRB})
+        quiet &= !(p.Tick(b) & (kIcons | kTrigger));
+      Check(quiet, "7 what is still down does nothing, once RT is up either");
       p.Hold(0, 3);
-      Check(p.passes == 0 || p.to == 0, "7 LB cancels the icons");
-      if (!manual) Check(p.passes == 0, "7 and the pass");
+      Check(p.passes == 0, "7 no pass");
+      p.Hold(kRT, 2);
+      p.Hold(kRT | kA, 2);
+      p.Hold(kRT, 2);
+      Check(p.passes == 1 && p.to == kA, "7 the next one is an icon again");
+    }
+    {  // 5, 7: LB or RB from before RT is the game's
+      Pad p = fresh();
+      p.Hold(kLB | kRB, 3);
+      p.Hold(kLB | kRB | kRT, 2);
+      Check((p.seen & (kLB | kRB)) == (kLB | kRB) && p.s.phase == State::kAiming, "7 LB from before RT calls nothing off");
+      p.Hold(kRT, 1);
+      p.Tick(kRT | kLB);
+      Check(p.s.phase == State::kSpent, "7 pressed again it does");
+    }
+    for (const bool aimed : {false, true}) {  // 14
+      Pad p = fresh();
+      p.Hold(kRT, 3);
+      if (aimed) p.Hold(kRT | kA, 3);
+      p.in.paused = true;
+      p.in.puck = true;
+      p.Hold(kRT | (aimed ? kA : 0), 5);
+      Check(p.s.phase != State::kAiming, "14 no icons in the pause");
+      p.Hold(0, 3);
+      p.Hold(kRT, 5);
+      Check(p.s.phase != State::kAiming, "14 nor when RT goes down in it");
+      p.Hold(0, 3);
+      p.passes = 0, p.in.puck = true, p.in.paused = false;
+      p.Tick(0);
+      Check(bool(p.seen & kLB) == manual, "14 the game forgets the strength from before");
+      p.Hold(0, 10);
+      Check(p.passes == 0 && p.seen == 0, "14 nothing leaves when it goes on");
+      p.Hold(kRT, 2);
+      p.Hold(kRT | kA, 2);
+      p.Hold(kRT, 2);
+      Check(p.passes == 1 && p.to == kA, "14 the next one is an icon again");
     }
     {  // 8
       Pad p = fresh();
@@ -151,25 +207,31 @@ int main() {
       Check(p.Tick(kRT) == kRT, "RT down since before the puck: a one-touch pass as ever");
     }
   }
-  // 10: every line-up, every passer
+  // 10, 15: every line-up, every passer, -1 the goalie
   for (int mask = 0; mask < 64; ++mask)
-    for (int passer = 0; passer < 6; ++passer) {
-      if (!(mask >> passer & 1)) continue;
+    for (int passer = -1; passer < 6; ++passer) {
+      if (passer < 0 ? mask >> 5 & 1 : !(mask >> passer & 1)) continue;
       std::array<bool, 6> on{};
-      int mates = -1;
+      int mates = passer < 0 ? 0 : -1;
       for (int i = 0; i < 6; ++i) mates += on[i] = mask >> i & 1;
       const auto icons = Icons(on, passer);
       uint16_t used = 0;
       int given = 0;
-      bool ok = icons[passer] == 0;
+      bool ok = passer < 0 || icons[passer] == 0;
+      constexpr uint16_t kFixed[6] = {kA, 0, kX, kY, kB, kRB};
+      for (int i = 0; i < 6; ++i) ok &= !icons[i] || i == 1 || icons[i] == kFixed[i];
       for (int i = 0; i < 6; ++i) {
         if (!icons[i]) continue;
         ok &= on[i] && !(used & icons[i]) && !(icons[i] & (icons[i] - 1));
         used |= icons[i];
         ++given;
       }
-      Check(ok && given == (mates < 4 ? mates : 4), "10 one button for each teammate");
+      Check(ok && given == mates, "10, 15 one button for each teammate, from the same table");
     }
+  // 15: as filmed in NHL 27 (26.12.2026). Rows: who has the puck; LD RD LW C RW extra.
+  constexpr std::array<uint16_t, 6> kFilmed[6] = {{0, kA, kX, kY, kB, kRB}, {kA, 0, kX, kY, kB, kRB}, {kA, kX, 0, kY, kB, kRB},
+                                                  {kA, kY, kX, 0, kB, kRB}, {kA, kB, kX, kY, 0, kRB}, {kA, kRB, kX, kY, kB, 0}};
+  for (int passer = 0; passer < 6; ++passer) Check(Icons({1, 1, 1, 1, 1, 1}, passer) == kFilmed[passer], "15 as in NHL 27");
   std::printf("%d checks, %d failed\n", checks, failures);
   return failures != 0;
 }

@@ -1,3 +1,8 @@
+1.1.2 | 26 December 2026
+- Icon passing: RB (R1) is the fifth receiver, with six skaters or when your goalie passes.
+- Icon passing: a saucer pass leaves when you let go of the button.
+- Fixed: the pass buttons appeared over the players in the pause menu.
+
 1.1.1 | 26 December 2026
 - Season 2026-27: hybrid icing by the NHL rule. The puck has to touch the red line, and icing is waved off when the goalie goes to play the puck, also behind his net.
 - NHL Legacy 360: icon passing. Hold RT with the puck and press the button over a teammate to pass to him, or hold it for a saucer pass. For the Skill Stick controls, offline and online. It is on; switch it off under Controller.

@@ -76,6 +76,7 @@ param(
 if (-not $env:NHL_MUTE) { $env:NHL_MUTE = "1" }   # test copies stay silent (NHL_MUTE=0 to hear them)
 $ErrorActionPreference = "Stop"
 $repo = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
+$GameRoot = (Resolve-Path $GameRoot).Path  # the game starts in another folder
 $exePath = if ([IO.Path]::IsPathRooted($Exe)) { $Exe } else { Join-Path $repo $Exe }
 if (-not (Test-Path $exePath)) { throw "build not found: $exePath" }
 if (-not $Seconds) { $Seconds = if ($Classic) { 180 } else { 20 } }
