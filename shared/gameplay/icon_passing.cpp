@@ -24,6 +24,7 @@
 
 #include "generated/default/nhllegacy_init.h"
 #include "online/client/match/scorer_banner.h"
+#include "online/client/netplay/sim_pass.h"
 #include "shared/diagnostics/icon_pass_driver.h"
 #include "shared/renderer/core/nhl_settings.h"
 
@@ -38,10 +39,11 @@ using Clock = std::chrono::steady_clock;
 constexpr uint32_t kCarrier = 0x83C85EE0;   // the skater with the puck, 0 loose
 constexpr uint32_t kLaunched = kCarrier + 824;  // the receiver of the last pass
 constexpr uint32_t kTeams = 0x83C1D26C;     // two teams; +424 the players on the ice, 0 the goalie
+constexpr uint32_t kPuck = 0x83C1D274;      // +180 whose it is, as in a player's +57
 constexpr uint32_t kSettings = 0x83C1D218;  // -> the gameplay settings; +328 manual passing
 constexpr uint32_t kManualToo = 0x83CC644D;
 // A player: +40 kind (0 skater, 1 goalie), +48 team, +57 team * 20 + roster place,
-// +80 animation, +556 place in the lineup (0-11, 128 up: the CPU).
+// +80 animation, +556 place in the lineup (0-11, 128 up: the CPU), +2928 a goalie: 4 the puck is on his stick.
 constexpr int kPads = 12;
 
 // Simulation thread only. Every copy steps these with the same pads.
@@ -77,7 +79,15 @@ std::atomic<int> g_setting{-1};
 
 bool Valid(uint32_t p) { return p >= 0x40000000u && p < 0xC0000000u && !(p & 3); }
 
-// The skater at `position`'s teammates and their buttons.
+bool Paused(uint8_t* base) { return ReadPlayState(base).substate == 3; }
+
+// As the game asks before a goalie may pass (sub_8348CB00): not while he covers the puck.
+bool OnHisStick(uint8_t* base, uint32_t goalie) {
+  const uint32_t puck = REX_LOAD_U32(kPuck);
+  return REX_LOAD_U32(goalie + 2928) == 4 && Valid(puck) && int32_t(REX_LOAD_U32(puck + 180)) == int8_t(REX_LOAD_U8(goalie + 57));
+}
+
+// The passer's teammates and their buttons.
 void FindMates(uint8_t* base, Pad& pad, uint32_t passer) {
   pad.icon = {};
   const uint32_t team = REX_LOAD_U8(passer + 48);
@@ -92,7 +102,7 @@ void FindMates(uint8_t* base, Pad& pad, uint32_t passer) {
     on_ice[i] = Valid(p) && REX_LOAD_U32(p + 40) == 0 && REX_LOAD_U8(p + 48) == team;
     if (p == passer) own = i;
   }
-  if (own >= 0) pad.icon = Icons(on_ice, own);
+  if (own >= 0 || REX_LOAD_U32(passer + 40) == 1) pad.icon = Icons(on_ice, own);
 }
 
 void Show(uint8_t* base, const Pad& pad, uint32_t position) {
@@ -149,15 +159,17 @@ void OnPad(uint8_t* base, uint32_t controller, uint32_t at, uint32_t position, u
   const uint32_t scheme = REX_LOAD_U32(controller + 12);  // masks by action, from +4: 3 pass, 4 saucer pass
   in.skill_stick = scheme && REX_LOAD_U16(scheme + 10) == kRT && REX_LOAD_U16(scheme + 12) == 0x2;
   const uint32_t carrier = REX_LOAD_U32(kCarrier);
-  in.puck = Valid(carrier) && REX_LOAD_U8(carrier + 556) == position && REX_LOAD_U32(carrier + 40) == 0;
+  in.puck = Valid(carrier) && REX_LOAD_U8(carrier + 556) == position &&
+            (REX_LOAD_U32(carrier + 40) == 0 || OnHisStick(base, carrier));
+  in.paused = Paused(base);
   const uint32_t settings = REX_LOAD_U32(kSettings);
   in.manual = REX_LOAD_U8(kManualToo) || (settings && REX_LOAD_U32(settings + 328));
 
   const bool local = code != 0xFFFFFFFFu && !(code & 0xFF00);
-  if (local && icon_pass_driver::On()) icon_pass_driver::Look(base, position, in.puck);
+  if (local && icon_pass_driver::On()) icon_pass_driver::Look(base, position, in.puck, in.paused);
 
   // The buttons are dealt when RT goes down and stay until the pass.
-  if (pad.state.phase == State::kIdle && in.puck && (in.buttons & kRT)) FindMates(base, pad, carrier);
+  if (pad.state.phase == State::kIdle && in.puck && !in.paused && (in.buttons & kRT)) FindMates(base, pad, carrier);
   for (const uint16_t icon : pad.icon) in.mates |= icon;
 
   const auto before = pad.state.phase;
@@ -165,6 +177,10 @@ void OnPad(uint8_t* base, uint32_t controller, uint32_t at, uint32_t position, u
   pad.tick = g_tick, pad.out = out;
   if (out != in.buttons) REX_STORE_U16(at, out);
   if (local && (pad.state.phase == State::kAiming || before == State::kAiming)) Show(base, pad, position);
+}
+
+static const char* Name(uint16_t button) {
+  return button == kA ? "A" : button == kB ? "B" : button == kX ? "X" : button == kY ? "Y" : "RB";
 }
 
 // The teammate a human's pass goes to, 0: the game chooses.
@@ -226,6 +242,7 @@ int Shown(std::array<Icon, 8>& icons) {
       icons[size_t(n++)] = {aim.icon[i], g_heads[player].at.x, g_heads[player].at.y, pressed ? aim.held : 0, pressed};
     }
   }
+  if (icon_pass_driver::On()) icon_pass_driver::Drawn(n);
   return n;
 }
 
@@ -269,7 +286,8 @@ extern "C" REX_FUNC(sub_8342FD70) {
     sub_8332DD68(ask.ctx, base);
     kick = ask.ctx.r3.u32 & 0xFF;
   }
-  const bool lifted = saucer && !kick;
+  const bool goalie = REX_LOAD_U32(passer + 40) == 1;  // his passes stay on the ice, the game's rule
+  const bool lifted = saucer && !kick && !goalie;
   if (lifted) {
     ctx.r4.u64 = mate;
     ctx.r5.u64 = 2;
@@ -284,6 +302,6 @@ extern "C" REX_FUNC(sub_8342FD70) {
   if (kick)
     REXLOG_INFO("[icon-pass] player {} kicks towards {}", int8_t(REX_LOAD_U8(passer + 57)), int8_t(REX_LOAD_U8(mate + 57)));
   else
-    REXLOG_INFO("[icon-pass] player {} to {}{}, launched to {}", int8_t(REX_LOAD_U8(passer + 57)),
-                int8_t(REX_LOAD_U8(mate + 57)), lifted ? " saucer" : "", REX_LOAD_U32(kLaunched) == mate ? "him" : "another");
+    REXLOG_INFO("[icon-pass] player {}{} to {} by {}{}, launched to {}", int8_t(REX_LOAD_U8(passer + 57)), goalie ? " (goalie)" : "",
+                int8_t(REX_LOAD_U8(mate + 57)), Name(g_pads[REX_LOAD_U8(passer + 556)].state.request), lifted ? " saucer" : "", REX_LOAD_U32(kLaunched) == mate ? "him" : "another");
 }

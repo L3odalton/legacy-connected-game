@@ -411,12 +411,15 @@ The controlled forecasts exercise 91 cases. Check these failure modes when chang
 
 ### Icon passing (`shared/gameplay/icon_passing.*`)
 
-Hold RT with the puck: the teammates show A, B, X and Y, and the button passes to that one, held down
-(`kSaucerTicks`) as a saucer pass. RT alone passes as ever. Setting `icon_passing` (F1 > Controller, launcher),
+Hold RT with the puck: the teammates show A, B, X, Y and RB, and the button passes to that one when it is let go, as a
+saucer pass once it was held for `kSaucerTicks`. RT alone passes as ever. Setting `icon_passing` (F1 > Controller, launcher),
 on by default. On the server it is a mod (page Game): while that is off the launcher starts an online game with
 `NHL_ICON_PASSING_ALLOWED=0`, which wins over the setting and takes the switch out of F1. Only the Skill Stick scheme has it, since the others pass with these buttons; opponents may play any scheme.
 
-- Buttons: LD is A, LW X, C Y, RW B; RD takes the passer's own button. With an extra attacker one teammate has none.
+- Buttons, as in NHL 27 (filmed 26.12.2026, five on five and six on five): LD is A, LW X, C Y, RW B, the extra attacker RB; RD
+  takes the button of the passer. When the goalie passes RD has RB (not filmed; it follows from the rule).
+- A goalie passes by icon while the puck is on his stick (the test of `sub_8348CB00`), not while he covers it. His passes stay on the ice.
+- Nothing is aimed in a pause (sub-state 3). What was aimed before is dropped; the game gets its cancel on the first tick after.
 - **Sim.** `sub_8360E5B0` stores a merged pad with its controller, and the action tests read it there. `OnPad`
   rewrites the buttons first, so no line change or player switch comes of an icon. All copies decide from
   the merged pad and the simulation's state, once per A tick (`BeforeATick`). The sender's setting is bit 0x80 of the
@@ -434,13 +437,13 @@ on by default. On the server it is a mod (page Game): while that is off the laun
   way, but the game knows only a few directions there and names no receiver. A saucer pass is a kick there, too.
 - State is reset at the netcode's StartMatch. LB cancels, as it does an ordinary pass
   in the game itself: a fresh LB (action 33) at the top of `sub_83521B18` drops the strength and the pass of RT and RB
-  (`tools/e2e/pass_cancel_test.ps1`). A goalie's pass is the game's own.
+  (`tools/e2e/pass_cancel_test.ps1`).
 - **Render.** `OnIndicators` projects the heads in the indicator update; `online/client/ui/nhl_icon_passing.cpp` draws the menus' button icons there
-  (`branding::LoadMenuImage`, Xbox or PlayStation by the pad in use).
+  (`branding::LoadMenuImage`: a, b, x, y, rb; Xbox or PlayStation by the pad in use).
 - Tests: `tools/tests/test_icon_passing.cpp` (the button logic); on the dev build `tools/e2e/icon_passing_test.ps1` (a match
-  that passes by icon on its own, with pictures; `-Off` the setting off) and `tools/e2e/icon_passing_copies.ps1` (a second copy
+  that passes by icon on its own, with pictures; `-Off` the setting off; `-Case six|goalie|pause`) and `tools/e2e/icon_passing_copies.ps1` (a second copy
   with the setting off plays by the first one's pads and must reach the same state on every tick). Their variables:
-  `NHL_ICON_PASSING=0|1` (instead of the setting), `NHL_ICON_PASSING_TEST=1`, `NHL_ICON_PASSING_RECORD`, `NHL_ICON_PASSING_REPLAY`.
+  `NHL_ICON_PASSING=0|1` (instead of the setting), `NHL_ICON_PASSING_TEST=1`, `NHL_ICON_PASSING_FEED=goalie|skater`, `NHL_ICON_PASSING_RECORD`, `NHL_ICON_PASSING_REPLAY`.
 
 ---
 

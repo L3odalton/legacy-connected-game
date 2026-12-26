@@ -1,6 +1,6 @@
 #pragma once
 // Icon passing: hold RT with the puck, and each teammate shows a button; pressing it passes to him.
-// The button held down is a saucer pass. Skill Stick only (the other schemes pass with these buttons),
+// Held until the ring is full it is a saucer pass, which leaves when the button is let go. Skill Stick only (the other schemes pass with these buttons),
 // against anybody. How it is wired into the game: icon_passing.cpp.
 //
 // Every copy of an online match decides from the simulated pad alone. The player's own setting
@@ -19,6 +19,10 @@
 //  10 two teammates get one button, the passer gets one, a button moves while RT is down
 //  11 with "manual passing" off the game passes when RT goes down, before an icon can be chosen
 //  12 the trigger's pressure (the pass strength) is lost, or stays behind after RT and passes again
+//  13 the saucer pass leaves when the ring is full, with the button still down
+//  14 icons, or a pass, while the game is paused; one that was aimed before leaves when it goes on
+//  15 other buttons than in NHL 27; with six skaters, or the goalie passing, one of five has none
+//  16 RB as an icon also begins the game's saucer pass; a button let go after RT does its own job then
 
 #include <array>
 #include <cstdint>
@@ -27,8 +31,8 @@ struct PPCContext;
 
 namespace nhl::icon_passing {
 
-constexpr uint16_t kLB = 0x1, kRT = 0x8, kY = 0x10, kB = 0x20, kA = 0x40, kX = 0x80;
-constexpr uint16_t kFaces = kY | kB | kA | kX;
+constexpr uint16_t kLB = 0x1, kRB = 0x2, kRT = 0x8, kY = 0x10, kB = 0x20, kA = 0x40, kX = 0x80;
+constexpr uint16_t kIcons = kY | kB | kA | kX | kRB;
 constexpr uint16_t kPressure = 0xE000;  // how far RT is down, three bits: "manual passing" makes the strength of it
 constexpr uint16_t kTrigger = kRT | kPressure;
 constexpr uint8_t kFlag = 0x80;
@@ -40,7 +44,8 @@ struct Input {
   uint16_t buttons = 0;  // as sent
   bool on = false;       // the sender plays with icon passing
   bool skill_stick = false;
-  bool puck = false;     // this pad's skater has it
+  bool puck = false;     // this pad's player has it
+  bool paused = false;
   bool manual = false;   // the game passes when RT is let go, else when it goes down
   uint16_t mates = 0;    // the buttons that stand for a teammate
 };
@@ -48,28 +53,44 @@ struct Input {
 struct State {
   enum Phase : uint8_t { kIdle, kAiming, kPassing, kSpent } phase = kIdle;
   bool rt = false;        // was down
-  uint16_t before = 0;    // face buttons down since before RT: the game keeps them
+  uint16_t before = 0;    // our buttons down since before RT: the game keeps them
+  uint16_t hidden = 0;    // our buttons still down after their use: the game never sees them
   uint16_t pressed = 0;   // the icon being pressed
   int ticks = 0;
   uint16_t request = 0;   // the icon the next pass goes to
   bool saucer = false;
+  bool drop = false;      // a pause cut the aiming short: the game is still to forget the strength
 };
 
 // One input tick of one pad. Returns the buttons the game gets to see.
 inline uint16_t Step(State& s, const Input& in) {
   const uint16_t clean = in.buttons;
-  const bool rt = clean & kRT, fresh = rt && !s.rt;
+  const bool rt = clean & kRT, fresh = rt && !s.rt, puck = in.puck && !in.paused;
   s.rt = rt;
+  s.hidden &= clean;
   if (s.phase == State::kIdle) {
     s.request = 0;
-    if (!fresh || !in.on || !in.skill_stick || !in.puck) return clean;
-    s = {State::kAiming, true, uint16_t(clean & kFaces)};
+    const uint16_t seen = clean & ~s.hidden;
+    if (s.drop && !in.paused) {
+      s.drop = false;
+      return seen | kLB;
+    }
+    if (!fresh || !in.on || !in.skill_stick || !puck) return seen;
+    s = {.phase = State::kAiming, .rt = true, .before = uint16_t(seen & (kIcons | kLB)), .hidden = s.hidden};
   }
-  const uint16_t faces = clean & kFaces;
-  s.before &= faces;
-  // Without the icons' buttons, and with RT only where the game is to act on it.
-  const uint16_t rest = (clean & ~(kFaces | kTrigger)) | s.before;
+  const uint16_t ours = clean & kIcons;
+  s.before &= clean;
+  // Without our buttons, and with RT only where the game is to act on it.
+  const uint16_t rest = (clean & ~(kIcons | kTrigger)) | s.before;
   const uint16_t waiting = rest | (in.manual && rt ? clean & kTrigger : 0);
+  // Out of the icons. A button of ours that is still down stays hidden until it is let go.
+  const auto leave = [&] {
+    const uint16_t hidden = ours & ~s.before;
+    if (clean & kTrigger)
+      s.phase = State::kSpent, s.pressed = s.request = 0;
+    else
+      s = {.hidden = hidden, .drop = s.drop};
+  };
   const auto pass = [&](uint16_t icon, bool saucer) {
     s.phase = State::kPassing;
     s.request = icon;
@@ -79,17 +100,23 @@ inline uint16_t Step(State& s, const Input& in) {
   };
 
   if (s.phase == State::kAiming) {
-    if (!in.puck || (clean & kLB)) {
-      s.phase = clean & kTrigger ? State::kSpent : State::kIdle;
+    if (in.paused) {
+      s.drop = in.manual;
+      leave();
+      return rest;
+    }
+    if (!puck || (clean & ~s.before & kLB)) {  // LB: the game sees it and forgets the strength
+      leave();
       return in.manual ? uint16_t(rest | (clean & kTrigger)) : rest;
     }
     if (s.pressed) {
-      const bool down = faces & s.pressed;
-      if (down && ++s.ticks < kSaucerTicks && rt) return waiting;
-      return pass(s.pressed, down && s.ticks >= kSaucerTicks);
+      const bool down = ours & s.pressed;
+      if (down && s.ticks < kSaucerTicks) ++s.ticks;
+      if (down && rt) return waiting;
+      return pass(s.pressed, s.ticks >= kSaucerTicks);
     }
     if (rt) {
-      const uint16_t icons = faces & ~s.before & in.mates;
+      const uint16_t icons = ours & ~s.before & ~s.hidden & in.mates;
       s.pressed = icons & uint16_t(-icons);
       s.ticks = 0;
       return waiting;
@@ -98,30 +125,26 @@ inline uint16_t Step(State& s, const Input& in) {
   }
   if (s.phase == State::kPassing) {
     // A press the game cannot act on yet (a skater in the middle of a move) stays up for a moment.
-    if (in.puck && ++s.ticks < kPulseTicks) return uint16_t(in.manual ? rest : rest | kRT);
+    if (puck && ++s.ticks < kPulseTicks) return uint16_t(in.manual ? rest : rest | kRT);
     s.phase = State::kSpent;
     s.request = 0;
   }
-  if (!(clean & kTrigger)) s = {};
+  if (s.drop && !in.paused) {
+    s.drop = false;
+    return rest | kLB;
+  }
+  if (!(clean & kTrigger)) leave();
   return rest;
 }
 
 // The buttons of the skaters on the ice, by their place there (0 LD, 1 RD, 2 LW, 3 C, 4 RW, 5 the
-// extra attacker): wings left and right, the centre on top, a defender below. The second defender
-// takes the passer's own button, the extra attacker one that is left. 0: none.
+// extra attacker), as NHL 27 deals them: all but RD have their own, and RD takes the passer's.
+// `passer` -1: the goalie, whose button is RB as the extra attacker's is. 0: none.
 inline std::array<uint16_t, 6> Icons(const std::array<bool, 6>& on_ice, int passer) {
-  constexpr uint16_t kOwn[6] = {kA, 0, kX, kY, kB, 0};
+  constexpr uint16_t kOwn[6] = {kA, 0, kX, kY, kB, kRB};
   std::array<uint16_t, 6> icons{};
-  uint16_t left = kFaces;
-  const auto give = [&](int place, uint16_t button) {
-    if (!on_ice[place] || place == passer || !(button & left)) return;
-    icons[place] = button;
-    left &= ~button;
-  };
-  for (int i = 0; i < 6; ++i) give(i, kOwn[i]);
-  for (const int i : {1, 5})
-    for (const uint16_t button : {kA, kX, kY, kB})
-      if (!icons[i]) give(i, button);
+  for (int i = 0; i < 6; ++i)
+    if (on_ice[i] && i != passer) icons[i] = i == 1 ? kOwn[passer < 0 ? 5 : passer] : kOwn[i];
   return icons;
 }
 

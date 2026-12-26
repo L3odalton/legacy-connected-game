@@ -14,6 +14,7 @@
 #include <rex/types.h>
 
 #include "generated/default/nhllegacy_init.h"
+#include "online/client/netplay/sim_pass.h"
 #include "shared/gameplay/icon_passing.h"
 
 REX_EXTERN(__imp__sub_8342E8B0);
@@ -21,11 +22,12 @@ REX_EXTERN(__imp__sub_8342E8B0);
 namespace nhl::icon_pass_driver {
 namespace {
 using namespace nhl::icon_passing;
-constexpr uint32_t kTeams = 0x83C1D26C, kPuck = 0x83C1D274;  // objects with their body at +32, its place at +48
+constexpr uint32_t kCarrier = 0x83C85EE0, kTeams = 0x83C1D26C, kPuck = 0x83C1D274;  // objects with their body at +32, its place at +48
 
 std::atomic<bool> g_puck{false};
 std::atomic<int> g_stick{0};  // lx, ly as two bytes
 std::atomic<bool> g_far{false};
+std::atomic<int> g_paused{0};  // ticks of this pause
 
 struct Place { float x = 0, z = 0; };
 Place At(uint8_t* base, uint32_t object) {
@@ -66,14 +68,64 @@ static void FollowKick(uint8_t* base) {
   REXLOG_INFO("[icon-test] the kicked puck is {:.1f} m away, {:.0f} degrees off the chosen one at {:.1f} m", d, off, std::hypot(tx, tz));
 }
 
-void Look(uint8_t* base, uint32_t position, bool has_puck) {
+void Drawn(int icons) {
+  static int pictures = 0;
+  if (g_paused.load() < 15) pictures = 0;  // those of the moment before fade out
+  else if (icons && ++pictures == 1) REXLOG_INFO("[icon-test] ICONS IN THE PAUSE");
+}
+
+// NHL_ICON_PASSING_FEED: a loose puck comes to rest where he can take it: goalie, by the pad's goalie while
+// no opponent is near; skater, beside the pad's skater.
+static void Feed(uint8_t* base, uint32_t position, uint32_t me) {
+  static const char what = [] { const char* v = std::getenv("NHL_ICON_PASSING_FEED"); return v ? *v : '\0'; }();
+  static int loose = 0, wait = 0;
+  if (!what || --wait > 0 || REX_LOAD_U32(kCarrier) || !ReadPlayState(base).live()) return void(loose = 0);
+  if (++loose < (what == 'g' ? 5 : 20)) return;
+  loose = 0;
+  const uint32_t players = REX_LOAD_U32(kTeams + 4 * (position / 6)), keeper = players ? REX_LOAD_U32(players + 424) : 0;
+  const uint32_t to = what == 'g' ? keeper : me;
+  const uint32_t puck = REX_LOAD_U32(kPuck), body = puck ? REX_LOAD_U32(puck + 32) : 0;
+  if (!to || !body) return;
+  const Place at = At(base, to);
+  static int turn = 0;
+  if (what == 'g') {  // with an opponent near he covers it
+    const uint32_t others = REX_LOAD_U32(kTeams + 4 * (1 - position / 6));
+    for (uint32_t i = 1; others && i < 7; ++i)
+      if (const uint32_t p = REX_LOAD_U32(others + 424 + 4 * i))
+        if (const Place o = At(base, p); std::hypot(o.x - at.x, o.z - at.z) < 14) return;
+  }
+  const auto put = [&](uint32_t where, float v) { uint32_t bits; std::memcpy(&bits, &v, 4); REX_STORE_U32(where, bits); };
+  if (what == 'g')
+    switch (turn++ % 3) {  // beside him, in front of him, behind his net (the goal lines are 27.1 m from the centre)
+      case 0: put(body + 48, at.x + 1.2f), put(body + 56, at.z); break;
+      case 1: put(body + 48, at.x), put(body + 56, at.z - std::copysign(2.0f, at.z)); break;
+      default: put(body + 48, 1.0f), put(body + 56, std::copysign(28.6f, at.z));
+    }
+  else
+    put(body + 48, at.x + 0.8f), put(body + 56, at.z);
+  for (const uint32_t v : {80, 84, 88}) put(body + v, 0);
+  wait = what == 'g' ? 120 : 60;
+  REXLOG_INFO("[icon-test] the puck lies ready");
+}
+
+void Look(uint8_t* base, uint32_t position, bool has_puck, bool paused) {
+  if (paused && has_puck && g_paused.load() == 15) REXLOG_INFO("[icon-test] paused with the puck");
+  g_paused.store(paused ? g_paused.load() + 1 : 0);
+  if (paused) return;
   FollowKick(base);
+  const uint32_t carrier = REX_LOAD_U32(kCarrier);
+  static uint32_t held_by = 0, state = 0;
+  const uint32_t now = carrier ? REX_LOAD_U32(carrier + 2928) : 0;
+  if ((carrier != held_by || now != state) && carrier && REX_LOAD_U32(carrier + 40) == 1)
+    REXLOG_INFO("[icon-test] a goalie has the puck: place {} (the pad's {}), state {}", REX_LOAD_U8(carrier + 556), position, REX_LOAD_U32(carrier + 2928));
+  held_by = carrier, state = now;
   g_puck.store(has_puck);
   uint32_t me = 0;
   for (uint32_t team = 0; team < 2 && !me; ++team)
     if (const uint32_t players = REX_LOAD_U32(kTeams + 4 * team))
       for (uint32_t i = 1; i < 7; ++i)
         if (const uint32_t p = REX_LOAD_U32(players + 424 + 4 * i); p && REX_LOAD_U8(p + 556) == position) me = p;
+  Feed(base, position, me);
   if (!me || has_puck) return g_stick.store(0);
   const Place from = At(base, me), to = At(base, REX_LOAD_U32(kPuck));
   const float dx = to.x - from.x, dz = to.z - from.z, d = std::hypot(dx, dz);
@@ -92,7 +144,7 @@ void Look(uint8_t* base, uint32_t position, bool has_puck) {
   g_far.store(d > 8);
 }
 
-// With the puck: A, B, X, Y in turn, tapped and held by turns, then one ordinary pass. The pad is captured more
+// With the puck: A, B, X, Y, RB in turn, tapped and held by turns, then one ordinary pass. The pad is captured more
 // often than the simulation takes it: by the clock.
 void Play(uint8_t* base, uint32_t pad) {
   using Clock = std::chrono::steady_clock;
@@ -117,8 +169,8 @@ void Play(uint8_t* base, uint32_t pad) {
   }
   if (Cancels()) {
     const bool cancel = turn % 3 < 2, saucer = turn % 6 == 1 || turn % 6 == 3 || turn % 6 == 5;
-    buttons &= ~(kFaces | kTrigger | kLB | 0x2);
-    if (ms >= 100 && ms < 600) buttons |= saucer ? 0x2 : kTrigger;
+    buttons &= ~(kIcons | kLB | kTrigger);
+    if (ms >= 100 && ms < 600) buttons |= saucer ? kRB : kTrigger;
     if (cancel && ms >= 300 && ms < 400) buttons |= kLB;
     static int begun = -1;
     if (ms >= 100 && begun != turn) {
@@ -132,12 +184,17 @@ void Play(uint8_t* base, uint32_t pad) {
     REX_STORE_U16(pad, buttons);
     return;
   }
-  constexpr uint16_t kOrder[] = {kA, kB, kX, kY};
-  buttons &= ~(kFaces | kTrigger | kLB);
-  const int kind = turn % 9;
-  const bool plain = kind == 8, held = (kind ^ kind >> 2) & 1;
+  constexpr uint16_t kOrder[] = {kA, kB, kX, kY, kRB};
+  buttons &= ~(kIcons | kLB | kTrigger);
+  const int kind = turn % 11;
+  const bool plain = kind == 10, held = kind & 1;
   if (ms >= 150 && ms < (plain ? 500 : 1100)) buttons |= kTrigger;  // stays down after the icon's pass
-  if (!plain && ms >= 450 && ms < (held ? 950 : 550)) buttons |= kOrder[kind % 4];
+  if (!plain && ms >= 450 && ms < (held ? 950 : 550)) buttons |= kOrder[kind % 5];
+  static int gone = -1;
+  if (!plain && ms >= (held ? 950 : 550) && gone != turn) {
+    gone = turn;
+    REXLOG_INFO("[icon-test] the button is let go");
+  }
   static int told = -1;
   if (ms >= 300 && told != turn) {
     told = turn;
