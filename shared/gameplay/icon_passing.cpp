@@ -51,11 +51,13 @@ struct Pad {
   State state;
   uint32_t mate[6] = {};
   std::array<uint16_t, 6> icon{};
+  uint32_t pauses = 0;  // begun up to the last step
   uint32_t tick = 0;  // of the last step, and what it answered
   uint16_t out = 0;
 };
 Pad g_pads[kPads];
 uint32_t g_tick = 1;
+uint32_t g_pauses = 0;
 uint32_t g_receiver = 0;  // while a chosen pass runs: what sub_8342D238 answers
 
 // The local players' icons, for the screen.
@@ -105,9 +107,9 @@ void FindMates(uint8_t* base, Pad& pad, uint32_t passer) {
   if (own >= 0 || REX_LOAD_U32(passer + 40) == 1) pad.icon = Icons(on_ice, own);
 }
 
-void Show(uint8_t* base, const Pad& pad, uint32_t position) {
+void Show(uint8_t* base, const Pad& pad, uint32_t position, bool paused) {
   Aim aim;
-  if (pad.state.phase == State::kAiming)
+  if (pad.state.phase == State::kAiming && !paused)
     for (int i = 0; i < 6; ++i)
       if (pad.icon[i]) aim.player[i] = int8_t(REX_LOAD_U8(pad.mate[i] + 57));
   aim.icon = pad.icon;
@@ -162,6 +164,8 @@ void OnPad(uint8_t* base, uint32_t controller, uint32_t at, uint32_t position, u
   in.puck = Valid(carrier) && REX_LOAD_U8(carrier + 556) == position &&
             (REX_LOAD_U32(carrier + 40) == 0 || OnHisStick(base, carrier));
   in.paused = Paused(base);
+  in.cut = pad.pauses != g_pauses;
+  if (!in.paused) pad.pauses = g_pauses;
   const uint32_t settings = REX_LOAD_U32(kSettings);
   in.manual = REX_LOAD_U8(kManualToo) || (settings && REX_LOAD_U32(settings + 328));
 
@@ -176,7 +180,8 @@ void OnPad(uint8_t* base, uint32_t controller, uint32_t at, uint32_t position, u
   const uint16_t out = Step(pad.state, in);
   pad.tick = g_tick, pad.out = out;
   if (out != in.buttons) REX_STORE_U16(at, out);
-  if (local && (pad.state.phase == State::kAiming || before == State::kAiming)) Show(base, pad, position);
+  if (local && icon_pass_driver::On()) icon_pass_driver::Seen(in.buttons, out, pad.state.phase);
+  if (local && (pad.state.phase == State::kAiming || before == State::kAiming)) Show(base, pad, position, in.paused);
 }
 
 static const char* Name(uint16_t button) {
@@ -203,7 +208,10 @@ static uint32_t Chosen(uint8_t* base, uint32_t passer, bool* saucer) {
 
 void BeforeATick() { ++g_tick; }
 
+void PauseBegins() { ++g_pauses; }
+
 void StartMatch() {
+  g_pauses = 0;
   for (Pad& pad : g_pads) pad = {};
 }
 

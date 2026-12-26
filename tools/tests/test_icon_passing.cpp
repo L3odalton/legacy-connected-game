@@ -19,17 +19,20 @@ struct Pad {
   State s;
   bool flag = true;
   bool launched = false;  // the game passed
-  uint16_t seen = 0, to = 0;
+  uint16_t seen = 0, acted = 0, to = 0;
   bool saucer = false;
   int passes = 0;
 
+  bool live = true;    // the simulation runs: the game acts on what it sees
   bool armed = false;  // the game has a strength to pass with
   // The game's side of a pass: on the press, or in manual passing when RT is let go. A fresh LB drops the strength.
   uint16_t Tick(uint16_t buttons) {
     in.buttons = buttons;
     in.on = flag;
-    const uint16_t was = seen;
+    const uint16_t was = acted;
     seen = Step(s, in);
+    if (!live) return seen;
+    acted = seen;
     if (seen & ~was & kRT) armed = true;
     if (seen & ~was & kLB) armed = false;
     const bool go = in.manual ? armed && (was & kRT) && !(seen & kRT) : bool(seen & kRT);
@@ -144,27 +147,43 @@ int main() {
       p.Tick(kRT | kLB);
       Check(p.s.phase == State::kSpent, "7 pressed again it does");
     }
-    for (const bool aimed : {false, true}) {  // 14
+    // 14: `late`/`early` ticks between the pause and what the pads know of it; `blind` no pad comes in it;
+    // `start` the ticks START is down before it (0: the other player's pause); `kept` RT stays down through it.
+    for (const bool aimed : {false, true}) for (const int start : {0, 1, 4}) for (const bool blind : {false, true})
+      for (const bool kept : {false, true}) for (const int late : {0, 1}) {
+        Pad p = fresh();
+        const uint16_t held = kRT | (aimed ? kA : 0);
+        p.Hold(kRT, 3);
+        if (aimed) p.Hold(held, 3);
+        p.Hold(held | kStart, start);
+        Check(!start || p.s.phase != State::kAiming, "14 START calls the icons off");
+        p.in.cut = true;
+        p.live = false;
+        if (!blind) {
+          p.in.paused = true;
+          p.Hold(held, 5);
+          if (!kept) p.Hold(0, 5);
+          Check(p.passes == 0, "14 nothing passes in the pause");
+        }
+        const uint16_t after = kept ? held : 0;
+        p.live = true;
+        if (!blind) p.Hold(after, late);  // the simulation runs, the pads do not know it yet
+        p.in.paused = false;
+        p.Tick(after);
+        p.in.cut = false;
+        p.Hold(after, 5);
+        p.Hold(0, 10);
+        Check(p.passes == 0 && p.seen == 0, "14 nothing leaves when it goes on");
+        p.Hold(kRT, 2);
+        p.Hold(kRT | kA, 2);
+        p.Hold(kRT, 2);
+        Check(p.passes == 1 && p.to == kA, "14 the next one is an icon again");
+      }
+    {  // 14: RT goes down in the pause
       Pad p = fresh();
-      p.Hold(kRT, 3);
-      if (aimed) p.Hold(kRT | kA, 3);
       p.in.paused = true;
-      p.in.puck = true;
-      p.Hold(kRT | (aimed ? kA : 0), 5);
-      Check(p.s.phase != State::kAiming, "14 no icons in the pause");
-      p.Hold(0, 3);
       p.Hold(kRT, 5);
-      Check(p.s.phase != State::kAiming, "14 nor when RT goes down in it");
-      p.Hold(0, 3);
-      p.passes = 0, p.in.puck = true, p.in.paused = false;
-      p.Tick(0);
-      Check(bool(p.seen & kLB) == manual, "14 the game forgets the strength from before");
-      p.Hold(0, 10);
-      Check(p.passes == 0 && p.seen == 0, "14 nothing leaves when it goes on");
-      p.Hold(kRT, 2);
-      p.Hold(kRT | kA, 2);
-      p.Hold(kRT, 2);
-      Check(p.passes == 1 && p.to == kA, "14 the next one is an icon again");
+      Check(p.s.phase == State::kIdle, "14 no icons in the pause");
     }
     {  // 8
       Pad p = fresh();

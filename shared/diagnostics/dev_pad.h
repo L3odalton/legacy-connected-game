@@ -21,6 +21,9 @@ bool GetState(uint32_t user_index, rex::input::X_INPUT_STATE* out, uint32_t* res
 bool AnyScripted();
 bool GetPadUse(uint32_t user_index, rex::input::PadUse* out);
 
+// A test driver taps a button of pad 0 from inside the game, beside its script.
+void Tap(uint16_t button, uint32_t ms = 120);
+
 // Pad 1 is scripted (NHL_DEV_PAD2), so it counts as plugged in.
 bool Connected(uint32_t user_index);
 

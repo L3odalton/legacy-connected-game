@@ -15,6 +15,7 @@
 
 #include "generated/default/nhllegacy_init.h"
 #include "online/client/netplay/sim_pass.h"
+#include "shared/diagnostics/dev_pad.h"
 #include "shared/gameplay/icon_passing.h"
 
 REX_EXTERN(__imp__sub_8342E8B0);
@@ -38,7 +39,7 @@ Place At(uint8_t* base, uint32_t object) {
 }  // namespace
 
 bool On() {
-  static const bool on = [] { const char* v = std::getenv("NHL_ICON_PASSING_TEST"); return v && (*v == '1' || *v == '2'); }();
+  static const bool on = [] { const char* v = std::getenv("NHL_ICON_PASSING_TEST"); return v && *v >= '1' && *v <= '3'; }();
   return on;
 }
 
@@ -46,6 +47,24 @@ bool On() {
 static bool Cancels() {
   static const bool on = [] { const char* v = std::getenv("NHL_ICON_PASSING_TEST"); return v && *v == '2'; }();
   return on;
+}
+
+// 3: RT is held while he has the puck and let go in the pause (START once the icons are up, then START or A on Resume by turns). Nothing may leave when it goes on.
+static bool Pauses() {
+  static const bool on = [] { const char* v = std::getenv("NHL_ICON_PASSING_TEST"); return v && *v == '3'; }();
+  return on;
+}
+static std::atomic<int> g_aimed{0};  // above 0: the icons were up a moment ago
+static std::atomic<int> g_aim_ticks{0};
+static std::atomic<int> g_resumed{1000};  // ticks since the pause he went into with the puck and RT
+
+void Seen(uint16_t sent, uint16_t seen, int phase) {
+  g_aim_ticks.store(phase == State::kAiming && !g_paused.load() ? g_aim_ticks.load() + 1 : 0);
+  if (!g_paused.load()) g_aimed.store(phase == State::kAiming ? 6 : g_aimed.load() - 1);
+  static uint16_t other = 0;
+  if (const uint16_t now = sent & ~(kIcons | kLB | kTrigger); Pauses() && std::exchange(other, now) != now)
+    REXLOG_INFO("[pause-test] other buttons {:04x}, pause {}, phase {}", now, g_paused.load(), phase);
+  if (Pauses() && g_resumed.load() < 4) REXLOG_INFO("[pause-test] tick {} after: sent {:04x}, seen {:04x}, phase {}", g_resumed.load(), sent, seen, phase);
 }
 
 // Where the puck went within a second of a kick, against the way to the chosen teammate.
@@ -110,6 +129,16 @@ static void Feed(uint8_t* base, uint32_t position, uint32_t me) {
 
 void Look(uint8_t* base, uint32_t position, bool has_puck, bool paused) {
   if (paused && has_puck && g_paused.load() == 15) REXLOG_INFO("[icon-test] paused with the puck");
+  if (Pauses()) {
+    static bool aimed = false;
+    if (paused && g_paused.load() == 0) aimed = has_puck && g_aimed.load() > 0;
+    if (!paused && g_paused.load() > 30 && aimed) {
+      g_resumed.store(0);
+      REXLOG_INFO("[pause-test] it goes on");
+    } else if (g_resumed.load() < 1000 && g_resumed.fetch_add(1) == 45) {
+      REXLOG_INFO("[pause-test] a second and a half later: puck {}", has_puck ? "kept" : "gone");
+    }
+  }
   g_paused.store(paused ? g_paused.load() + 1 : 0);
   if (paused) return;
   FollowKick(base);
@@ -165,6 +194,30 @@ void Play(uint8_t* base, uint32_t pad) {
       return;
     }
     passing = true, start = now;
+    return;
+  }
+  if (Pauses()) {
+    if (!g_paused.load()) buttons &= ~(kIcons | kLB);
+    buttons &= ~kTrigger;
+    // RT goes down a moment after he got the puck, let go 0.1 to 0.7 s into the pause.
+    static int pause = 0;
+    static bool was = false;
+    if (const bool now_paused = g_paused.load() > 0; std::exchange(was, now_paused) != now_paused && now_paused) ++pause;
+    constexpr uint16_t kPadStart = 0x10, kPadA = 0x1000;
+    static int tapped = 0;  // what of this pause: 0 nothing, 1 START into it, 2 out of it, 3 START as A did nothing
+    const int stage = tapped;
+    if (!g_paused.load() && g_aim_ticks.load() > 12 && tapped != 1) tapped = 1;
+    if (g_paused.load() > 60 && tapped < 2) tapped = 2;
+    if (g_paused.load() > 120 && tapped < 3) tapped = 3;
+    if (!g_paused.load() && tapped > 1) tapped = 0;
+    if (tapped && tapped != stage) {
+      const uint16_t press = tapped == 2 && pause % 2 ? kPadA : kPadStart;
+      REXLOG_INFO("[pause-test] presses {}", press == kPadA ? "A" : "START");
+      dev_pad::Tap(press);
+    }
+    if (g_paused.load() ? g_paused.load() < 3 + pause % 4 * 6 : g_puck.load() && ms > 300 && g_resumed.load() > 60) buttons |= kTrigger;
+    REX_STORE_U16(pad, buttons);
+    if (!g_paused.load() && !g_puck.load()) passing = false;
     return;
   }
   if (Cancels()) {
@@ -234,5 +287,6 @@ extern "C" REX_FUNC(sub_8342E8B0) {
   const uint32_t passer = ctx.r3.u32;
   __imp__sub_8342E8B0(ctx, base);
   if (nhl::icon_pass_driver::On() && REX_LOAD_U8(passer + 556) < 128 && (ctx.r3.u32 & 0xFF))
-    REXLOG_INFO("[cancel-test] a pass left the stick");
+    REXLOG_INFO("[cancel-test] a pass left the stick, {} ticks after a pause",
+                nhl::icon_pass_driver::g_paused.load() ? 0 : nhl::icon_pass_driver::g_resumed.load());  // 0 too: it runs again, the pads do not know yet
 }

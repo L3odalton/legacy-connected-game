@@ -419,7 +419,9 @@ on by default. On the server it is a mod (page Game): while that is off the laun
 - Buttons, as in NHL 27 (filmed 26.12.2026, five on five and six on five): LD is A, LW X, C Y, RW B, the extra attacker RB; RD
   takes the button of the passer. When the goalie passes RD has RB (not filmed; it follows from the rule).
 - A goalie passes by icon while the puck is on his stick (the test of `sub_8348CB00`), not while he covers it. His passes stay on the ice.
-- Nothing is aimed in a pause (sub-state 3). What was aimed before is dropped; the game gets its cancel on the first tick after.
+- Nothing is aimed in a pause (sub-state 3). What was aimed before is dropped: START ends the aiming, and so does a pause that
+  began since the last step (`PauseBegins`, from the latch `sub_82E268C0`). The game gets its cancel (LB) with it. In the pause it
+  keeps seeing the pad of before: the first tick after a pause runs on a pad staged while it was still on, and RT gone in that one was a pass.
 - **Sim.** `sub_8360E5B0` stores a merged pad with its controller, and the action tests read it there. `OnPad`
   rewrites the buttons first, so no line change or player switch comes of an icon. All copies decide from
   the merged pad and the simulation's state, once per A tick (`BeforeATick`). The sender's setting is bit 0x80 of the
@@ -443,7 +445,7 @@ on by default. On the server it is a mod (page Game): while that is off the laun
 - Tests: `tools/tests/test_icon_passing.cpp` (the button logic); on the dev build `tools/e2e/icon_passing_test.ps1` (a match
   that passes by icon on its own, with pictures; `-Off` the setting off; `-Case six|goalie|pause`) and `tools/e2e/icon_passing_copies.ps1` (a second copy
   with the setting off plays by the first one's pads and must reach the same state on every tick). Their variables:
-  `NHL_ICON_PASSING=0|1` (instead of the setting), `NHL_ICON_PASSING_TEST=1`, `NHL_ICON_PASSING_FEED=goalie|skater`, `NHL_ICON_PASSING_RECORD`, `NHL_ICON_PASSING_REPLAY`.
+  `NHL_ICON_PASSING=0|1` (instead of the setting), `NHL_ICON_PASSING_TEST=1` (3: RT let go in a pause, `tools/e2e/icon_pause_test.ps1`), `NHL_ICON_PASSING_FEED=goalie|skater`, `NHL_ICON_PASSING_RECORD`, `NHL_ICON_PASSING_REPLAY`.
 
 ---
 

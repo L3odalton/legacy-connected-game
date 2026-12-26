@@ -21,6 +21,8 @@
 //  12 the trigger's pressure (the pass strength) is lost, or stays behind after RT and passes again
 //  13 the saucer pass leaves when the ring is full, with the button still down
 //  14 icons, or a pass, while the game is paused; one that was aimed before leaves when it goes on
+//     Online the simulation runs on for some ticks after START, the other player can pause, and the
+//     pause can begin and end a tick before or after the pads show it, or without a pad in it
 //  15 other buttons than in NHL 27; with six skaters, or the goalie passing, one of five has none
 //  16 RB as an icon also begins the game's saucer pass; a button let go after RT does its own job then
 
@@ -33,6 +35,7 @@ namespace nhl::icon_passing {
 
 constexpr uint16_t kLB = 0x1, kRB = 0x2, kRT = 0x8, kY = 0x10, kB = 0x20, kA = 0x40, kX = 0x80;
 constexpr uint16_t kIcons = kY | kB | kA | kX | kRB;
+constexpr uint16_t kStart = 0x800;
 constexpr uint16_t kPressure = 0xE000;  // how far RT is down, three bits: "manual passing" makes the strength of it
 constexpr uint16_t kTrigger = kRT | kPressure;
 constexpr uint8_t kFlag = 0x80;
@@ -46,6 +49,7 @@ struct Input {
   bool skill_stick = false;
   bool puck = false;     // this pad's player has it
   bool paused = false;
+  bool cut = false;      // there was a pause since the last step
   bool manual = false;   // the game passes when RT is let go, else when it goes down
   uint16_t mates = 0;    // the buttons that stand for a teammate
 };
@@ -59,24 +63,19 @@ struct State {
   int ticks = 0;
   uint16_t request = 0;   // the icon the next pass goes to
   bool saucer = false;
-  bool drop = false;      // a pause cut the aiming short: the game is still to forget the strength
+  uint16_t seen = 0;      // what the game saw last
 };
 
-// One input tick of one pad. Returns the buttons the game gets to see.
-inline uint16_t Step(State& s, const Input& in) {
+inline uint16_t Advance(State& s, const Input& in) {
   const uint16_t clean = in.buttons;
-  const bool rt = clean & kRT, fresh = rt && !s.rt, puck = in.puck && !in.paused;
+  const bool rt = clean & kRT, fresh = rt && !s.rt;
   s.rt = rt;
   s.hidden &= clean;
   if (s.phase == State::kIdle) {
     s.request = 0;
     const uint16_t seen = clean & ~s.hidden;
-    if (s.drop && !in.paused) {
-      s.drop = false;
-      return seen | kLB;
-    }
-    if (!fresh || !in.on || !in.skill_stick || !puck) return seen;
-    s = {.phase = State::kAiming, .rt = true, .before = uint16_t(seen & (kIcons | kLB)), .hidden = s.hidden};
+    if (!fresh || !in.on || !in.skill_stick || !in.puck || in.paused) return seen;
+    s = {.phase = State::kAiming, .rt = true, .before = uint16_t(seen & (kIcons | kLB | kStart)), .hidden = s.hidden, .seen = s.seen};
   }
   const uint16_t ours = clean & kIcons;
   s.before &= clean;
@@ -89,7 +88,7 @@ inline uint16_t Step(State& s, const Input& in) {
     if (clean & kTrigger)
       s.phase = State::kSpent, s.pressed = s.request = 0;
     else
-      s = {.hidden = hidden, .drop = s.drop};
+      s = {.hidden = hidden};
   };
   const auto pass = [&](uint16_t icon, bool saucer) {
     s.phase = State::kPassing;
@@ -100,12 +99,12 @@ inline uint16_t Step(State& s, const Input& in) {
   };
 
   if (s.phase == State::kAiming) {
-    if (in.paused) {
-      s.drop = in.manual;
+    if (in.cut || (clean & ~s.before & kStart)) {
+      const uint16_t trigger = s.seen & kTrigger;  // RT can be up by now: not a release to the game
       leave();
-      return rest;
+      return in.manual ? uint16_t(rest | trigger | kLB) : rest;
     }
-    if (!puck || (clean & ~s.before & kLB)) {  // LB: the game sees it and forgets the strength
+    if (!in.puck || (clean & ~s.before & kLB)) {  // LB: the game sees it and forgets the strength
       leave();
       return in.manual ? uint16_t(rest | (clean & kTrigger)) : rest;
     }
@@ -125,16 +124,20 @@ inline uint16_t Step(State& s, const Input& in) {
   }
   if (s.phase == State::kPassing) {
     // A press the game cannot act on yet (a skater in the middle of a move) stays up for a moment.
-    if (puck && ++s.ticks < kPulseTicks) return uint16_t(in.manual ? rest : rest | kRT);
+    if (in.puck && ++s.ticks < kPulseTicks) return uint16_t(in.manual ? rest : rest | kRT);
     s.phase = State::kSpent;
     s.request = 0;
   }
-  if (s.drop && !in.paused) {
-    s.drop = false;
-    return rest | kLB;
-  }
   if (!(clean & kTrigger)) leave();
   return rest;
+}
+
+// One input tick of one pad. Returns the buttons the game gets to see: in a pause what it saw before.
+inline uint16_t Step(State& s, const Input& in) {
+  if (in.paused && s.phase != State::kIdle) return s.seen;
+  const uint16_t seen = Advance(s, in);
+  s.seen = seen;
+  return seen;
 }
 
 // The buttons of the skaters on the ice, by their place there (0 LD, 1 RD, 2 LW, 3 C, 4 RW, 5 the
@@ -160,6 +163,9 @@ void OnPad(uint8_t* base, uint32_t controller, uint32_t pad, uint32_t position, 
 
 // Start of an A tick: the next pad is a new one. The game can put a record on twice before a tick.
 void BeforeATick();
+
+// The game goes into a pause (sub_82E268C0, the start of an A tick, the same one on every copy).
+void PauseBegins();
 
 // The netcode's StartMatch, on every copy at the same record: nothing is left of the match before.
 void StartMatch();

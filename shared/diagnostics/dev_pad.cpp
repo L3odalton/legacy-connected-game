@@ -583,6 +583,17 @@ void TraceClosed() {
   g_trace_cv.notify_all();
 }
 
+static std::atomic<uint16_t> g_tap{0};
+static std::atomic<int64_t> g_tap_until{0};
+static int64_t NowMs() {
+  return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+void Tap(uint16_t button, uint32_t ms) {
+  g_tap.store(button);
+  g_tap_until.store(NowMs() + ms);
+}
+
 bool GetState(uint32_t user_index, rex::input::X_INPUT_STATE* out, uint32_t* result) {
   if (!Enabled(user_index)) return false;
   const Scripted& pad = g_pads[user_index];
@@ -611,6 +622,7 @@ bool GetState(uint32_t user_index, rex::input::X_INPUT_STATE* out, uint32_t* res
     const uint32_t t = nhl::dev::BenchATicks();
     if (t < pad.tick_from.load() || t >= pad.tick_to.load()) tick_button = 0;
   }
+  if (user_index == 0 && NowMs() < g_tap_until.load()) tick_button |= g_tap.load();
   out->packet_number = real.packet_number + pad.packet.load(std::memory_order_relaxed) + (tick_button ? 1 : 0);
   out->gamepad.buttons = uint16_t(real.gamepad.buttons | pad.buttons.load() | tick_button);
   if (user_index == 0) {

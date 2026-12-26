@@ -8,6 +8,8 @@ bool On();
 // Simulation thread, each input tick: where the pad's skater and the puck are.
 // NHL_ICON_PASSING_FEED=goalie|skater lays loose pucks ready for his goalie or for him.
 void Look(uint8_t* base, uint32_t position, bool has_puck, bool paused);
+// What the player sent and the game saw in this tick.
+void Seen(uint16_t sent, uint16_t seen, int phase);
 // Icons on this picture. In a pause there must be none.
 void Drawn(int icons);
 // The game began to kick the puck away for a chosen teammate.
