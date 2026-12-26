@@ -122,6 +122,12 @@ int wmain(int argc, wchar_t** argv)
         check(play(false) == want, "offline again " + what);
     }
 
+    all_here();
+    check(xbox::season_holds(dir) == "Teams, Goal songs, Salary cap", "what is in the season: " + xbox::season_holds(dir));
+    part("season", "s1b", { kSeason, { { "fe/ion/artassets/a.big", "a" }, { "season/season.txt", "year = 2026\r\nrule = hybrid_icing\r\n" } } });
+    check(xbox::season_holds(dir) == "Teams, Pictures, Hybrid icing", "and in another: " + xbox::season_holds(dir));
+    all_here();
+
     choose("");
     xbox::set_part(dir, "goal_horns", false);
     xbox::set_part(dir, "scoreboard", false);

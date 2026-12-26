@@ -338,6 +338,9 @@ All open from the start; UI-side (frontend), but values are saved with the pro.
 
 ### 6.3 Hybrid icing
 
+Ours is a rule of the season: it plays only when the season file names it (`rule = hybrid_icing`,
+[season-year.md](season-year.md)). With the game's own season, or a file without that line, EA's hybrid icing plays unchanged.
+
 `shared/gameplay/hybrid_icing.cpp` replaces the race decision in `sub_83487298`. The caller
 at 834877B0 checks the Hybrid setting, icing eligibility and goal-line crossing first.
 Other modes, shorthanded exemptions and touches stay with the game.
@@ -390,7 +393,7 @@ out\hybrid-icing\test.exe > out\hybrid-icing\checks.txt
 type out\hybrid-icing\checks.txt
 ```
 
-In matches, CPU against CPU: `tools\e2e\icing_rule_test.ps1 -GameRoot <game> -Case line|play|goalie|bench`
+In matches, CPU against CPU: `tools\e2e\icing_rule_test.ps1 -GameRoot <game> -Case line|play|goalie|bench|original`
 (probe `shared/diagnostics/icing_probe.cpp`, `NHL_ICING_LOG=1`). One at a time: two games starting together hang.
 
 The controlled forecasts exercise 91 cases. Check these failure modes when changing the rule.
