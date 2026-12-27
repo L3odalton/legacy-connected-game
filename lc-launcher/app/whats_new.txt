@@ -1,3 +1,10 @@
+1.2.1 | 27 December 2026
+- Icon passing: the strength follows the distance to the teammate, and a tapped pass always stays on the ice.
+- Icon passing: LB (L1) cancels without a deke.
+- Icon passing: a player who comes on in a line change or out of the penalty box has a button too.
+- Scorebug: new goal banner and 4 on 4, messages in a light row, and the network's logo stays in every replay.
+- Online games: changes against the stutter in GM Connected, and against players spinning wildly after a check on the goalie.
+
 1.2.0 | 27 December 2026
 - NHL Legacy 360 is now the only version. The PS3 version is no longer supported.
 - The launcher shows the keyboard keys of NHL Legacy 360.
