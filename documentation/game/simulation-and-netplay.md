@@ -503,6 +503,14 @@ on by default. On the server it is a mod (page Game): while that is off the laun
 
 - `NHL_FAST_BOOT=<speed>` (> 1.0; off by default): `fast_boot::Start()` (from `NhllegacyApp::OnPreLaunchModule` in `nhllegacy_app.h`) sets `rex::chrono::Clock::set_guest_time_scalar(speed)` until the main menu. `fast_boot::OnAssetOpen(path)` (called by `shared/filesystem/loose_tree_device.cpp` on every loose asset open) ends it when the path contains `nhlmainmenubackground.big` (scalar back to 1.0). Splash clouds and title animation play faster, hence off by default.
 
+### 7.9 `shared/runtime/physics_body_guard.cpp`, `shared/runtime/physics_body.h`
+
+- The collision engine's objects (skaters, puck, goalie, nets, rink) each hold three states of 0x100 bytes from +144: position, momentum (+16), spin (+32), turn (+48), then what `sub_834CBEE8` works out from them: speed (+64), axes (+176), turning speed (+224), speed's length (+240). +8 the state that is now, +12 next, +16 to spare; +124 kind, +1012 mass, +1036 does not move. One step is `sub_834D5F50`.
+- Why: nothing the game writes there is checked, and one value that is not a number spreads to the whole object at the next step. Then no contact finder rejects it, all its corners touch everything, the contact stack fills up (`contact_stack_guard.cpp` keeps that from crashing the game), players spin and copies part. Online match of 2026-12-27: 0.4 s after a check on the goalie, 297 contacts on both PCs; the puck's position made broken on purpose gives the same 297.
+- A broken impulse, position, turn, speed or push out of another object (`sub_834C4EF0`, which writes the positions without `sub_834CBEE8` after it) is left out. A state that is broken all the same is set to rest in the last whole pose of the object's other states. A whole state is not touched in any bit.
+- Every copy decides from the simulation's own values, so all do the same. Each case is logged (`[body]`, the first 40) with the caller and, for an impulse, the contact: the place that makes the first broken value is not known.
+- Tests: `tools/tests/test_physics_body.cpp`; `tools/e2e/physics_body_test.ps1` (`NHL_TEST_BODY`, `NHL_BODY_GUARD`).
+
 ---
 
 ## 8. Engine data tools and research helpers (not simulation behaviour)
