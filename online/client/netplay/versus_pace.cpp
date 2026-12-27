@@ -30,10 +30,26 @@
 // - In Versus and HUT the time of each send comes from versus_phase.cpp (in step with the
 //   relay's tick) instead of G1, unless NHL_VERSUS_PHASE=0.
 // Only what this copy sends changes, and the wire format does not: the relay decides what every
-// copy simulates, so patched and unpatched clients can share a match. Peer-hosted games
-// (0x5E0 clear) are untouched. Team modes are not: 0x5E4 reads clear here in Team Play too
+// copy simulates, so patched and unpatched clients can share a match. In peer-hosted games
+// (0x5E0 clear) only the window below applies. Team modes are not left out: 0x5E4 reads clear here in Team Play too
 // (rig 2026-12-21), so G1 and G2 also apply there; only versus_phase.cpp tells the comms apart.
 
+//
+// Peer hosted (0x5E0 clear), the send window (on by default, NHL_VERSUS_WINDOW=0 off):
+// InputCheck puts the next send off by half a rate while more own inputs are unconsumed than
+// (late + rate) / rate, late being the one-way latency the link measures. An input is out longer
+// than that: it waits for the next pass, the way through the server and the other copy's poll.
+// With late just under a multiple of the rate the window is one short, sends are put off again
+// and again, and that time is never made up: both games stutter at full fps. A GM Connected match
+// at 32 ms per input (game speed 30) lost 20-150 ms every 10 s, on both copies in the same
+// seconds; ranked games between the same players at 34 ms lost none (2026-12-27).
+// The hook raises the dist's minimum window to (late + rate/2 + rate) / rate. The window stays
+// the smallest that fits: it also bounds how far one copy runs ahead of the other, and running
+// ahead delays that player's own input. The rate, and so the game speed, is unchanged, and so is
+// what the copies exchange. Either copy's window holds up both, so both need this.
+// Every 30 s: [versus-window] latency, window, inputs held back and the time that cost.
+
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
@@ -54,7 +70,11 @@ constexpr uint32_t kSentIndex = 0x210;   // own sends handed to the link
 constexpr uint32_t kSendNext = 0x214;    // next own send entry
 constexpr uint32_t kRecvHead = 0x420;
 constexpr uint32_t kSendOffset = 0x428;  // send entry = this + received entry (mod 64)
-constexpr uint32_t kRate = 0x5A4;        // ms per input (34)
+constexpr uint32_t kLate = 0x444;        // one-way latency, ms (the link's stats, +12)
+constexpr uint32_t kRate = 0x5A4;        // ms per input (34; 32 at game speed 30 and up)
+constexpr uint32_t kWindow = 0x5A8;      // own inputs that may be unconsumed, peer hosted
+constexpr uint32_t kMinWindow = 0x5AC;   // its lower bound (stock 1)
+constexpr int32_t kMaxWindow = 10;       // its stock upper bound (dist+0x5B0)
 constexpr uint32_t kInpNext = 0x5B8;     // uInpNext: when the next input is due
 constexpr uint32_t kServerMode = 0x5E0;  // set by the first CombinedInputs packet
 constexpr uint32_t kMulti = 0x5E4;       // the team modes' multi comm
@@ -65,6 +85,14 @@ constexpr uint32_t kNowFn = 0x83D93AEC;
 bool PaceWanted() {
   static const bool on = [] {
     const char* v = std::getenv("NHL_VERSUS_PACE");
+    return !(v && v[0] == '0');
+  }();
+  return on;
+}
+
+bool WindowWanted() {
+  static const bool on = [] {
+    const char* v = std::getenv("NHL_VERSUS_WINDOW");
     return !(v && v[0] == '0');
   }();
   return on;
@@ -99,11 +127,59 @@ struct Counters {
 };
 Counters g;  // InputCheck runs on the sim thread only
 
+// Peer hosted: what the send window did since `since` (guest ms).
+struct WindowStats {
+  uint32_t dist = 0, since = 0, last = 0;
+  uint32_t held = 0, held_ms = 0;
+  int32_t late_min = 0, late_max = 0, window_min = 0, window_max = 0;
+};
+WindowStats w;
+
+void RaiseWindow(uint8_t* base, uint32_t dist) {
+  const int32_t rate = int32_t(REX_LOAD_U32(dist + kRate));
+  if (rate <= 0) return;
+  const int32_t late = std::clamp(int32_t(REX_LOAD_U32(dist + kLate)), 0, 1000);
+  REX_STORE_U32(dist + kMinWindow, uint32_t(std::min((late + rate / 2 + rate) / rate, kMaxWindow)));
+}
+
+// After InputCheck; due_before is uInpNext as it was before the call. Peer hosted, InputCheck
+// moves it only to hold a send back (or from 0, at the start).
+void CountWindow(uint8_t* base, uint32_t dist, uint32_t due_before, uint32_t now) {
+  const int32_t late = int32_t(REX_LOAD_U32(dist + kLate)), window = int32_t(REX_LOAD_U32(dist + kWindow));
+  if (w.dist != dist || now - w.last > 5000) {  // another match, or a break
+    w = WindowStats{dist, now};
+    w.late_min = w.late_max = late;
+    w.window_min = w.window_max = window;
+  }
+  w.last = now;
+  w.late_min = std::min(w.late_min, late);
+  w.late_max = std::max(w.late_max, late);
+  w.window_min = std::min(w.window_min, window);
+  w.window_max = std::max(w.window_max, window);
+  const int32_t moved = int32_t(REX_LOAD_U32(dist + kInpNext) - due_before);
+  if (due_before && moved > 0) {
+    ++w.held;
+    w.held_ms += uint32_t(moved);
+  }
+  if (now - w.since < 30000) return;
+  REXLOG_INFO("[versus-window] {} s: latency {}-{} ms, {} ms per input, window {}-{}, held back {} times, {} ms lost{}",
+              (now - w.since) / 1000, w.late_min, w.late_max, REX_LOAD_U32(dist + kRate), w.window_min,
+              w.window_max, w.held, w.held_ms, WindowWanted() ? "" : " (stock window)");
+  w.dist = 0;
+}
+
 }  // namespace
 
 // sub_82583C78(dist, &send_delay, &recv_count): NetGameDistInputCheck.
 extern "C" REX_FUNC(sub_82583C78) {
   const uint32_t dist = ctx.r3.u32, send_delay = ctx.r4.u32;
+  if (!REX_LOAD_U32(dist + kServerMode)) {
+    if (WindowWanted()) RaiseWindow(base, dist);
+    const uint32_t due_before = REX_LOAD_U32(dist + kInpNext);
+    __imp__sub_82583C78(ctx, base);
+    CountWindow(base, dist, due_before, GuestNow(ctx, base));
+    return;
+  }
   __imp__sub_82583C78(ctx, base);
   if (!send_delay || !PaceWanted() || !REX_LOAD_U32(dist + kServerMode) || REX_LOAD_U32(dist + kMulti))
     return;
