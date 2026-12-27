@@ -521,7 +521,8 @@ Full feature description (parts table, engine counters, dev flags): [../../docum
 
 Two friends on one side of an Online Versus game against the CPU. Outside Team Play `sub_832F0240` answers `CoopVersus()`
 (`match_rules.cpp`: OSDK_gameMode 1, not a relay game, not a league's own game (`LeagueMatch()`, below), `InFriendGame()` = an invite sent or accepted for this game, and not
-`NHL_COOP_VERSUS=0`); else the game's own value (its only other reader is the boot flow, outside any game). Logs
+`NHL_COOP_VERSUS=0`), in any other online game false, and only outside one the game's own value (read by the boot flow). That value is a
+profile setting: passed on in a league game, it allowed the change of sides for everybody who had it on (1.2.2). Logs
 `[coop-versus] Play a Friend: both friends may take one side` once. The menu side is generated at launch by
 `online/client/lobby/coop_versus_assets.inc` (`PrepareCoopVersusAssets`, both files or neither; `[coop-versus] Play a Friend co-op ready` when made):
 - `fe/ion/game/custom/customlibrary.big` (`WithCoopVersusRoom`): `NHLVersusSession.GetMaxUsersPerGroup` 2 and `GetMinUsersPerGroup` 0

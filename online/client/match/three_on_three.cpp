@@ -81,6 +81,21 @@ extern "C" REX_FUNC(sub_832F0240) {
       sub_82464AA0(ctx, base);  // the bool as the scripts' value
       return;
     }
+    // The game's own value is a profile setting and may be true. It must not reach the scripts in an
+    // online game: they would read it as "co-op allowed" (1.2.2: sides could be changed in a league game).
+    if (const int mode = nhl::online::OnlineGameMode(); mode >= 0) {
+      static std::atomic<int> logged{-1};
+      if (logged.exchange(mode) != mode) {
+        const uint32_t setup = REX_LOAD_U32(0x83C1C728);
+        ctx.r3.u64 = setup;
+        REX_CALL_INDIRECT_FUNC(REX_LOAD_U32(REX_LOAD_U32(setup) + 104));
+        REXLOG_INFO("[coop-versus] no change of sides in this game (mode {}, league game {}; the game's own setting {})",
+                    mode, nhl::online::LeagueMatch(), ctx.r3.u32 & 0xFF);
+      }
+      ctx.r3.u64 = 0;
+      sub_82464AA0(ctx, base);
+      return;
+    }
     __imp__sub_832F0240(ctx, base);
     return;
   }
