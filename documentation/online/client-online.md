@@ -313,7 +313,7 @@ shared with Windows. See [Mac testing](../macos.md#friends-and-invitations).
     It shows only where `MenusShown()`: the first menu has been reached, no match is loading or on (`menu_kbm::MatchLoading()`,
     `InGameplay()`), no league is loading (`menu_kbm::LeagueLoading()`, `mudhubloadingscreen.big`), an online game that was
     played has been left, no menu, picker or text field is open. One after another; one put off waits in the menu.
-  - Menu: F1, Guide, or View held and Menu pressed (`shared/input/view_menu.h`: the game never sees half of the pair). In an online match the pad
+  - Menu: F1, Guide (the PS button; not the touchpad, whose click is Back, as in LB + Back to pull the goalie), or View held and Menu pressed (`shared/input/view_menu.h`: the game never sees half of the pair). In an online match the pad
     has to hold them 0.5 s. A match against the CPU pauses: the game is told of the menu as the Xbox told it of the Guide
     (`NotifySystemUi`, XN_SYS_UI), opens its pause menu and stays there. Tabs: Friends (invites, who is online) and the settings
     ([renderer.md](../renderer.md) 5.3, "Without a RinkSide account"). Accept is offered only where leaving is safe (`AcceptAllowed()`: not on a loading screen).

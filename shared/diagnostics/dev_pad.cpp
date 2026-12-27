@@ -7,7 +7,7 @@
 // (NHL_DEV_PAD_REAL=1 merges the real controller back in; with NHL_INPUT_FOCUS=1
 // only into the copy whose window is in front). One command per line:
 //   A | B | X | Y | START | BACK | GUIDE | UP | DOWN | LEFT | RIGHT | LB | RB | LS | RS [ms]
-//                       tap a button (held 120 ms by default)
+//                       tap a button (held 120 ms by default); LB+BACK: both at once
 //   LT | RT [ms]        pull a trigger fully
 //   LX | LY | RX | RY <v> [ms]
 //                       hold a stick axis at v (-32768..32767), 500 ms default
@@ -340,6 +340,8 @@ void Trace(const std::string& name, uint32_t frames) {
 }
 
 uint16_t ButtonBit(const std::string& c) {
+  if (const size_t plus = c.find('+'); plus != std::string::npos)  // LB+BACK: both at once
+    return uint16_t(ButtonBit(c.substr(0, plus)) | ButtonBit(c.substr(plus + 1)));
   using namespace rex::input;
   if (c == "A") return X_INPUT_GAMEPAD_A;
   if (c == "B") return X_INPUT_GAMEPAD_B;

@@ -4,7 +4,8 @@ InputSystem::GetPadUse says for each slot what the physical pad is (Xbox, PlaySt
 and when the player last pressed something or clearly moved a stick or trigger on it, for a
 title that draws button prompts. The SDL driver takes the kind from SDL, which knows the
 PlayStation pads of other makers and what is behind Steam Input; XInput pads count as Xbox.
-What the guest reads does not change.
+What the guest reads does not change, but for one button: the click of a PlayStation pad's
+touchpad is Back, not Guide.
 
 Files: input/pad_use.h (new: PadKind, PadUse, PadUseTracker), input_driver.h, input_system,
 the SDL and XInput drivers. The port draws its icons by it (shared/input/ps_buttons.cpp).
@@ -18,9 +19,9 @@ Patch: rexglue-lc-14-pad-use.patch
  include/rex/input/sdl/sdl_input_driver.h       |  2 ++
  include/rex/input/xinput/xinput_input_driver.h |  3 +++
  src/input/input_system.cpp                     |  9 +++++++
- src/input/sdl/sdl_input_driver.cpp             | 33 ++++++++++++++++++++++-
+ src/input/sdl/sdl_input_driver.cpp             | 37 +++++++++++++++++++++++---
  src/input/xinput/xinput_input_driver.cpp       | 21 +++++++++++++++
- 8 files changed, 152 insertions(+), 1 deletion(-)
+ 8 files changed, 154 insertions(+), 3 deletions(-)
 
 diff --git a/include/rex/input/input_driver.h b/include/rex/input/input_driver.h
 index b579ef4cf8f7..56c468ea6b53 100644
@@ -204,7 +205,7 @@ index e132acb01b90..09ff92f417f4 100644
    auto input = std::make_unique<InputSystem>(nullptr);
  
 diff --git a/src/input/sdl/sdl_input_driver.cpp b/src/input/sdl/sdl_input_driver.cpp
-index a6c82684795c..6424765ba7c8 100644
+index a6c82684795c..1ae8a1fb6253 100644
 --- a/src/input/sdl/sdl_input_driver.cpp
 +++ b/src/input/sdl/sdl_input_driver.cpp
 @@ -201,6 +201,16 @@ X_RESULT SDLInputDriver::GetState(uint32_t user_index, X_INPUT_STATE* out_state)
@@ -265,6 +266,17 @@ index a6c82684795c..6424765ba7c8 100644
  }
  
  void SDLInputDriver::OnControllerDeviceButtonChangedLocked(const SDL_Event& event) {
+@@ -609,8 +639,8 @@ void SDLInputDriver::OnControllerDeviceButtonChangedLocked(const SDL_Event& even
+           X_INPUT_GAMEPAD_B,
+           X_INPUT_GAMEPAD_X,
+           X_INPUT_GAMEPAD_A,
+-          // PS touchpad button
+-          X_INPUT_GAMEPAD_GUIDE,
++          // PS touchpad button: where the PlayStation versions of a title have Back
++          X_INPUT_GAMEPAD_BACK,
+       };
+   static_assert(SDL_GAMEPAD_BUTTON_SOUTH == 0);
+   static_assert(SDL_GAMEPAD_BUTTON_DPAD_RIGHT == 14);
 @@ -637,7 +667,8 @@ void SDLInputDriver::OnControllerDeviceButtonChangedLocked(const SDL_Event& even
      xbuttons &= ~xbutton;
    }
