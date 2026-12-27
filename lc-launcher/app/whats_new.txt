@@ -1,3 +1,6 @@
+1.2.3 | 28 December 2026
+- Fixed: in GM Connected matches a GM could still move to the other team's side while waiting for the opponent.
+
 1.2.2 | 28 December 2026
 - Fixed: in GM Connected matches the two GMs could end up with each other's team.
 - PlayStation controllers: clicking the touchpad is now the Back button, so L1 + touchpad pulls the goalie. The game's F1 menu opens with the PS button.
