@@ -12,3 +12,4 @@
 # Our SDK patches carry files with mixed line endings: byte for byte, or the SDK tree changes
 # with the checkout and is rebuilt.
 tools/sdk/rexglue-lc-*.patch -text
+tools/sdk/fidelityfx-linux.patch -text

@@ -32,7 +32,15 @@ if defined PGO_HASH (
   set "PGO_FILE=%BLD:\=/%/rexruntime-%PGO_HASH%.profdata"
 )
 if defined PGO_FILE (echo [sdk] PGO profile %PGO_HASH%) else (echo [sdk] no PGO profile)
+:: FidelityFX: the SDK's cmake would load rexglue/FidelityFX-SDK, which is gone from GitHub (28 Dec 2026). It was AMD's
+:: v1.1.4 with one commit on top, kept as tools\sdk\fidelityfx-linux.patch: the same files are made from AMD's repository.
+set "FFX_SRC=%REXGLUE_SDK_SRC%\out\fidelityfx-src"
+if not exist "%FFX_SRC%\ffx-api\CMakeLists.txt" (
+  git -c core.autocrlf=false clone --depth 1 --branch v1.1.4 https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK.git "%FFX_SRC%" || exit /b 1
+  git -C "%FFX_SRC%" -c core.autocrlf=false apply --whitespace=nowarn "%~dp0..\sdk\fidelityfx-linux.patch" || exit /b 1
+)
 cmake -S "%REXGLUE_SDK_SRC%" -B "%BLD%" ^
+  "-DFETCHCONTENT_SOURCE_DIR_FIDELITYFX=%FFX_SRC:\=/%" ^
   "-DREXGLUE_PROFILE_USE=%PGO_FILE%" ^
   -G "Ninja Multi-Config" ^
   -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ ^

@@ -48,6 +48,7 @@ From `documentation/bootstrap.md` (verified there against the public SDK on 2026
 | Piece | Notes |
 |---|---|
 | ReXGlue SDK source | <https://github.com/rexglue/rexglue-sdk> (BSD-3), fetched by `setup_sdk.ps1` into `third_party/rexglue-sdk` |
+| FidelityFX | AMD's [FidelityFX-SDK](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK) v1.1.4 with `tools/sdk/fidelityfx-linux.patch` on it, made by `_ffx_sdk_configure.bat` in `third_party/rexglue-sdk/out/fidelityfx-src` |
 | Vanilla `default.xex` | You provide it. Any folder holding the vanilla xex works (an extracted dump or a builder install's `game/`). The builder hash-validates it. |
 | Visual Studio 2022 Build Tools | "Desktop development with C++". `_env.bat` finds `vcvars64.bat` under BuildTools, Community, Professional, Enterprise (both Program Files roots), or `VCVARS64`. |
 | LLVM/Clang 20+ | Standalone preferred (`C:\Program Files\LLVM`); `_env.bat` puts it ahead of the VS-bundled clang on PATH. |
