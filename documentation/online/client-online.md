@@ -520,7 +520,7 @@ Full feature description (parts table, engine counters, dev flags): [../../docum
 ## 5.1 Co-op Play a Friend (the same native, outside Team Play)
 
 Two friends on one side of an Online Versus game against the CPU. Outside Team Play `sub_832F0240` answers `CoopVersus()`
-(`match_rules.cpp`: OSDK_gameMode 1, not a relay game, `InFriendGame()` = an invite sent or accepted for this game, and not
+(`match_rules.cpp`: OSDK_gameMode 1, not a relay game, not a league's own game (`LeagueMatch()`, below), `InFriendGame()` = an invite sent or accepted for this game, and not
 `NHL_COOP_VERSUS=0`); else the game's own value (its only other reader is the boot flow, outside any game). Logs
 `[coop-versus] Play a Friend: both friends may take one side` once. The menu side is generated at launch by
 `online/client/lobby/coop_versus_assets.inc` (`PrepareCoopVersusAssets`, both files or neither; `[coop-versus] Play a Friend co-op ready` when made):
@@ -541,6 +541,11 @@ Two friends on one side of an Online Versus game against the CPU. Outside Team P
   items at each state change) gets a wrapper that adds `LAS_LR` "Change Sides" in the team-select state, co-op, not ranked.
 - The match needs nothing more: the native lineup puts both humans in one team (`[lineup] first faceoff team 0: C=Player1 ... RW=Player2`,
   team 1 `no humans`, alike on both copies) and the 2-player comm plays it. Casual Versus results only go to match history.
+- **Not in a GM Connected league game** (attribute `MudGameId`): there `NHLMudVersusSession.SetTeamSides` asks for the side of the
+  player's own team (`ION_NHLMud.GetTeamSide`), one player a side. `NHLVersusArbitrator.ArbitrateGroupForUserChangeRequest` puts a
+  user whose side is full on the other one if that is empty, without a word. So with "Change Sides" a host who moved the stick while
+  he waited alone took his opponent's side, and the opponent, joining, got the host's: both played the other's team (1.2.1, 27 Dec 2026).
+  Once both are in, neither can change back: both sides are full.
 - Known gap: team select shows one name per side (the second friend's name is not drawn): the name display is the 1:8 rewrite
   `UserDisplayV8` (`shared/frontend/branding_assets.cpp`), which uses 75 of the 81 literal records its function had; a second name needs ~14.
 - RE notes (1:8 team select read with `tools/re/apt_disasm.py`): `_NonLeagueLocalEventHandlerNormalPlayer` handles UP/DOWN (team),

@@ -53,6 +53,7 @@ std::atomic<int> g_session_club_rules{-1};
 std::atomic<bool> g_format_patch{false}, g_format_host{false};
 std::atomic<int> g_format_players{0}, g_format_request{0};
 std::atomic<int> g_online_game_mode{-1};
+std::atomic<bool> g_league_match{false};  // a GM Connected league's own game
 
 std::string GuestString(uint8_t *base, uint32_t va, uint32_t max) {
   std::string s;
@@ -101,12 +102,13 @@ namespace nhl::online {
 
 void UpdateMatchRules(PPCContext &ctx, uint8_t *base, uint32_t game) {
   (void)ctx;
-  std::string mode, club_rules, ejections, skaters;
+  std::string mode, club_rules, ejections, skaters, league_game;
   if (game) {
     mode = Attribute(base, game, "OSDK_gameMode");
     club_rules = Attribute(base, game, "ClubRules");
     ejections = Attribute(base, game, "Ejections");
     skaters = Attribute(base, game, "Skaters");
+    league_game = Attribute(base, game, "MudGameId");
   }
   const int32_t m = Number(mode);
   // As the server tells them apart (online/blazeserver/ResultForwarder.cs IsEashl).
@@ -120,6 +122,10 @@ void UpdateMatchRules(PPCContext &ctx, uint8_t *base, uint32_t game) {
                 eashl ? "majors without game misconducts" : "standard rules");
     logged = now;
   }
+  // The game's number in its league; a game that is in none has no such attribute, 0 or -1.
+  const bool league = Number(league_game) > 0;
+  if (g_league_match.exchange(league) != league && league)
+    REXLOG_INFO("[match-rules] game {} of a GM Connected league: the league gives the sides", league_game);
   g_eashl.store(eashl, std::memory_order_relaxed);
   g_online_game_mode.store(m, std::memory_order_relaxed);
   g_relay_game.store(m == kModeClub || m == kModeTeamPlay, std::memory_order_relaxed);
@@ -178,15 +184,18 @@ bool EashlFights() { return g_eashl_fights.load(std::memory_order_relaxed); }
 bool TeamPlayGame() { return g_relay_game.load(std::memory_order_relaxed); }
 bool OnlineTeamPlay() { return g_online_game_mode.load(std::memory_order_relaxed) == kModeTeamPlay; }
 bool LobbySession() { return g_session_club_rules.load(std::memory_order_relaxed) >= 0; }
+bool LeagueMatch() { return g_league_match.load(std::memory_order_relaxed); }
 int OnlineGameMode() { return g_online_game_mode.load(std::memory_order_relaxed); }
 int LobbySessionClubRules() { return g_session_club_rules.load(std::memory_order_relaxed); }
 
 // Co-op Play a Friend (online/client/lobby/coop_versus_assets.inc): an Online Versus game (OSDK_gameMode 1; not HUT,
 // Team Play or EASHL) this console reached through a friend invite, sent or accepted (InFriendGame:
 // ranked and lobby-room games against strangers are not). NHL_COOP_VERSUS=0 turns it off.
+// Never in a league's own game: there each GM belongs on his team's side. A host who could change sides
+// while he waited took his opponent's, and the arbitrator then gave the opponent the one left over.
 bool CoopVersus() {
   static const bool off = [] { const char *v = std::getenv("NHL_COOP_VERSUS"); return v && *v == '0'; }();
-  return !off && OnlineGameMode() == 1 && !TeamPlayGame() && InFriendGame();
+  return !off && OnlineGameMode() == 1 && !TeamPlayGame() && !LeagueMatch() && InFriendGame();
 }
 
 }  // namespace nhl::online
