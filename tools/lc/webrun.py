@@ -1,11 +1,10 @@
 """What the game does with entries the web pages would make: a scripted run on this PC, no match, no second PC.
 
 A copy of a dev league gets trades, contract offers and changed lines put into it, the game advances one period
-by menudrive.py, and the league before and after is compared (docs/web_write_plan.md, section 5).
+by xboxdrive.py, and the league before and after is compared (docs/web_write_plan.md, section 5).
 
     python webrun.py setup               build the server, copy the league, put the entries in, start the server
-    python webrun.py play [n]            start the game, go to the hub, change records under the running game,
-                                         advance n periods (default 1)
+    python webrun.py play [n]            start the game, go to the hub, advance n periods (default 1)
     python webrun.py report              what became of every entry
     python webrun.py season              advance on until the season has changed, then one period more
     python webrun.py archive             what the archive holds after that
@@ -16,12 +15,10 @@ Its own server (127.0.0.1:18090), schema (webrun), device key and loopback addre
 copied from is only read; other servers, helpers and games on this PC stay as they are.
 
 WEBRUN_REPO: checkout the server is built from (default repos/server)
-WEBRUN_LEAGUE: id of the league to copy (default 9)
-WEBRUN_GAME: xbox (default); ps3 needs the tools of the PS3 port beside this file; the league to copy must be one of that game
+WEBRUN_LEAGUE: id of the league to copy (default 11)
 WEBRUN_XBOX_EXE, WEBRUN_XBOX_DATA: the Xbox 360 build and its game folder (xboxdrive.py)
-WEBRUN_SEASON: a season file (zip) to upload to the server as the operator does; without it the server uses
-data\templates. A league keeps the roster it was made with.
-WEBRUN_ONLY: only these entries, separated by commas: trades, offers, lines, live (default all). When an advance
+The server takes its rosters and the season from data/server; a league keeps the roster it was made with.
+WEBRUN_ONLY: only these entries, separated by commas: trades, offers, lines (default all). When an advance
 fails or hangs, run them one by one to find the entry.
 """
 import json
@@ -38,19 +35,16 @@ REPO = os.environ.get('WEBRUN_REPO') or os.path.join(ROOT, 'repos', 'server')
 WORK = os.path.join(os.environ['TEMP'], 'webrun')
 SCHEMA = 'webrun'
 NAME = 'webrun'
-SOURCE = int(os.environ.get('WEBRUN_LEAGUE') or 9)
-ONLY = set((os.environ.get('WEBRUN_ONLY') or 'trades,offers,lines,live').split(','))
-GAME = os.environ.get('WEBRUN_GAME') or 'xbox'
+SOURCE = int(os.environ.get('WEBRUN_LEAGUE') or 11)
+ONLY = set((os.environ.get('WEBRUN_ONLY') or 'trades,offers,lines').split(','))
 XBOX_EXE = os.environ.get('WEBRUN_XBOX_EXE') or os.path.join(ROOT, r'repos\game\out\build\win-amd64-vk-opt\nhllegacy.exe')
 XBOX_DATA = os.environ.get('WEBRUN_XBOX_DATA') or os.path.join(ROOT, 'data', 'game-360')
-SEASON = os.environ.get('WEBRUN_SEASON') or ''
 CONTAINER = 'legacyconnected-dev-postgres-1'
 DATABASE = 'postgres://legacyconnected:legacyconnected@127.0.0.1:5432/legacyconnected?search_path=' + SCHEMA
 PORT, RELAY, BIND = 18090, 17690, '127.0.0.6'
 SERVER_EXE, HELPER_EXE = os.path.join(WORK, 'webrun_server.exe'), os.path.join(WORK, 'webrun_helper.exe')
 LOG = os.path.join(WORK, 'server.log')
 PLAN, STATE = os.path.join(WORK, 'plan.json'), os.path.join(WORK, 'pids.json')
-GAME_DIR = os.path.join(ROOT, 'archive', 'ps3', 'game', 'dev')
 
 os.environ.setdefault('GAMEDRIVE_WORK', WORK)
 sys.path.insert(0, HERE)
@@ -131,6 +125,8 @@ def keep(name, pid):
 
 
 def image(pid):
+    if not pid:         # 0 is a process as well, Windows' own
+        return ''
     out = subprocess.run(['tasklist', '/FI', 'PID eq %d' % pid, '/FO', 'CSV', '/NH'], capture_output=True, text=True).stdout
     return out.split('","')[0].strip('"\r\n ') if out.startswith('"') else ''
 
@@ -159,8 +155,7 @@ def server_start():
     launch('server', [SERVER_EXE, '-listen', '127.0.0.1', '-tunnel-port', str(PORT), '-relay-port', str(RELAY),
                       '-data', os.path.join(WORK, 'data'), '-log', LOG, '-log-level', 'debug',
                       '-public-url', 'http://localhost:%d' % PORT, '-database', DATABASE,
-                      '-game-db', os.path.join(ROOT, 'game', 'disc_copy', 'PS3_GAME', 'USRDIR', 'cacheboot.big'),
-                      *([] if SEASON else ['-templates', os.path.join(ROOT, 'data', 'templates')])], WORK)
+                      '-game-db', os.path.join(ROOT, 'data', 'game-360', 'cacheboot.big')], WORK)
     for _ in range(60):
         time.sleep(0.5)
         try:
@@ -171,37 +166,6 @@ def server_start():
         except OSError:
             pass
     raise SystemExit('server did not start, see %s' % LOG)
-
-
-def operator():
-    """an operator's account with a session; the server knows it after its next start"""
-    import hashlib
-    import secrets
-    session = secrets.token_urlsafe(32)
-    sql("WITH a AS (INSERT INTO {0}.accounts (name, role, approved) VALUES ('Weboperator', 'operator', now()) RETURNING id) "
-        "INSERT INTO {0}.web_sessions (hash, account_id, expires) SELECT decode('{1}','hex'), id, now()+interval '1 hour' FROM a"
-        .format(SCHEMA, hashlib.sha256(session.encode()).hexdigest()))
-    return session
-
-
-def upload_season(session):
-    """uploads the season file through the operator's page"""
-    import secrets
-    import urllib.parse
-    import urllib.request
-
-    def post(path, data, kind):
-        urllib.request.urlopen(urllib.request.Request('http://127.0.0.1:%d%s' % (PORT, path), data=data, headers={
-            'Host': 'localhost:%d' % PORT, 'Origin': 'http://localhost:%d' % PORT, 'Cookie': 'lc_session=' + session,
-            'Content-Type': kind})).read()
-
-    name, at = secrets.token_hex(8), 0
-    with open(SEASON, 'rb') as f:
-        while piece := f.read(16 << 20):
-            post('/admin/rosters/piece?upload=%s&at=%d' % (name, at), piece, 'application/octet-stream')
-            at += len(piece)
-    post('/admin/rosters/add', urllib.parse.urlencode({'upload': name, 'roster': 1, 'graphics': 1}).encode(),
-         'application/x-www-form-urlencoded')
 
 
 def server_stop():
@@ -383,20 +347,6 @@ def put_lines(l, plan):
                           'spots': {'l2c': {'old': was, 'new': 0}}, 'ice': [ice(l, was)]})
 
 
-def put_live(l, plan):
-    """changes under a running game: does its advance load the records anew?"""
-    traded = {t[k] for t in plan['trades'] for k in ('give', 'get')}
-    r = l.roster(ME)
-    pairs = [(r[x], r[y]) for x, y in (('l1lw', 'l4lw'), ('l1rw', 'l4rw'), ('l2lw', 'l3lw'), ('l2rw', 'l3rw'))]
-    a, b = next(((a, b) for a, b in pairs if a and b and a not in traded and b not in traded), pairs[0])
-    changed = swap_players(r, a, b)
-    team = l.parts['team', str(ME)]
-    old, team['spotlight'] = team['spotlight'], team['spotlight'] % 30 + 1
-    mark = {'spotlight': {'old': old, 'new': team['spotlight']}}
-    l.head['serverWebEdits'] = {'roster/%d' % ME: {'members': changed}, 'team/%d' % ME: {'members': mark}}
-    plan['live'] = {'team': ME, 'players': [a, b], 'spots': changed, 'ice': [ice(l, a), ice(l, b)], 'mark': mark}
-
-
 # ---- commands
 
 def setup():
@@ -404,17 +354,15 @@ def setup():
         raise SystemExit('a run is set up already: webrun.py clean')
     if sql("SELECT 1 FROM information_schema.schemata WHERE schema_name='%s'" % SCHEMA):
         raise SystemExit('schema %s exists: webrun.py clean' % SCHEMA)
-    os.makedirs(os.path.join(WORK, 'data'), exist_ok=True)
+    theirs, ours = os.path.join(ROOT, 'data', 'server'), os.path.join(WORK, 'data')
+    shutil.copytree(os.path.join(theirs, 'templates'), os.path.join(ours, 'templates'))
+    os.makedirs(os.path.join(ours, 'xbox'))
+    shutil.copy2(os.path.join(theirs, 'xbox', 'season.zip'), os.path.join(ours, 'xbox'))
     os.makedirs(os.path.join(WORK, 'appdata'), exist_ok=True)
     for exe, cmd in ((SERVER_EXE, 'legacy-connected'), (HELPER_EXE, 'lcconnect')):
         subprocess.run(['go', 'build', '-o', exe, './cmd/' + cmd], cwd=REPO, check=True)
     sql('CREATE SCHEMA ' + SCHEMA)
     server_start()          # makes the tables
-    if SEASON:
-        server_stop()
-        session = operator()
-        server_start()
-        upload_season(session)
     ids = [int(x) for x in sql(''.join("INSERT INTO %s.accounts (name, approved) VALUES ('%s', now()) RETURNING id;" % (SCHEMA, n)
                                        for n in ('Webrun', 'Webrun2', 'Webrun3', 'Webrun4', 'Webrun5'))).split('\n')]
     server_stop()
@@ -432,7 +380,7 @@ def setup():
             l.head['members'].append({'id': n, 'userId': user, 'teamId': team, 'role': role, 'started': [0, 0], 'ended': [0, 0]})
             gm['commish' if role == 'commish' else team if role == 'gm' else (team, role)] = n
             n += 1
-    plan = {'trades': [], 'offers': [], 'lines': [], 'live': None, 'day': l.state(0), 'year': l.state(13)}
+    plan = {'trades': [], 'offers': [], 'lines': [], 'day': l.state(0), 'year': l.state(13)}
     if 'trades' in ONLY:
         put_trades(l, plan, gm)
     if 'offers' in ONLY:
@@ -485,29 +433,11 @@ def show_plan(plan):
 
 def helper_start():
     launch('helper', [HELPER_EXE, '-server', '127.0.0.1:%d' % PORT, '-bind', BIND, '-profile', 't32-2026',
-                      '-game', os.path.dirname(XBOX_EXE) if GAME == 'xbox' else GAME_DIR],
+                      '-game', os.path.dirname(XBOX_EXE)],
            WORK, helper_env())
     time.sleep(3)
     if not image(pids()['helper']):
         raise SystemExit('helper ended, see helper.txt in %s' % WORK)
-
-
-def game_start():
-    import menudrive
-    if image(pids().get('game') or 0).lower() == 'nhllegacy.exe':
-        raise SystemExit('the game of this run is running already')
-    open(menudrive.PAD_FILE, 'w').close()
-    stale = ('RSX_VBLANK_HZ', 'GCM_FLIP_EVERY', 'NHL_STEP_PACE', 'NHL_SHADOW_SCALE', 'NHL_FX_SCALE', 'PS3_DEBUG')
-    env = {k: v for k, v in os.environ.items() if k not in stale}
-    env.update(NHL_FULLSCREEN='0', PAD_FILE=menudrive.PAD_FILE, PS3_NET_REDIRECT=BIND, PSNR_SERVER=BIND)
-    stamp = time.strftime('webrun_%Y%m%d_%H%M%S')
-    logs = os.path.join(GAME_DIR, 'logs')
-    p = subprocess.Popen([os.path.join(GAME_DIR, 'NHLLegacy.exe')], cwd=GAME_DIR, env=env,
-                         stdout=open(os.path.join(logs, stamp + '.out.log'), 'wb'),
-                         stderr=open(os.path.join(logs, stamp + '.err.log'), 'wb'), creationflags=0x00000008)
-    keep('game', p.pid)
-    os.environ['NHL_PID'] = str(p.pid)
-    print('game pid %d, log logs/%s.err.log' % (p.pid, stamp))
 
 
 def xbox():
@@ -517,16 +447,6 @@ def xbox():
 
 def advancing():
     return bool(League.of_head().get('serverTickBy'))
-
-
-def drive():
-    """menudrive for the game this script started"""
-    pid = pids().get('game')
-    if not pid or image(pid).lower() != 'nhllegacy.exe':
-        raise SystemExit('the game is not running: webrun.py play')
-    os.environ['NHL_PID'] = str(pid)
-    import menudrive
-    return menudrive
 
 
 XGAME = None
@@ -544,48 +464,20 @@ def running_xbox():
 
 
 def advance(times):
-    if GAME == 'xbox':
-        g = running_xbox()
-        for _ in range(times):
-            t, day = time.time(), League.of_head().get('tick')
-            g.advance(advancing)
-            print('%s advanced from %s, %d s' % (time.strftime('%H:%M:%S'), day, time.time() - t), flush=True)
-        return
-    md = drive()
+    g = running_xbox()
     for _ in range(times):
-        t = time.time()
-        period, games = md.advance()
-        print('%s advanced to %s, %d games, %d s' % (time.strftime('%H:%M:%S'), period, games, time.time() - t), flush=True)
-
-
-def live(plan):
-    server_stop()
-    l = League()
-    put_live(l, plan)
-    l.put(('roster', str(ME)), ('team', str(ME)))
-    save_plan(plan)
-    server_start()
-    time.sleep(10)
+        t, day = time.time(), League.of_head().get('tick')
+        g.advance(advancing)
+        print('%s advanced from %s, %d s' % (time.strftime('%H:%M:%S'), day, time.time() - t), flush=True)
 
 
 def play(n):
-    plan = load_plan()
     if not image(pids().get('helper') or 0):
         helper_start()
-    if GAME == 'xbox':
-        global XGAME
-        XGAME = xbox()
-        keep('xbox', XGAME.start())
-        XGAME.boot()
-    else:
-        import menudrive
-        menudrive.start_game = game_start
-        menudrive.boot(NAME)
-    if 'live' in ONLY and not plan['live']:
-        # The hub has loaded the league: from here on its copy is older than the server's. The helper finds the
-        # server again by itself.
-        live(plan)
-        print('live   own lines: %s swapped, mark %s' % (plan['live']['players'], plan['live']['mark']))
+    global XGAME
+    XGAME = xbox()
+    keep('xbox', XGAME.start())
+    XGAME.boot()
     advance(n)
     time.sleep(5)       # the server writes the league a moment later
     report()
@@ -622,7 +514,7 @@ def report():
         print('offer  %-26s %s; row %s' % (
             o['what'], 'SIGNED team %d, %s, %d years' % (b['teamID'], money(b['contCurrVal'] * UNIT), b['contCurrLen']) if signed else 'not signed',
             'status %d, reason %d, notification %d' % (row['rejectacceptstatus'], row['factorreasonindex'], row['teamnotification']) if row else 'gone'))
-    for x in plan['lines'] + ([dict(plan['live'], what='own lines swapped under the running game')] if plan['live'] else []):
+    for x in plan['lines']:
         r = l.roster(x['team'])
         now = {k: r.get(k) for k in x['spots']}
         print('lines  %s, %s: %d of %d places as set, %d as before' % (
@@ -633,9 +525,6 @@ def report():
             games = g - was[1]
             print('       player %d: %d games, %.1f min a game (before %.1f)' % (
                 i, games, (s - was[0]) / 60 / games if games > 0 else 0, was[0] / 60 / was[1] if was[1] else 0))
-    if plan['live']:
-        v = plan['live']['mark']['spotlight']
-        print('mark   team record %r: old %s, web %s, now %s' % ('spotlight', v['old'], v['new'], l.parts['team', str(ME)]['spotlight']))
     print('log:')
     for line in log_lines('league.web.kept', 'league.web.lost', 'league.trade.differs', 'league.advance.finished',
                           'league.advance.failed', 'league.archive.failed', 'league.archive.uncertain'):
@@ -668,7 +557,6 @@ def archive():
 
 
 def stop():
-    end('game', 'NHLLegacy.exe')
     end('xbox', 'nhllegacy.exe')
     end('helper', os.path.basename(HELPER_EXE))
     server_stop()

@@ -1,15 +1,17 @@
 """Drive the Xbox 360 build's menus: presses through its dev pad (NHL_DEV_PAD), each step confirmed by the
-ActionScript trace in its log (NHL_APT_TRACE) or by the server's own state. No pictures.
+ActionScript trace in its log (NHL_APT_TRACE) or by the server's own state. No pictures, no window (NHL_HEADLESS).
 
-The way through the menus is that of Rinkside's tools/e2e/gmc_advance.ps1. Used by webrun.py; not yet run against
-our server. Unlike menudrive.py it cannot read which entry has the focus, only which screen or dialog came up.
+The way to a league: PLAY, ONLINE, GM CONNECTED, the league. It cannot read which entry has the focus, only which
+screen, menu or dialog came up. Used by webrun.py.
 """
 import os
 import re
 import subprocess
 import time
 
+# The hub's menu wraps around. Schedule is not in it before the season has games.
 MENU = ['Mailbox', 'Members', 'GmOptions', 'Trade', 'Coaching', 'Stats', 'Schedule', 'Advance']
+MENU_OPEN = 'Flow menu change: true'
 
 
 class Game:
@@ -30,7 +32,7 @@ class Game:
         env = {k: v for k, v in os.environ.items() if not re.match(r'(NHL|REX)_', k)}
         env.update(NHL_ONLINE='1', NHL_SCHEDULE_OFFLINE='1', NHL_ONLINE_SERVER=self.address, NHL_ONLINE_IP=self.address,
                    NHL_ONLINE_TUNNEL=self.address + ':47801', NHL_PROFILE_NAME=self.name, NHL_DEV_PAD=self.pad,
-                   NHL_INPUT_FOCUS='0', NHL_APT_TRACE='1', NHL_MUTE='1', NHL_FPS_CAP='60', NHL_VK_BACKEND='1',
+                   NHL_INPUT_FOCUS='0', NHL_HEADLESS='1', NHL_APT_TRACE='1', NHL_MUTE='1', NHL_FPS_CAP='60', NHL_VK_BACKEND='1',
                    NHL_VK_WINDOW='1280x720', NHL_VK_FULLSCREEN='0')
         self.process = subprocess.Popen([self.exe, '--game_data_root', self.data, '--user_data_root', user,
                                          '--log_file', self.log], cwd=self.work, env=env)
@@ -63,24 +65,26 @@ class Game:
             f.seek(at if at <= self.size() else 0)
             return f.read().decode('utf-8', 'replace')
 
-    def go(self, what, keys, until, limit=20, tries=1):
+    def go(self, what, keys, until, limit=20, tries=1, optional=False):
         for _ in range(tries):
             at = self.size()
             self.keys(keys)
             end = time.time() + limit
             while time.time() < end:
                 if re.search(until, self.since(at)):
-                    return
+                    return True
                 time.sleep(0.3)
+        if optional:
+            return False
         raise SystemExit('not reached: %s' % what)
 
     def quiet(self, still=2.0, limit=90):
-        """until the log has had no run of league requests for a while: the game drops presses meanwhile"""
+        """until the game has had no run of requests to the server for a while: the game drops presses meanwhile"""
         at, asked, began = self.size(), [], time.time()
         while time.time() - began < limit:
             time.sleep(0.25)
             now = time.time()
-            asked = [t for t in asked if t > now - still] + [now] * len(re.findall('league request', self.since(at)))
+            asked = [t for t in asked if t > now - still] + [now] * len(re.findall(r'onNetworkEvent \[EVENT_NETWORK_START', self.since(at)))
             at = self.size()
             if now - began >= still and len(asked) <= still * 1.3 + 1:
                 return
@@ -89,29 +93,45 @@ class Game:
     def boot(self):
         """to the hub of the account's first league"""
         end, last = time.time() + 180, 0
-        while not re.search(r'WelcomeBackScreen::_OnContinue', self.since(0)):
+        while MENU_OPEN not in self.since(0):
             if time.time() > end:
                 raise SystemExit('main menu not reached')
             if time.time() - last > 3:
-                last = time.time()
-                self.keys('A' if 'selectexperience.big' in self.since(0) or 'nhlng.db' not in self.since(0) else 'START')
+                last, log = time.time(), self.since(0)
+                # A at the language and on the first-run screens, START at the title
+                self.keys('A' if 'hospitalitySettings/' in log or 'nhlng.db' not in log else 'START')
             time.sleep(0.5)
         time.sleep(4)
-        self.go('GM Connected', 'DOWN*7;A', r'AddMenuLabel\(newLabelText = GM CONNECTED', 15)
+        if 'newLabelText = PLAY,' not in self.since(0):     # a late press of the loop above opens it as well
+            self.go('PLAY', 'A', 'newLabelText = PLAY,', 15)
         time.sleep(1.5)
-        self.go('the leagues', 'A', r'changeMainScreen\(\).*MudMyDynasties', 25)
-        self.quiet(1.5)
-        self.go('the hub', 'A', r'changeMainScreen\(\).*MudHubScreen', 60, 2)
-        self.quiet(2.5)
+        self.go('ONLINE', 'DOWN*3;A', 'newLabelText = ONLINE,', 15)
+        time.sleep(1.5)
+        self.go('GM CONNECTED', 'A', 'newLabelText = GM CONNECTED,', 15)
+        time.sleep(1.5)
+        self.go('the leagues', 'A', r'changeMainScreen\(\).*MudMyDynasties', 40)
+        self.quiet(3)
+        self.go('the hub', 'A', r'changeMainScreen\(\).*MudHubScreen', 60)
+        self.quiet(4)
+
+    def ask(self):
+        """opens the hub's menu and presses Advance, up to the question whether to"""
+        steps = MENU.index('Advance') - MENU.index(self.place)
+        for down in ([steps, steps - 1] if steps else [0]):     # one entry less without Schedule
+            self.go("the hub's menu", 'START', MENU_OPEN, 10, 3)
+            time.sleep(2)
+            if self.go('', ('DOWN*%d;wait 300;' % down if down else '') + 'A', 'advancing the tick', 8 + down / 2, optional=True):
+                self.place = 'Advance'
+                return
+            self.keys('B;wait 1500;B')      # one too far is the mailbox, where the mark is again then
+            time.sleep(4)
+            self.quiet()
+        raise SystemExit('Advance not found in the hub menu')
 
     def advance(self, running, limit=1800):
         """one advance from the hub; running() tells whether the server has one under way"""
         for _ in range(3):
-            steps = MENU.index('Advance') - MENU.index(self.place)
-            self.place = 'Advance'
-            self.keys('START;wait 2300;%swait 300' % ('DOWN*%d;' % steps if steps else ''))
-            time.sleep(3.2 + 0.47 * steps)
-            self.go('the question before an advance', 'A', 'advancing the tick', 10)
+            self.ask()
             self.keys('wait 800;UP;wait 400;A')     # the mark is on Cancel
             end = time.time() + 15
             while time.time() < end:
@@ -120,6 +140,7 @@ class Game:
                 time.sleep(0.4)
             else:
                 self.keys('B;wait 1500;B')
+                time.sleep(4)
                 self.quiet()
                 continue
             end = time.time() + limit
@@ -128,6 +149,6 @@ class Game:
                 if time.time() > end:
                     raise SystemExit('advance did not finish in %d s' % limit)
                 time.sleep(1)
-            self.quiet(3)
+            self.quiet(5)
             return
         raise SystemExit('advance did not start')
