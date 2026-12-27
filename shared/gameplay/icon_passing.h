@@ -25,6 +25,14 @@
 //     pause can begin and end a tick before or after the pads show it, or without a pad in it
 //  15 other buttons than in NHL 27; with six skaters, or the goalie passing, one of five has none
 //  16 RB as an icon also begins the game's saucer pass; a button let go after RT does its own job then
+//  17 LB as the cancel also does its own job: the game makes a deke of it, then or while it stays down
+//  18 a cancel goes to a later pass, or the strength is still there after it and a pass leaves
+//  19 a skater goes off while RT is down: his icon stays with him, the one who comes on gets none, or
+//     another skater's button changes; the same for one who comes out of the penalty box
+//  20 the goalie passes with four skaters out: RB although one of the four others is free
+// And what only the game shows (tools/e2e/icon_passing_test.ps1):
+//  21 an icon's pass is as hard as RT was down, not as hard as the way to the receiver asks for
+//  22 a tapped icon's pass is lifted by the game's own choice (its contextual saucer passes)
 
 #include <array>
 #include <cstdint>
@@ -63,6 +71,7 @@ struct State {
   int ticks = 0;
   uint16_t request = 0;   // the icon the next pass goes to
   bool saucer = false;
+  bool cancel = false;    // the game is to forget the strength (icon_passing.cpp does it, and clears this)
   uint16_t seen = 0;      // what the game saw last
 };
 
@@ -74,13 +83,14 @@ inline uint16_t Advance(State& s, const Input& in) {
   if (s.phase == State::kIdle) {
     s.request = 0;
     const uint16_t seen = clean & ~s.hidden;
+    if (fresh) s.cancel = false;
     if (!fresh || !in.on || !in.skill_stick || !in.puck || in.paused) return seen;
     s = {.phase = State::kAiming, .rt = true, .before = uint16_t(seen & (kIcons | kLB | kStart)), .hidden = s.hidden, .seen = s.seen};
   }
   const uint16_t ours = clean & kIcons;
   s.before &= clean;
   // Without our buttons, and with RT only where the game is to act on it.
-  const uint16_t rest = (clean & ~(kIcons | kTrigger)) | s.before;
+  const uint16_t rest = (clean & ~(kIcons | kTrigger | s.hidden)) | s.before;
   const uint16_t waiting = rest | (in.manual && rt ? clean & kTrigger : 0);
   // Out of the icons. A button of ours that is still down stays hidden until it is let go.
   const auto leave = [&] {
@@ -88,7 +98,7 @@ inline uint16_t Advance(State& s, const Input& in) {
     if (clean & kTrigger)
       s.phase = State::kSpent, s.pressed = s.request = 0;
     else
-      s = {.hidden = hidden};
+      s = {.hidden = uint16_t(hidden | (s.hidden & kLB)), .cancel = s.cancel};
   };
   const auto pass = [&](uint16_t icon, bool saucer) {
     s.phase = State::kPassing;
@@ -102,11 +112,15 @@ inline uint16_t Advance(State& s, const Input& in) {
     if (in.cut || (clean & ~s.before & kStart)) {
       const uint16_t trigger = s.seen & kTrigger;  // RT can be up by now: not a release to the game
       leave();
-      return in.manual ? uint16_t(rest | trigger | kLB) : rest;
+      s.cancel = in.manual;
+      return in.manual ? uint16_t(rest | trigger) : rest;
     }
-    if (!in.puck || (clean & ~s.before & kLB)) {  // LB: the game sees it and forgets the strength
+    const uint16_t off = in.puck ? clean & ~s.before & kLB : 0;
+    if (!in.puck || off) {  // LB calls it off, and the game never sees it: it would make a deke of it
+      s.hidden |= off;
       leave();
-      return in.manual ? uint16_t(rest | (clean & kTrigger)) : rest;
+      s.cancel = in.manual && off;
+      return (in.manual ? uint16_t(rest | (clean & kTrigger)) : rest) & ~off;
     }
     if (s.pressed) {
       const bool down = ours & s.pressed;
@@ -140,15 +154,34 @@ inline uint16_t Step(State& s, const Input& in) {
   return seen;
 }
 
-// The buttons of the skaters on the ice, by their place there (0 LD, 1 RD, 2 LW, 3 C, 4 RW, 5 the
-// extra attacker), as NHL 27 deals them: all but RD have their own, and RD takes the passer's.
-// `passer` -1: the goalie, whose button is RB as the extra attacker's is. 0: none.
-inline std::array<uint16_t, 6> Icons(const std::array<bool, 6>& on_ice, int passer) {
+// The skaters by their place on the ice (0 LD, 1 RD, 2 LW, 3 C, 4 RW, 5 the extra attacker; 0: nobody) and
+// their buttons, dealt as in NHL 27: all but RD have their own, and RD takes the passer's. When the goalie
+// passes RD has the first that is free: RB with five skaters, with four the missing one's.
+struct Deal {
+  std::array<uint32_t, 6> player{};
+  std::array<uint16_t, 6> icon{};  // an empty place keeps its button for the one who comes on
+};
+
+// Who is on the ice now. `passer` is his place, -1 the goalie. A button stays with its skater, else with
+// his place, so nobody's changes while RT is down.
+inline void Renew(Deal& d, const std::array<uint32_t, 6>& now, int passer) {
   constexpr uint16_t kOwn[6] = {kA, 0, kX, kY, kB, kRB};
-  std::array<uint16_t, 6> icons{};
+  const Deal old = d;
+  d = {now, {}};
+  uint16_t used = 0;
+  const auto give = [&](int i, uint16_t button) {
+    if (i != passer && !d.icon[i] && button && !(used & button)) d.icon[i] = button, used |= button;
+  };
   for (int i = 0; i < 6; ++i)
-    if (on_ice[i] && i != passer) icons[i] = i == 1 ? kOwn[passer < 0 ? 5 : passer] : kOwn[i];
-  return icons;
+    for (int k = 0; k < 6; ++k)
+      if (now[i] && old.player[k] == now[i]) give(i, old.icon[k]);
+  for (int i = 0; i < 6; ++i) give(i, old.icon[i]);
+  for (int i = 0; i < 6; ++i)
+    if (now[i]) give(i, kOwn[i]);
+  if (now[1] && passer >= 0) give(1, kOwn[passer]);
+  for (int i = 0; i < 6; ++i)
+    for (const uint16_t button : {kA, kX, kY, kB, kRB})
+      if (now[i]) give(i, button);
 }
 
 // --- the game's side (icon_passing.cpp) ---
@@ -166,6 +199,9 @@ void BeforeATick();
 
 // The game goes into a pause (sub_82E268C0, the start of an A tick, the same one on every copy).
 void PauseBegins();
+
+// The guest player this pad's icon stands for now, 0 none. For the test driver.
+uint32_t Receiver(uint32_t position, uint16_t button);
 
 // The netcode's StartMatch, on every copy at the same record: nothing is left of the match before.
 void StartMatch();

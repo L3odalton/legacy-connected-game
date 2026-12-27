@@ -3,8 +3,16 @@
 // (tools/e2e/icon_passing_test.ps1).
 #include <cstdint>
 
+struct PPCContext;
+namespace nhl::icon_passing { struct Deal; }
+
 namespace nhl::icon_pass_driver {
 bool On();
+// NHL_ICON_PASSING_TEST=4: a teammate is changed for one from the bench while the icons are up; 5: his team gets a
+// minor, which ends while they are up. Then the pass goes to the one who came on. Start of an A tick.
+void BeforeATick(PPCContext& ctx, uint8_t* base);
+// The buttons before and after a tick with the icons up.
+void Dealt(uint8_t* base, const icon_passing::Deal& before, const icon_passing::Deal& now);
 // Simulation thread, each input tick: where the pad's skater and the puck are.
 // NHL_ICON_PASSING_FEED=goalie|skater lays loose pucks ready for his goalie or for him.
 void Look(uint8_t* base, uint32_t position, bool has_puck, bool paused);

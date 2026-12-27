@@ -417,10 +417,14 @@ on by default. On the server it is a mod (page Game): while that is off the laun
 `NHL_ICON_PASSING_ALLOWED=0`, which wins over the setting and takes the switch out of F1. Only the Skill Stick scheme has it, since the others pass with these buttons; opponents may play any scheme.
 
 - Buttons, as in NHL 27 (filmed 26.12.2026, five on five and six on five): LD is A, LW X, C Y, RW B, the extra attacker RB; RD
-  takes the button of the passer. When the goalie passes RD has RB (not filmed; it follows from the rule).
+  takes the button of the passer. When the goalie passes RD has the first that is free (not filmed): RB with five skaters,
+  with four the missing one's.
+- The buttons belong to the places on the ice (team +424) and are dealt again every tick while RT is down (`Renew`): who comes on in a
+  line change or out of the penalty box has the button of his place, a free one if it was never dealt; nobody else's changes.
+  The game rewrites a place when the new skater steps on (`sub_83409958` -> `sub_8338F558`), not when the old one heads for the bench.
 - A goalie passes by icon while the puck is on his stick (the test of `sub_8348CB00`), not while he covers it. His passes stay on the ice.
 - Nothing is aimed in a pause (sub-state 3). What was aimed before is dropped: START ends the aiming, and so does a pause that
-  began since the last step (`PauseBegins`, from the latch `sub_82E268C0`). The game gets its cancel (LB) with it. In the pause it
+  began since the last step (`PauseBegins`, from the latch `sub_82E268C0`). The game forgets the strength with it (below). In the pause it
   keeps seeing the pad of before: the first tick after a pause runs on a pad staged while it was still on, and RT gone in that one was a pass.
 - **Sim.** `sub_8360E5B0` stores a merged pad with its controller, and the action tests read it there. `OnPad`
   rewrites the buttons first, so no line change or player switch comes of an icon. All copies decide from
@@ -434,18 +438,24 @@ on by default. On the server it is a mod (page Game): while that is off the laun
   until the player has chosen or lets go, so an ordinary pass leaves with the release.
 - `sub_8342FD70` passes. For a chosen teammate the receiver that `sub_8342D238` answers is replaced; a saucer pass goes
   to `sub_8342F500` with type 2, which aims with the receiver's lead as for the CPU.
+- **Strength.** The game's own, as for the CPU: `sub_8342F500` gets the strength 0 and takes the distance, and
+  `sub_8342E8B0` makes the speed of it and the time the receiver needs (`sub_8340D0A8`), so the puck arrives as he does. It does so only
+  while manual passing is off (settings +328, `0x83CC644D`), so both read 0 during the call. With a strength from RT it goes by that alone, and
+  the distance in its place would be full strength for every pass. The same holds for a goalie with the puck on his stick.
+- **No lift of its own.** `sub_8342F500` turns a pass along the ice into a saucer pass by itself (`gUseContextualSaucers`, `0x83C8CDFC`: 0 never,
+  1 the CPU, 2 humans too): when the way is blocked, by chance and the passer's rating. It reads 0 during an icon's pass.
 - Pinned at the boards (`sub_8332DD68`) nothing is launched: `sub_8342E8B0` starts the move that kicks the puck away, for a
   human by the angle at out+4 of `sub_8342D238`. That is set to the chosen teammate's direction (`sub_8337F178`), so the puck goes his
   way, but the game knows only a few directions there and names no receiver. A saucer pass is a kick there, too.
-- State is reset at the netcode's StartMatch. LB cancels, as it does an ordinary pass
-  in the game itself: a fresh LB (action 33) at the top of `sub_83521B18` drops the strength and the pass of RT and RB
-  (`tools/e2e/pass_cancel_test.ps1`).
+- State is reset at the netcode's StartMatch. LB cancels an ordinary pass in the game itself: a fresh LB (action 33) at the top of
+  `sub_83521B18` drops the strength and the pass of RT and RB (`tools/e2e/pass_cancel_test.ps1`). LB is a deke as well, so while the icons
+  are up the game never sees it, until it is let go: the hook of `sub_83521B18` drops the strength instead (`State::cancel`).
 - **Render.** `OnIndicators` projects the heads in the indicator update; `online/client/ui/nhl_icon_passing.cpp` draws the menus' button icons there
   (`branding::LoadMenuImage`: a, b, x, y, rb; Xbox or PlayStation by the pad in use).
 - Tests: `tools/tests/test_icon_passing.cpp` (the button logic); on the dev build `tools/e2e/icon_passing_test.ps1` (a match
-  that passes by icon on its own, with pictures; `-Off` the setting off; `-Case six|goalie|pause`) and `tools/e2e/icon_passing_copies.ps1` (a second copy
+  that passes by icon on its own, with pictures; `-Off` the setting off; `-Case six|goalie|pause|change|penalty`) and `tools/e2e/icon_passing_copies.ps1` (a second copy
   with the setting off plays by the first one's pads and must reach the same state on every tick). Their variables:
-  `NHL_ICON_PASSING=0|1` (instead of the setting), `NHL_ICON_PASSING_TEST=1` (3: RT let go in a pause, `tools/e2e/icon_pause_test.ps1`), `NHL_ICON_PASSING_FEED=goalie|skater`, `NHL_ICON_PASSING_RECORD`, `NHL_ICON_PASSING_REPLAY`.
+  `NHL_ICON_PASSING=0|1` (instead of the setting), `NHL_ICON_PASSING_TEST=1` (3: RT let go in a pause, `tools/e2e/icon_pause_test.ps1`; 4, 5: somebody comes on while RT is down), `NHL_ICON_PASSING_FEED=goalie|skater`, `NHL_ICON_PASSING_RECORD`, `NHL_ICON_PASSING_REPLAY`.
 
 ---
 
