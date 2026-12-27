@@ -8,15 +8,20 @@
 //   sub_8342FD70(passer, strength, type)     passes. It asks sub_8342D238 for {receiver, stick angle};
 //                                            an ordinary pass goes on to sub_8342F500 with the receiver.
 //   sub_8342F500(passer, receiver, strength, type)  aims with the receiver's lead and launches;
-//                                            type 1 along the ice, 2 a saucer pass.
+//                                            type 1 along the ice, 2 a saucer pass. Without a strength the
+//                                            distance takes its place, as in every pass of the CPU.
+//   sub_83521B18(player, state)              a human's pass: keeps the strength RT made and passes with it.
 
 #include "shared/gameplay/icon_passing.h"
 
 #include <algorithm>
 #include <atomic>
+#include <bit>
 #include <chrono>
+#include <cmath>
 #include <cstdlib>
 #include <mutex>
+#include <utility>
 
 #include <rex/hook.h>
 #include <rex/logging.h>
@@ -31,6 +36,7 @@
 REX_EXTERN(__imp__sub_8360FB10);
 REX_EXTERN(__imp__sub_8342FD70);
 REX_EXTERN(__imp__sub_8342D238);
+REX_EXTERN(__imp__sub_83521B18);
 
 namespace nhl::icon_passing {
 namespace {
@@ -42,6 +48,7 @@ constexpr uint32_t kTeams = 0x83C1D26C;     // two teams; +424 the players on th
 constexpr uint32_t kPuck = 0x83C1D274;      // +180 whose it is, as in a player's +57
 constexpr uint32_t kSettings = 0x83C1D218;  // -> the gameplay settings; +328 manual passing
 constexpr uint32_t kManualToo = 0x83CC644D;
+constexpr uint32_t kOwnSaucers = 0x83C8CDFC;  // gUseContextualSaucers: the game lifts passes by itself; 0 never, 2 also a human's
 // A player: +40 kind (0 skater, 1 goalie), +48 team, +57 team * 20 + roster place,
 // +80 animation, +556 place in the lineup (0-11, 128 up: the CPU), +2928 a goalie: 4 the puck is on his stick.
 constexpr int kPads = 12;
@@ -49,8 +56,7 @@ constexpr int kPads = 12;
 // Simulation thread only. Every copy steps these with the same pads.
 struct Pad {
   State state;
-  uint32_t mate[6] = {};
-  std::array<uint16_t, 6> icon{};
+  Deal deal;
   uint32_t pauses = 0;  // begun up to the last step
   uint32_t tick = 0;  // of the last step, and what it answered
   uint16_t out = 0;
@@ -89,30 +95,30 @@ bool OnHisStick(uint8_t* base, uint32_t goalie) {
   return REX_LOAD_U32(goalie + 2928) == 4 && Valid(puck) && int32_t(REX_LOAD_U32(puck + 180)) == int8_t(REX_LOAD_U8(goalie + 57));
 }
 
-// The passer's teammates and their buttons.
+// The passer's teammates and their buttons, each tick anew: a line change or the end of a penalty can put
+// others on the ice while RT is down. The game changes the list only when the new one steps on.
 void FindMates(uint8_t* base, Pad& pad, uint32_t passer) {
-  pad.icon = {};
   const uint32_t team = REX_LOAD_U8(passer + 48);
   if (team > 1) return;
   const uint32_t players = REX_LOAD_U32(kTeams + 4 * team);
   if (!Valid(players)) return;
-  std::array<bool, 6> on_ice{};
+  std::array<uint32_t, 6> on_ice{};
   int own = -1;
   for (int i = 0; i < 6; ++i) {
     const uint32_t p = REX_LOAD_U32(players + 424 + 4 * uint32_t(i + 1));
-    pad.mate[i] = p;
-    on_ice[i] = Valid(p) && REX_LOAD_U32(p + 40) == 0 && REX_LOAD_U8(p + 48) == team;
+    if (Valid(p) && REX_LOAD_U32(p + 40) == 0 && REX_LOAD_U8(p + 48) == team) on_ice[i] = p;
     if (p == passer) own = i;
   }
-  if (own >= 0 || REX_LOAD_U32(passer + 40) == 1) pad.icon = Icons(on_ice, own);
+  if (own < 0 && REX_LOAD_U32(passer + 40) != 1) return;
+  Renew(pad.deal, on_ice, own);
 }
 
 void Show(uint8_t* base, const Pad& pad, uint32_t position, bool paused) {
   Aim aim;
   if (pad.state.phase == State::kAiming && !paused)
     for (int i = 0; i < 6; ++i)
-      if (pad.icon[i]) aim.player[i] = int8_t(REX_LOAD_U8(pad.mate[i] + 57));
-  aim.icon = pad.icon;
+      if (pad.deal.icon[i] && pad.deal.player[i]) aim.player[i] = int8_t(REX_LOAD_U8(pad.deal.player[i] + 57));
+  aim.icon = pad.deal.icon;
   aim.pressed = pad.state.pressed;
   aim.held = std::min(1.0f, float(pad.state.ticks) / kSaucerTicks);
   aim.when = Clock::now();
@@ -172,9 +178,14 @@ void OnPad(uint8_t* base, uint32_t controller, uint32_t at, uint32_t position, u
   const bool local = code != 0xFFFFFFFFu && !(code & 0xFF00);
   if (local && icon_pass_driver::On()) icon_pass_driver::Look(base, position, in.puck, in.paused);
 
-  // The buttons are dealt when RT goes down and stay until the pass.
-  if (pad.state.phase == State::kIdle && in.puck && !in.paused && (in.buttons & kRT)) FindMates(base, pad, carrier);
-  for (const uint16_t icon : pad.icon) in.mates |= icon;
+  // The buttons are dealt when RT goes down and stay with the places until the pass.
+  if (pad.state.phase == State::kIdle || pad.state.phase == State::kSpent) pad.deal = {};
+  const Deal dealt = pad.deal;
+  if (in.puck && !in.paused && (in.buttons & kRT || pad.state.phase == State::kPassing || pad.state.phase == State::kAiming))
+    FindMates(base, pad, carrier);
+  for (int i = 0; i < 6; ++i)
+    if (pad.deal.player[i]) in.mates |= pad.deal.icon[i];
+  if (local && icon_pass_driver::On() && pad.state.phase == State::kAiming) icon_pass_driver::Dealt(base, dealt, pad.deal);
 
   const auto before = pad.state.phase;
   const uint16_t out = Step(pad.state, in);
@@ -194,16 +205,59 @@ static uint32_t Chosen(uint8_t* base, uint32_t passer, bool* saucer) {
   if (position >= kPads) return 0;
   const Pad& pad = g_pads[position];
   if (pad.state.phase != State::kPassing || !pad.state.request) return 0;
-  for (int i = 0; i < 6; ++i) {
-    const uint32_t mate = pad.mate[i];
-    if (pad.icon[i] != pad.state.request || !Valid(mate) || mate == passer) continue;
-    // Still on the ice: a line change can take him off while RT is down.
-    const uint32_t team = REX_LOAD_U8(passer + 48);
-    if (REX_LOAD_U32(REX_LOAD_U32(kTeams + 4 * team) + 424 + 4 * uint32_t(i + 1)) != mate) return 0;
-    *saucer = pad.state.saucer;
-    return mate;
-  }
+  const uint32_t mate = Receiver(position, pad.state.request);
+  if (!Valid(mate) || mate == passer) return 0;
+  *saucer = pad.state.saucer;
+  return mate;
+}
+
+uint32_t Receiver(uint32_t position, uint16_t button) {
+  if (position >= kPads) return 0;
+  const Deal& deal = g_pads[position].deal;
+  for (int i = 0; i < 6; ++i)
+    if (deal.icon[i] == button) return deal.player[i];
   return 0;
+}
+
+namespace {
+// While it lives, a pass is made as the CPU's are: the speed comes from the distance and the receiver's
+// way (sub_8340D0A8 in sub_8342E8B0), not from how far RT was down, and the game does not lift it by itself.
+// Every copy does the same at the same call: simulation thread, from the simulated pad.
+class GamesOwnStrength {
+ public:
+  explicit GamesOwnStrength(uint8_t* base) : base(base), manual_at(REX_LOAD_U32(kSettings)) {
+    saucers = REX_LOAD_U32(kOwnSaucers);
+    REX_STORE_U32(kOwnSaucers, 0);
+    if (!manual_at) return;
+    manual = REX_LOAD_U32(manual_at + 328), too = REX_LOAD_U8(kManualToo);
+    REX_STORE_U32(manual_at + 328, 0);
+    REX_STORE_U8(kManualToo, 0);
+  }
+  ~GamesOwnStrength() {
+    REX_STORE_U32(kOwnSaucers, saucers);
+    if (!manual_at) return;
+    REX_STORE_U32(manual_at + 328, manual);
+    REX_STORE_U8(kManualToo, too);
+  }
+
+ private:
+  uint8_t* base;
+  uint32_t manual_at, saucers = 0, manual = 0;
+  uint8_t too = 0;
+};
+
+float Float(uint8_t* base, uint32_t at) { return std::bit_cast<float>(REX_LOAD_U32(at)); }
+
+float Apart(uint8_t* base, uint32_t a, uint32_t b) {
+  const uint32_t at = REX_LOAD_U32(a + 32), to = REX_LOAD_U32(b + 32);
+  if (!Valid(at) || !Valid(to)) return 0;
+  return std::hypot(Float(base, to + 48) - Float(base, at + 48), Float(base, to + 56) - Float(base, at + 56));
+}
+}  // namespace
+
+// The pads' player `position` called his pass off: true once, for the first pass action after it.
+static bool TakeCancel(uint32_t position) {
+  return position < kPads && std::exchange(g_pads[position].state.cancel, false);
 }
 
 void BeforeATick() { ++g_tick; }
@@ -296,20 +350,36 @@ extern "C" REX_FUNC(sub_8342FD70) {
   }
   const bool goalie = REX_LOAD_U32(passer + 40) == 1;  // his passes stay on the ice, the game's rule
   const bool lifted = saucer && !kick && !goalie;
-  if (lifted) {
-    ctx.r4.u64 = mate;
-    ctx.r5.u64 = 2;
-    sub_8342F500(ctx, base);
-  } else {
-    g_receiver = mate;
-    __imp__sub_8342FD70(ctx, base);
-    g_receiver = 0;
+  {
+    const GamesOwnStrength own(base);
+    if (!kick) ctx.f1.f64 = 0;
+    if (lifted) {
+      ctx.r4.u64 = mate;
+      ctx.r5.u64 = 2;
+      sub_8342F500(ctx, base);
+    } else {
+      g_receiver = mate;
+      __imp__sub_8342FD70(ctx, base);
+      g_receiver = 0;
+    }
   }
   if (!(ctx.r3.u32 & 0xFF)) return;  // asked again until the puck has left the stick
   if (kick && nhl::icon_pass_driver::On()) nhl::icon_pass_driver::Kicked(base, passer, mate);
   if (kick)
     REXLOG_INFO("[icon-pass] player {} kicks towards {}", int8_t(REX_LOAD_U8(passer + 57)), int8_t(REX_LOAD_U8(mate + 57)));
   else
-    REXLOG_INFO("[icon-pass] player {}{} to {} by {}{}, launched to {}", int8_t(REX_LOAD_U8(passer + 57)), goalie ? " (goalie)" : "",
-                int8_t(REX_LOAD_U8(mate + 57)), Name(g_pads[REX_LOAD_U8(passer + 556)].state.request), lifted ? " saucer" : "", REX_LOAD_U32(kLaunched) == mate ? "him" : "another");
+    REXLOG_INFO("[icon-pass] player {}{} to {} by {}{}, launched to {}, {:.1f} m away, speed {:.2f}", int8_t(REX_LOAD_U8(passer + 57)), goalie ? " (goalie)" : "",
+                int8_t(REX_LOAD_U8(mate + 57)), Name(g_pads[REX_LOAD_U8(passer + 556)].state.request), lifted ? " saucer" : "", REX_LOAD_U32(kLaunched) == mate ? "him" : "another",
+                Apart(base, passer, mate), Float(base, kCarrier + 752));
+}
+
+// Called off: the game forgets the strength as it does for its own cancel (action 33, LB), which it does not get to
+// see, since LB is also a deke.
+extern "C" REX_FUNC(sub_83521B18) {
+  if (!nhl::icon_passing::TakeCancel(REX_LOAD_U8(ctx.r3.u32 + 556))) return __imp__sub_83521B18(ctx, base);
+  const uint32_t state = ctx.r4.u32;
+  REX_STORE_U32(state + 72, REX_LOAD_U32(state + 72) & ~2u);
+  REX_STORE_U32(state + 112, 3);
+  for (uint32_t at = 116; at <= 144; at += 4) REX_STORE_U32(state + at, 0);
+  ctx.r3.u64 = 0;
 }

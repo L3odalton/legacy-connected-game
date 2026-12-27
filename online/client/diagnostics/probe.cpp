@@ -51,6 +51,7 @@
 #include "shared/gameplay/icon_passing.h"
 #include "online/client/netplay/netplay.h"
 #include "online/client/netplay/sim_pass.h"
+#include "shared/diagnostics/icon_pass_driver.h"
 #include "online/client/spectating/midjoin.h"
 
 REX_EXTERN(__imp__sub_8360E5B0);
@@ -319,6 +320,7 @@ extern "C" REX_FUNC(sub_83438728) {
   if (REX_LOAD_U32(ctx.r3.u32) == kAiModule0) {
     nhl::det::SimRngBeforeATick();
     nhl::icon_passing::BeforeATick();
+    if (nhl::icon_pass_driver::On()) nhl::icon_pass_driver::BeforeATick(ctx, base);
   }
   const uint32_t vtable = REX_LOAD_U32(ctx.r3.u32);
   if (vtable == kAiModule0 && (g_on || nhl::netplay::Active()))

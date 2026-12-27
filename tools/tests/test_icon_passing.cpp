@@ -1,6 +1,7 @@
 // The button logic of icon passing (shared/gameplay/icon_passing.h; its list of failures is numbered there).
 // From the repo root: clang++ -std=c++20 -I. tools/tests/test_icon_passing.cpp -o <exe>
 #include <cstdio>
+#include <utility>
 #include <vector>
 
 #include "shared/gameplay/icon_passing.h"
@@ -25,7 +26,8 @@ struct Pad {
 
   bool live = true;    // the simulation runs: the game acts on what it sees
   bool armed = false;  // the game has a strength to pass with
-  // The game's side of a pass: on the press, or in manual passing when RT is let go. A fresh LB drops the strength.
+  bool deke = false;   // the game saw a fresh LB
+  // The game's side of a pass: on the press, or in manual passing when RT is let go.
   uint16_t Tick(uint16_t buttons) {
     in.buttons = buttons;
     in.on = flag;
@@ -34,7 +36,8 @@ struct Pad {
     if (!live) return seen;
     acted = seen;
     if (seen & ~was & kRT) armed = true;
-    if (seen & ~was & kLB) armed = false;
+    if (seen & ~was & kLB) deke = true;
+    if (std::exchange(s.cancel, false)) armed = false;
     const bool go = in.manual ? armed && (was & kRT) && !(seen & kRT) : bool(seen & kRT);
     if (go && in.puck) {
       ++passes, to = s.request, saucer = s.saucer;
@@ -126,17 +129,48 @@ int main() {
       if (aimed) p.Hold(kRT | kY, 2);
       const uint16_t on = kRT | (aimed ? kY : 0);
       p.Tick(on | kLB);
-      Check(p.seen & kLB, "7 the game sees LB, its own cancel");
+      Check(p.s.phase != State::kAiming, "7 LB calls it off");
       bool quiet = true;
       for (const uint16_t b : {uint16_t(on | kLB), uint16_t(kRT | kA), uint16_t(kRT | kRB), kRB, kRB})
         quiet &= !(p.Tick(b) & (kIcons | kTrigger));
       Check(quiet, "7 what is still down does nothing, once RT is up either");
       p.Hold(0, 3);
-      Check(p.passes == 0, "7 no pass");
+      Check(p.passes == 0 && !p.armed, "7, 18 no pass, and no strength is left");
+      Check(!p.deke, "17 the game never saw LB");
       p.Hold(kRT, 2);
       p.Hold(kRT | kA, 2);
       p.Hold(kRT, 2);
       Check(p.passes == 1 && p.to == kA, "7 the next one is an icon again");
+    }
+    for (const bool rt_first : {false, true}) {  // 17: LB stays down longer than RT, or the other way round
+      Pad p = fresh();
+      p.Hold(kRT, 3);
+      p.Hold(kRT | kLB, 2);
+      p.Hold(rt_first ? kLB : kRT, 5);
+      Check(!p.deke && p.passes == 0, "17 LB is hidden until it is let go");
+      p.Hold(0, 2);
+      Check(p.Tick(kLB) == kLB, "17 pressed again it is the game's");
+      p.Hold(0, 1);
+      p.Hold(kRT, 2);
+      p.Hold(0, 3);
+      Check(p.passes == 1, "18 the next ordinary pass leaves");
+    }
+    {  // 18: the game was busy when LB came: the cancel waits for it, but not for the next pass
+      Pad p = fresh();
+      p.Hold(kRT, 3);
+      p.live = false;
+      p.Hold(kRT | kLB, 1);
+      p.Hold(0, 3);
+      Check(p.s.cancel == manual, "18 the cancel waits");
+      p.live = true;
+      p.Hold(kRT, 1);
+      Check(!p.s.cancel && p.s.phase == State::kAiming, "18 a new RT starts anew");
+    }
+    {  // 17: without the puck LB is the game's
+      Pad p = fresh();
+      p.Hold(kRT, 3);
+      p.in.puck = false;
+      Check(p.Tick(kRT | kLB) & kLB, "17 the puck lost: LB is the game's");
     }
     {  // 5, 7: LB or RB from before RT is the game's
       Pad p = fresh();
@@ -226,31 +260,72 @@ int main() {
       Check(p.Tick(kRT) == kRT, "RT down since before the puck: a one-touch pass as ever");
     }
   }
-  // 10, 15: every line-up, every passer, -1 the goalie
+  // 10, 15, 20: every line-up, every passer, -1 the goalie
+  const auto line_up = [](int mask) {
+    std::array<uint32_t, 6> now{};
+    for (int i = 0; i < 6; ++i) now[i] = mask >> i & 1 ? 100 + i : 0;
+    return now;
+  };
+  constexpr uint16_t kFixed[6] = {kA, 0, kX, kY, kB, kRB};
+  // One button for each teammate on the ice, none twice, none for the passer.
+  const auto whole = [](const Deal& d, int passer) {
+    uint16_t used = 0;
+    for (int i = 0; i < 6; ++i) {
+      if (i == passer ? d.icon[i] != 0 : d.player[i] && !d.icon[i]) return false;
+      if ((used & d.icon[i]) || (d.icon[i] & (d.icon[i] - 1))) return false;
+      used |= d.icon[i];
+    }
+    return true;
+  };
   for (int mask = 0; mask < 64; ++mask)
     for (int passer = -1; passer < 6; ++passer) {
       if (passer < 0 ? mask >> 5 & 1 : !(mask >> passer & 1)) continue;
-      std::array<bool, 6> on{};
-      int mates = passer < 0 ? 0 : -1;
-      for (int i = 0; i < 6; ++i) mates += on[i] = mask >> i & 1;
-      const auto icons = Icons(on, passer);
-      uint16_t used = 0;
-      int given = 0;
-      bool ok = passer < 0 || icons[passer] == 0;
-      constexpr uint16_t kFixed[6] = {kA, 0, kX, kY, kB, kRB};
-      for (int i = 0; i < 6; ++i) ok &= !icons[i] || i == 1 || icons[i] == kFixed[i];
-      for (int i = 0; i < 6; ++i) {
-        if (!icons[i]) continue;
-        ok &= on[i] && !(used & icons[i]) && !(icons[i] & (icons[i] - 1));
-        used |= icons[i];
-        ++given;
-      }
-      Check(ok && given == mates, "10, 15 one button for each teammate, from the same table");
+      Deal d;
+      Renew(d, line_up(mask), passer);
+      bool ok = whole(d, passer);
+      for (int i = 0; i < 6; ++i) ok &= !d.icon[i] || i == 1 || d.icon[i] == kFixed[i];
+      Check(ok, "10, 15 one button for each teammate, from the same table");
+      // 19: any other line-up from here on, some of them with new players
+      for (int next = 0; next < 64; ++next)
+        for (const uint32_t fresh_ones : {0u, 0x2Au, 0x3Fu}) {
+          if (passer < 0 ? next >> 5 & 1 : !(next >> passer & 1)) continue;
+          auto now = line_up(next);
+          for (int i = 0; i < 6; ++i)
+            if (now[i] && i != passer && fresh_ones >> i & 1) now[i] += 100;
+          Deal later = d;
+          Renew(later, now, passer);
+          bool kept = whole(later, passer);
+          for (int i = 0; i < 6; ++i) kept &= !d.icon[i] || later.icon[i] == d.icon[i];
+          Check(kept, "19 the one who comes on has the button of his place, and no other changes");
+        }
     }
+  {  // 19: two change places, one of them for the third who went off
+    Deal d;
+    Renew(d, {1, 2, 3, 4, 5, 0}, 3);
+    Renew(d, {1, 2, 5, 4, 9, 0}, 3);
+    Check(d.icon[2] == kB && d.icon[4] == kX && whole(d, 3), "19 a button goes with its skater");
+  }
+  // 20: the goalie with four skaters: RD has the missing one's
+  for (int gone : {0, 2, 3, 4}) {
+    Deal d;
+    Renew(d, line_up(0x1F & ~(1 << gone)), -1);
+    Check(d.icon[1] == kFixed[gone], "20 no RB with four");
+    Renew(d, line_up(0x1F), -1);
+    Check(d.icon[1] == kFixed[gone] && d.icon[gone] == kRB, "19, 20 the fifth comes on: he has the free one");
+  }
+  {
+    Deal d;
+    Renew(d, line_up(0x1F), -1);
+    Check(d.icon[1] == kRB, "20 RB with five");
+  }
   // 15: as filmed in NHL 27 (26.12.2026). Rows: who has the puck; LD RD LW C RW extra.
   constexpr std::array<uint16_t, 6> kFilmed[6] = {{0, kA, kX, kY, kB, kRB}, {kA, 0, kX, kY, kB, kRB}, {kA, kX, 0, kY, kB, kRB},
                                                   {kA, kY, kX, 0, kB, kRB}, {kA, kB, kX, kY, 0, kRB}, {kA, kRB, kX, kY, kB, 0}};
-  for (int passer = 0; passer < 6; ++passer) Check(Icons({1, 1, 1, 1, 1, 1}, passer) == kFilmed[passer], "15 as in NHL 27");
+  for (int passer = 0; passer < 6; ++passer) {
+    Deal d;
+    Renew(d, line_up(0x3F), passer);
+    Check(d.icon == kFilmed[passer], "15 as in NHL 27");
+  }
   std::printf("%d checks, %d failed\n", checks, failures);
   return failures != 0;
 }

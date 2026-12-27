@@ -17,6 +17,7 @@
 #include "online/client/netplay/sim_pass.h"
 #include "shared/diagnostics/dev_pad.h"
 #include "shared/gameplay/icon_passing.h"
+#include "shared/gameplay/skater_state.h"
 
 REX_EXTERN(__imp__sub_8342E8B0);
 
@@ -39,7 +40,7 @@ Place At(uint8_t* base, uint32_t object) {
 }  // namespace
 
 bool On() {
-  static const bool on = [] { const char* v = std::getenv("NHL_ICON_PASSING_TEST"); return v && *v >= '1' && *v <= '3'; }();
+  static const bool on = [] { const char* v = std::getenv("NHL_ICON_PASSING_TEST"); return v && *v >= '1' && *v <= '5'; }();
   return on;
 }
 
@@ -54,6 +55,13 @@ static bool Pauses() {
   static const bool on = [] { const char* v = std::getenv("NHL_ICON_PASSING_TEST"); return v && *v == '3'; }();
   return on;
 }
+// 4, 5: somebody comes on while RT is down (the header).
+static int Changes() {
+  static const int kind = [] { const char* v = std::getenv("NHL_ICON_PASSING_TEST"); return v && (*v == '4' || *v == '5') ? *v - '0' : 0; }();
+  return kind;
+}
+static std::atomic<int> g_new_button{0};  // of the one who came on since the icons are up
+static uint32_t g_position = 0;           // the pad's place in the lineup
 static std::atomic<int> g_aimed{0};  // above 0: the icons were up a moment ago
 static std::atomic<int> g_aim_ticks{0};
 static std::atomic<int> g_resumed{1000};  // ticks since the pause he went into with the puck and RT
@@ -85,6 +93,97 @@ static void FollowKick(uint8_t* base) {
   const float tx = g_kick_to.x - g_kick_from.x, tz = g_kick_to.z - g_kick_from.z;
   const float off = std::abs(std::atan2(tx * z - tz * x, tx * x + tz * z)) * 57.29578f;
   REXLOG_INFO("[icon-test] the kicked puck is {:.1f} m away, {:.0f} degrees off the chosen one at {:.1f} m", d, off, std::hypot(tx, tz));
+}
+
+void Dealt(uint8_t* base, const Deal& before, const Deal& now) {
+  const auto number = [base](uint32_t p) { return p ? int(int8_t(REX_LOAD_U8(p + 57))) : -1; };
+  for (int i = 0; i < 6; ++i) {
+    if (before.player[i] == now.player[i] && before.icon[i] == now.icon[i]) continue;
+    REXLOG_INFO("[icon-test] place {}: player {} -> {}, button {:02x} -> {:02x}", i, number(before.player[i]), number(now.player[i]),
+                before.icon[i], now.icon[i]);
+    if (now.player[i] && now.icon[i]) g_new_button.store(now.icon[i]);
+  }
+}
+
+// As the game changes him on the fly (sub_833FF5C0 asks for the one from the bench; TestLineChange in
+// online/client/match/team_play_lines.cpp has the rest), without the way to the bench.
+static void ChangeOne(PPCContext& at, uint8_t* base) {
+  constexpr uint32_t kTable = 0x83C87508, kPlayers = 0x83C1D278;  // +312 on the ice, by team * 6 + slot
+  static int turn = 0;
+  const uint32_t team = g_position / 6, list = REX_LOAD_U32(kTeams + 4 * team);
+  const uint32_t me = REX_LOAD_U32(kCarrier);
+  for (int tries = 0; list && tries < 5; ++tries) {
+    const uint32_t slot = 1 + uint32_t(turn++ % 5), k = team * 6 + slot, player = REX_LOAD_U32(kTable + 312 + 4 * k);
+    if (!player || player == me || REX_LOAD_U32(list + 424 + 4 * slot) != player) continue;
+    for (uint32_t r = 0; r < 18; ++r) {
+      const uint32_t next = REX_LOAD_U32(kPlayers + 4 * (team * 20 + (r + uint32_t(turn)) % 18));
+      if (!next || REX_LOAD_U32(next + 40) != 0) continue;
+      bool out = false;
+      for (uint32_t i = 0; i < 12; ++i) out |= REX_LOAD_U32(kTable + 312 + 4 * i) == next || REX_LOAD_U32(kTable + 216 + 4 * i) == next;
+      if (out) continue;
+      PPCContext c = at;
+      c.r3.u64 = next, c.r4.u64 = k, c.r5.u64 = slot;
+      sub_833FF5C0(c, base);
+      const uint32_t mode = REX_LOAD_U32(player + 192);
+      REX_STORE_U32(mode + 8, 0);
+      REX_STORE_U8(mode + 12, 1);
+      c = at;
+      c.r3.u64 = player;
+      sub_8341EFE8(c, base);
+      REX_STORE_U32(kTable + 312 + 4 * k, 0);
+      REXLOG_INFO("[icon-test] line change: player {} goes off for {}", int8_t(REX_LOAD_U8(player + 57)), int8_t(REX_LOAD_U8(next + 57)));
+      return;
+    }
+  }
+}
+
+// The team's penalty being served, 0 none (shared/gameplay/skater_state.h).
+static uint32_t Served(uint8_t* base, int team) {
+  for (int slot = 0; slot < 18; ++slot)
+    if (const uint32_t p = skaters::Penalty(team, slot); REX_LOAD_U8(p + 2)) return p;
+  return 0;
+}
+
+void BeforeATick(PPCContext& ctx, uint8_t* base) {
+  if (!Changes() || !REX_LOAD_U32(kPuck) || !ReadPlayState(base).live()) return;
+  const int aimed = g_aim_ticks.load();
+  if (Changes() == 4) {
+    static bool done = false;
+    if (aimed < 4) done = false;
+    if (aimed >= 4 && !std::exchange(done, true)) ChangeOne(ctx, base);
+    return;
+  }
+  const int team = int(g_position / 6);
+  if (const uint32_t p = Served(base, team)) {
+    if (aimed == 4) {
+      REXLOG_INFO("[icon-test] the penalty ends, {} were left", REX_LOAD_U32(p + 4));
+      REX_STORE_U32(p + 4, 1);
+    }
+    return;
+  }
+  static int even = 0, called = 0;  // live ticks
+  if (called) {
+    if (++called < 90) return;
+    called = 0;
+    if (!REX_LOAD_U8(skaters::kPenaltyBox + 2168)) return;
+    PPCContext c = ctx;
+    sub_8346F7E8(c, base);
+    c.r4.u64 = 3, c.r5.u64 = 0;
+    sub_83481038(c, base);
+    return;
+  }
+  if (++even < 150) return;
+  even = 0;
+  static unsigned from = 0;
+  const uint32_t list = REX_LOAD_U32(kTeams + 4 * uint32_t(team));
+  const uint32_t player = list ? REX_LOAD_U32(list + 424 + 4 * (1 + from++ % 5)) : 0;
+  if (!player || REX_LOAD_U8(player + 556) == g_position) return;
+  PPCContext c = ctx;
+  sub_8346F7E8(c, base);
+  c.r4.u64 = player;
+  sub_83488270(c, base);
+  called = 1;
+  REXLOG_INFO("[icon-test] a minor on player {}", int8_t(REX_LOAD_U8(player + 57)));
 }
 
 void Drawn(int icons) {
@@ -128,6 +227,7 @@ static void Feed(uint8_t* base, uint32_t position, uint32_t me) {
 }
 
 void Look(uint8_t* base, uint32_t position, bool has_puck, bool paused) {
+  g_position = position;
   if (paused && has_puck && g_paused.load() == 15) REXLOG_INFO("[icon-test] paused with the puck");
   if (Pauses()) {
     static bool aimed = false;
@@ -237,6 +337,19 @@ void Play(uint8_t* base, uint32_t pad) {
     REX_STORE_U16(pad, buttons);
     return;
   }
+  if (Changes()) {  // RT stays down until somebody came on, then his button
+    buttons &= ~(kIcons | kLB | kTrigger);
+    static Clock::time_point came{};
+    static uint16_t button = 0;
+    if (ms < 150) button = 0, g_new_button.store(0);
+    if (const int now_on = g_new_button.exchange(0)) button = uint16_t(now_on), came = now;
+    const auto since = std::chrono::duration_cast<std::chrono::milliseconds>(now - came).count();
+    if (ms >= 150) buttons |= kTrigger;
+    if (button && since >= 200 && since < 330) buttons |= button;
+    if (!g_puck.load() || (button && since > 900) || ms > 6000) passing = false;
+    REX_STORE_U16(pad, passing ? buttons : uint16_t(buttons & ~kTrigger));
+    return;
+  }
   constexpr uint16_t kOrder[] = {kA, kB, kX, kY, kRB};
   buttons &= ~(kIcons | kLB | kTrigger);
   const int kind = turn % 11;
@@ -284,9 +397,9 @@ void Tape(uint8_t* base, uint32_t tick, uint32_t position, uint32_t pad) {
 
 // Every pass that leaves a stick (r3 the passer).
 extern "C" REX_FUNC(sub_8342E8B0) {
-  const uint32_t passer = ctx.r3.u32;
+  const uint32_t passer = ctx.r3.u32, type = ctx.r6.u32, saucers = REX_LOAD_U32(0x83C8CDFC);
   __imp__sub_8342E8B0(ctx, base);
   if (nhl::icon_pass_driver::On() && REX_LOAD_U8(passer + 556) < 128 && (ctx.r3.u32 & 0xFF))
-    REXLOG_INFO("[cancel-test] a pass left the stick, {} ticks after a pause",
-                nhl::icon_pass_driver::g_paused.load() ? 0 : nhl::icon_pass_driver::g_resumed.load());  // 0 too: it runs again, the pads do not know yet
+    REXLOG_INFO("[cancel-test] a pass left the stick, {} ticks after a pause, type {}, the game's own saucers {}",
+                nhl::icon_pass_driver::g_paused.load() ? 0 : nhl::icon_pass_driver::g_resumed.load(), type, saucers);  // 0 too: it runs again, the pads do not know yet
 }
