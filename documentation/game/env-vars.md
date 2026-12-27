@@ -317,6 +317,8 @@ See [../online/client-online.md](../online/client-online.md) and [../online/spec
 | `NHL_TEST_SLOW_PC` | `<seconds>` (rigs): a copy that joins a match stays ten seconds behind, and gives up after this long instead of four minutes | `online/client/spectating/observer_feed.cpp` |
 | `NHL_TEST_FULL_POOL` | `<bytes>` (rigs): every request of that size or more in the RENDER memory pool finds no room and is borrowed from another pool | `shared/runtime/heap_overflow.cpp` |
 | `NHL_TEST_CONTACTS` | `<n>` (rigs, every copy): the collision engine's contact stack is full at n records instead of 256 | `shared/runtime/contact_stack_guard.cpp` |
+| `NHL_TEST_BODY` | `impulse`, `push`, `position`, `momentum`, `turn` (rigs, every copy): now and then that value of a body in the collision engine is not a number, with `:<kind>` each time for the objects of that kind (4 the puck); `stats`: the largest impulse and spin so far | `shared/runtime/physics_body_guard.cpp` |
+| `NHL_BODY_GUARD` | `0`: bodies in the collision engine take broken values, as the game has it | `shared/runtime/physics_body_guard.cpp` |
 | `NHL_TEST_SKATERS` | `3` (rigs): a session this copy creates is 3 on 3 | `online/client/lobby/session_settings.cpp` |
 
 ## Audio and voice

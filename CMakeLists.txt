@@ -423,6 +423,8 @@ if(NHLLEGACY_VULKAN_BACKEND)
     target_sources(nhllegacy PRIVATE shared/runtime/heap_overflow.cpp)
     # The collision engine's 256-record contact stack never overflows into the heap behind it.
     target_sources(nhllegacy PRIVATE shared/runtime/contact_stack_guard.cpp)
+    # Its rigid bodies never hold a value that is not a number.
+    target_sources(nhllegacy PRIVATE shared/runtime/physics_body_guard.cpp)
     # An event's listener never waits for good for the menus' script engine.
     target_sources(nhllegacy PRIVATE shared/runtime/menu_lock_order.cpp)
     target_sources(nhllegacy PRIVATE shared/runtime/ai_tuning_guard.cpp)
