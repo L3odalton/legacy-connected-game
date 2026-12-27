@@ -131,6 +131,7 @@ private:
     bool update_failed = false;
     bool update_there = false;      // the server has another build; newer_version names it
     bool getting = false;           // the player wants it: the helper loads it
+    bool carry_on = false;          // the update the player asked for has just been put in place: the server's parts follow by themselves
     bool quiet = false;             // this look at it is one of look_again's
     bool in_front = false;          // the window, when look_again last saw it
     uint64_t asked_newer = 0;            // when the last look at it began

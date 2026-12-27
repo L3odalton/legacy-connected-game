@@ -54,6 +54,7 @@ void App::start(const std::vector<std::string>& args, const path& exe)
     for (size_t i = 0; i < args.size(); i++) {
         if (args[i] == "--remove" && i + 1 < args.size()) { dir = plat::from_utf8(args[++i]); removing = true; }
         else if (args[i] == "--program" && i + 1 < args.size()) program = plat::from_utf8(args[++i]);
+        else if (args[i] == "--updated") carry_on = true;
         else if (args[i] == "--dir" && i + 1 < args.size()) into = plat::from_utf8(args[++i]);
     }
     source = package::find(exe, program);

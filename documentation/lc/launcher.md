@@ -5,6 +5,7 @@
 - **Version:** the first line of `lc-launcher/app/whats_new.txt`. Write an entry there before each new file; players see it under
   "What's new". `version.txt` in the package holds an id made from the content.
 - **Update:** `lcconnect launcher` loads only files that differ. Log `logs/updates.log`.
+  The new launcher starts with `--updated` and then loads the server's new parts (below) without another click.
 - **Server address:** the server appends it to the file when a player downloads it from the portal (`LCADDR01`, `package.cpp`).
   The built file has none.
 - **Scripted run:** `launcher_test.exe --script <file>` plays input from a file and takes pictures (commands in `main.cpp`). Set an

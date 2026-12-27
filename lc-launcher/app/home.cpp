@@ -290,7 +290,7 @@ void App::leave_server()
     season.stop();
     newer.stop();
     load = update_load = -1;
-    update_there = season_there = getting = update_failed = retry = false;
+    update_there = season_there = getting = update_failed = retry = carry_on = false;
     link = Link::Out;
     name.clear();
     sign_error.clear();
@@ -384,6 +384,7 @@ void App::newer_done()
         if (update_there && got) { to_update = true; return; }
         if (update_there) { newer_version = field_of(newer_reply, "version"); read_news(false); return; }
         want_play = playing && online;
+        if (!online) carry_on = false;          // offline nothing is loaded unasked, later neither
         if (online && !unseen) look_season();
         return;
     }
@@ -477,7 +478,8 @@ void App::season_done()
         take_content(season_reply);
         season_there = field_of(season_reply, "update") == "true";
         season_size = atof(field_of(season_reply, "size").c_str());
-        if (season_there) return;
+        const bool more = std::exchange(carry_on, false);
+        if (season_there) { if (more && online) get_season(); return; }
         xbox::settle(dir);
         xbox::keep_titles(dir);
         mods_read = false;
